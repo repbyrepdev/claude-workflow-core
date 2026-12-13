@@ -147,14 +147,16 @@ function emit_word() {
 function emit_op(o) {
 	emit_word()
 	ntok++; tt[ntok] = "O"; tv[ntok] = o
-	if (o == "<<" || o == "<<-") { want_delim = 1; want_dash = (o == "<<-") }
+	# fd-prefixed too (`3<<EOF`): matching only the bare operator left such
+	# a heredoc body to be lexed as commands.
+	if (o ~ /^[0-9]*<<-?$/) { want_delim = 1; want_dash = (o ~ /-$/) }
 }
 # A $(...) / `...` / >(...) / <(...) is a nested command: its tokens are
 # fenced by <SUB / >SUB so the second pass analyses them with their own
 # state, and the word being built around it is suspended, then resumed.
 function push_cmd(kind) {
 	fd++; fstack[fd] = kind; fdepth[fd] = 0
-	sw[fd] = w; swst[fd] = wstarted; swdyn[fd] = wdyn; swtil[fd] = wtil; swqp[fd] = wqpos
+	sw[fd] = w; swst[fd] = wstarted; swtil[fd] = wtil; swqp[fd] = wqpos
 	w = ""; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1
 	ntok++; tt[ntok] = "O"; tv[ntok] = "<SUB"
 }

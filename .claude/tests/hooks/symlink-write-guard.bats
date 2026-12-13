@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: hooks/symlink-write-guard.sh _lib/pipeline-skip.sh
+# covers: hooks/symlink-write-guard.sh
 #
 # Two clobbers in one session, same shape both times — a write whose path
 # resolved THROUGH A SYMLINK into something real, succeeding silently:
@@ -453,19 +453,6 @@ _skip_row() { # $1 = repo; echoes the LAST symlink-write-guard audit row
 	assert_output_contains "real path"
 }
 
-# --- _lib/pipeline-skip.sh, which the bypass now writes through ------------
-
-@test "pipeline-skip: a repo with no commits gets sha/branch 'unknown', not two lines glued together" {
-	# `git rev-parse HEAD` prints "HEAD" AND fails in a fresh repo, so
-	# `|| echo unknown` appended a second line: sha="HEAD\nunknown".
-	local fresh="$TEST_TMP/fresh"
-	mkdir -p "$fresh"
-	git -C "$fresh" init -q
-	run bash -c "cd '$fresh' && source '$PLUGIN/_lib/pipeline-skip.sh' && PIPELINE_GATE_SKIP_REASON=r pipeline_skip_log probe"
-	[ "$status" -eq 0 ]
-	[ "$(jq -c '{sha, branch, gate}' "$fresh/.claude/logs/pipeline-skip.jsonl")" = '{"sha":"unknown","branch":"unknown","gate":"probe"}' ]
-}
-
 # --- coverage added from the Phase 0.5 review of #2660 ---------------------
 
 _guard_copy() { # $1 = dir, $2 = "no-skip-lib" to leave the audit writer out
@@ -626,4 +613,83 @@ _guard_copy() { # $1 = dir, $2 = "no-skip-lib" to leave the audit writer out
 	jq -nc --arg c "printf x > $TEST_TMP/stubbin/git" --arg d "$PLUG" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
 	run bash -c "cd '$PLUG' && PATH='$TEST_TMP/stubbin:$PATH' bash '$GUARD' < '$TEST_TMP/p.json'"
 	_allowed
+}
+
+# --- second Phase 0.5 round ---------------------------------------------------
+
+@test "a relative Bash write through a symlinked .claude is refused, even with no protected dir inside" {
+	local r="$TEST_TMP/r" e="$TEST_TMP/r-empty"
+	mkdir -p "$r/real-claude/scripts" "$e/empty-claude"
+	ln -s real-claude "$r/.claude"
+	ln -s empty-claude "$e/.claude"
+	_bash "$r" "echo x > .claude/scripts/x.sh"
+	_denied
+	# The protected dir does not exist under the linked .claude: the link
+	# alone decides where a new .claude/hooks/ would be created.
+	_bash "$e" "mkdir -p .claude/hooks && echo x > .claude/hooks/x.sh"
+	_denied
+}
+
+@test "an fd-prefixed heredoc (3<<EOF) is data too" {
+	_bash "$PLUG" "$(printf 'cat 3<<EOF\nfoo > .claude/scripts/cr/x.sh\nEOF')"
+	_allowed
+}
+
+@test "tokenizer edges: ANSI-C quoting, >& file, |&, an escaped space" {
+	_bash "$PLUG" "echo x > \$'.claude/scripts/cr/x.sh'"
+	_denied
+	_bash "$PLUG" "echo x >& .claude/scripts/cr/x.sh"
+	_denied
+	_bash "$PLUG" "echo x |& tee .claude/hooks/x.sh"
+	_denied
+	_bash "$PLUG" 'echo x > .claude/scripts/a\ b.sh'
+	_denied
+	assert_output_contains "a b.sh"
+}
+
+@test "tokenizer edges: a here-string and a comment are not writes" {
+	_bash "$PLUG" 'cat <<< ".claude/scripts/x.sh > y" | wc -c'
+	_allowed
+	_bash "$PLUG" 'echo ok # > .claude/scripts/cr/x.sh'
+	_allowed
+	# ...but a real redirect after a here-string still is.
+	_bash "$PLUG" 'cat <<< x > .claude/scripts/cr/x.sh'
+	_denied
+}
+
+@test "a cd to ~/... and a relative cd are both followed" {
+	local h="$TEST_TMP/home"
+	_mkrepo_plugin "$h/proj"
+	jq -nc --arg c "cd ~/proj && echo x > .claude/scripts/x.sh" --arg d "$CONS" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+	run bash -c "cd '$CONS' && HOME='$h' bash '$GUARD' < '$TEST_TMP/p.json'"
+	_denied
+	_bash "$TEST_TMP" "cd plugin && echo x > .claude/hooks/x.sh"
+	_denied
+	_bash "$TEST_TMP" "cd consumer && echo x > .claude/hooks/x.sh"
+	_allowed
+}
+
+@test "an inline bypass adds exactly ONE row, with a real sha and branch when there are commits" {
+	git -C "$PLUG" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m fixture
+	local log="$PLUG/.claude/logs/pipeline-skip.jsonl" before=0 after row
+	[ ! -f "$log" ] || before=$(wc -l <"$log")
+	_bash "$PLUG" 'SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=one cat > .claude/scripts/cr/x.sh'
+	_allowed
+	after=$(wc -l <"$log")
+	[ $((after - before)) -eq 1 ] || {
+		echo "rows before=$before after=$after"
+		return 1
+	}
+	row=$(_skip_row "$PLUG") || return 1
+	[[ $(printf '%s' "$row" | jq -r .sha) =~ ^[0-9a-f]{40}$ ]] || {
+		echo "row: $row"
+		return 1
+	}
+	[ -n "$(printf '%s' "$row" | jq -r .branch)" ] || return 1
+	case "$(printf '%s' "$row" | jq -r .branch)" in
+	*$'\n'* | unknown)
+		echo "row: $row"
+		return 1
+		;;
+	esac
 }
