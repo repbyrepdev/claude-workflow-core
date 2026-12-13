@@ -322,6 +322,11 @@ _skip_row() { # $1 = repo; echoes the LAST symlink-write-guard audit row
 	_bash "$PLUG" 'cd "$SOMEWHERE" && cat > .claude/scripts/x.sh'
 	_denied
 	assert_output_contains "absolute path"
+	# Same for pushd, and for a real-dir repo: the hook cannot know which
+	# repo "$SOMEWHERE" is, so the relative protected write is not guessed at.
+	_bash "$CONS" 'pushd -- "$SOMEWHERE" && cat > .claude/hooks/x.sh'
+	_denied
+	assert_output_contains "absolute path"
 }
 
 @test "a cd INTO a protected symlink dir is followed" {
@@ -633,6 +638,26 @@ _guard_copy() { # $1 = dir, $2 = "no-skip-lib" to leave the audit writer out
 @test "an fd-prefixed heredoc (3<<EOF) is data too" {
 	_bash "$PLUG" "$(printf 'cat 3<<EOF\nfoo > .claude/scripts/cr/x.sh\nEOF')"
 	_allowed
+	# ...and parsing resumes after it: an allow above is not an early exit.
+	_bash "$PLUG" "$(printf 'cat 3<<EOF\nbody\nEOF\necho x > .claude/scripts/cr/x.sh')"
+	_denied
+	_bash "$PLUG" "$(printf 'cat <<-EOF\n\tbody\n\tEOF\necho x > .claude/hooks/x.sh')"
+	_denied
+}
+
+@test "ANSI-C escapes are decoded, so they cannot hide a protected path" {
+	# bash turns each of these into .claude/scripts/cr/x.sh before the
+	# redirect opens it; the guard has to see the same name.
+	local cmd
+	for cmd in "echo x > \$'\\x2eclaude/scripts/cr/x.sh'" \
+		"echo x > \$'\\056claude/scripts/cr/x.sh'" \
+		"echo x > \$'\\u002eclaude/scripts/cr/x.sh'"; do
+		_bash "$PLUG" "$cmd"
+		_denied || {
+			echo "cmd: $cmd"
+			return 1
+		}
+	done
 }
 
 @test "tokenizer edges: ANSI-C quoting, >& file, |&, an escaped space" {

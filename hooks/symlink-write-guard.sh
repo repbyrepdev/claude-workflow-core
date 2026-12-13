@@ -27,7 +27,7 @@ set -uo pipefail
 # registrations made before the matcher existed still fire on every tool.
 #
 # HOW A BASH COMMAND IS READ. A quote- and heredoc-aware tokenizer (the awk
-# program in _lex below), not a regex over the raw text:
+# program in _LEX_AWK, run by _lex), not a regex over the raw text:
 #   Inspected:  `> path`, `>> path`, `>| path`, `N> path`, `&> path`,
 #               `<> path`, every `tee` operand, `dd of=path`, and the
 #               Write/Edit/MultiEdit `file_path` / NotebookEdit `notebook_path`.
@@ -166,6 +166,46 @@ function pop_cmd() {
 	w = sw[fd]; wstarted = swst[fd]; wdyn = 1; wtil = swtil[fd]; wqpos = swqp[fd]
 	fd--
 }
+function radix(s, base,   i, v) {
+	v = 0
+	for (i = 1; i <= length(s); i++) v = v * base + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+	return v
+}
+# ANSI-C quoting is decoded the way bash decodes it, so an escape cannot
+# hide a path: the ANSI-C form of \x2eclaude/hooks/x IS .claude/hooks/x.
+# A \u or \U escape above ASCII is kept raw (no protected name needs it).
+# (No apostrophe may appear anywhere in this program: it lives inside a
+# single-quoted bash string.)
+function ansic(s,   out, i, n, ch, nx, d, lim, set) {
+	out = ""; n = length(s); i = 1
+	while (i <= n) {
+		ch = substr(s, i, 1)
+		if (ch != "\\" || i == n) { out = out ch; i++; continue }
+		nx = substr(s, i + 1, 1)
+		if (nx == "x" || nx == "u" || nx == "U" || nx ~ /[0-7]/) {
+			if (nx ~ /[0-7]/) { set = "01234567"; lim = 3; i += 1 }
+			else { set = "0123456789abcdefABCDEF"; lim = (nx == "x") ? 2 : (nx == "u" ? 4 : 8); i += 2 }
+			d = ""
+			while (length(d) < lim && i <= n && index(set, substr(s, i, 1)) > 0) { d = d substr(s, i, 1); i++ }
+			if (d == "") { out = out "\\" nx; continue }
+			if (radix(d, (set == "01234567") ? 8 : 16) < 128) out = out sprintf("%c", radix(d, (set == "01234567") ? 8 : 16))
+			else out = out "\\" nx d
+			continue
+		}
+		if (nx == "n") out = out "\n"
+		else if (nx == "t") out = out "\t"
+		else if (nx == "r") out = out "\r"
+		else if (nx == "a") out = out "\007"
+		else if (nx == "b") out = out "\010"
+		else if (nx == "e" || nx == "E") out = out "\033"
+		else if (nx == "f") out = out "\014"
+		else if (nx == "v") out = out "\013"
+		else if (nx == "\\" || nx == "\047" || nx == "\"" || nx == "?") out = out nx
+		else out = out "\\" nx
+		i += 2
+	}
+	return out
+}
 function dollar(i, inD,   y, j, depth) {
 	y = c[i + 1]
 	if (y == "(" && c[i + 2] == "(") {
@@ -191,7 +231,7 @@ function dollar(i, inD,   y, j, depth) {
 		j = i + 2
 		while (j <= n && c[j] != "\047") { if (c[j] == "\\") j++; j++ }
 		if (j > n) { incomplete = 1; return n + 1 }
-		addc(substr(buf, i + 2, j - i - 2), 1)
+		addc(ansic(substr(buf, i + 2, j - i - 2)), 1)
 		return j + 1
 	}
 	addc("$", inD); wdyn = 1
