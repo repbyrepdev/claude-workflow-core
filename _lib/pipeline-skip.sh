@@ -27,8 +27,12 @@ pipeline_skip_log() {
 	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 	skip_log="${SKIP_LOG:-$repo_root/.claude/logs/pipeline-skip.jsonl}"
 	mkdir -p "$(dirname "$skip_log")" 2>/dev/null || true
-	branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
-	sha=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
+	# Fallback OUTSIDE the substitution (#2660). In a repo with no commits
+	# `git rev-parse HEAD` prints "HEAD" and THEN fails, so an inner
+	# `|| echo unknown` appended a second line and the row recorded
+	# sha="HEAD\nunknown".
+	branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
+	sha=$(git rev-parse HEAD 2>/dev/null) || sha="unknown"
 	# `2>&1 >>"$skip_log"`: jq's stderr is captured for the diagnostic while
 	# its stdout appends to the log — the failure message reports the ACTUAL
 	# error instead of guessed causes (phase2 r1 on this branch).

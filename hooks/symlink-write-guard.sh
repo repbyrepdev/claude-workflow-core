@@ -1,6 +1,7 @@
 #!/bin/bash
 set -uo pipefail
 # event: PreToolUse
+# matcher: Bash|Write|Edit|MultiEdit|NotebookEdit
 # enforcement: deny
 # auto-register: true
 #
@@ -13,37 +14,62 @@ set -uo pipefail
 #      real brew binary with a 3-line stub. brew simply went quiet afterwards.
 #
 #   2. A bats test doing `cat > .claude/scripts/cr/thread-reply.sh` to build a
-#      fixture. `.claude/scripts` is a SYMLINK to this repo's scripts/ dir, so
-#      the fixture write replaced a production helper — and the test then
-#      passed against its own stub.
+#      fixture. In this repo `.claude/scripts` is a SYMLINK to scripts/, so the
+#      fixture write replaced a production helper — and the test then passed
+#      against its own stub.
 #
-# WHAT IS ACTUALLY PARSED — stated precisely, because the first version of
-# this header overstated it and phase-1 review caught that the guard let both
-# of its own cited incidents through by their real routes:
+# WHAT IS INSPECTED — WRITE TOOLS ONLY (#2660). Bash, Write, Edit, MultiEdit
+# and NotebookEdit. Everything else, Read above all, exits 0 before any
+# parsing. v0.34.307 had no matcher and no tool filter, so a Read's file_path
+# was treated as a write target: Reads of `.claude/hooks/*.sh` were refused,
+# and hook-ack entries that only a Read can clear became a deadlock. The
+# filter is enforced HERE as well as in the matcher above, because
+# registrations made before the matcher existed still fire on every tool.
 #
-#   Inspected:  `> path`, `>> path`, `N> path`, `tee [-a] path`, `dd of=path`,
-#               and the Write/Edit tool's `file_path`.
-#   NOT parsed: cp, mv, install, ln, `sed -i`, and any write performed inside
-#               a script this hook cannot see. Those are real gaps, listed so
-#               nobody assumes coverage that is not here.
+# HOW A BASH COMMAND IS READ. A quote- and heredoc-aware tokenizer (the awk
+# program in _lex below), not a regex over the raw text:
+#   Inspected:  `> path`, `>> path`, `>| path`, `N> path`, `&> path`,
+#               `<> path`, every `tee` operand, `dd of=path`, and the
+#               Write/Edit/MultiEdit `file_path` / NotebookEdit `notebook_path`.
+#   Not writes: anything inside quotes, heredoc bodies, comments, fd
+#               duplications (`2>&1`), input redirects. v0.34.307 grepped the
+#               raw text, so prose like "a -> b" in a quoted argument or a
+#               heredoc was taken for a redirect, and a quoted target with a
+#               space (`> "/work/Media Stack/x"`) was cut at the space.
+#   Expanded:   `$PWD`, `${PWD}`, `$HOME`, `${HOME}`, a leading `~`, and a
+#               `cd`/`pushd` earlier in the command (relative targets are
+#               checked against the payload cwd AND every cd target).
+#   NOT parsed: cp, mv, install, ln, `sed -i`, and writes performed inside a
+#               script this hook cannot see. Real gaps, listed so nobody
+#               assumes coverage that is not here. A target built from any
+#               other variable ($TEST_TMP/...) cannot be resolved and is
+#               skipped; that is the fixture idiom the denial recommends.
 #
-# WHAT IS REFUSED, of the shapes above:
-#   A. A write landing under `.claude/{scripts,hooks,_lib}/` INSIDE this repo
-#      — whether written relatively, absolutely, or through $PWD. Those three
-#      are symlinks to the production dirs. A fixture under a temp dir is
-#      allowed; that is the sanctioned place for one.
+# WHAT IS REFUSED:
+#   A. A write whose path passes through a `.claude/{scripts,hooks,_lib}`
+#      component AND traverses a SYMLINK at or below `.claude` — the
+#      `.claude` dir itself, the protected dir, any deeper directory, or the
+#      leaf file. Decided by the filesystem, not by the name: in this plugin
+#      repo those three dirs are symlinks into the production tree, while in a
+#      consumer repo they are REAL directories holding vendored mirrors, and
+#      refusing those by name (v0.34.307) blocked every legitimate consumer
+#      edit. A leaf that is itself a symlink (a mirror linked into the plugin
+#      cache) is refused for the same reason. Independent of `git`: v0.34.307
+#      decided "inside this repo" from `git rev-parse`, and any git error
+#      silently turned the rule off.
 #   B. A write landing in a PATH directory outside this repo — /usr/bin,
-#      /usr/local/bin, /opt/homebrew/bin. Installing a tool is a job for a
-#      package manager, not a redirect.
+#      /usr/local/bin, /opt/homebrew/bin — relative or absolute. Installing a
+#      tool is a job for a package manager, not a redirect.
 #
-# Reads are untouched; only writes are inspected.
-#
-# Bypass: SYMLINK_WRITE_GUARD_SKIP=1 as a COMMAND PREFIX (or exported). It is
-# genuinely audit-logged — see _audit_bypass. The token is anchored, because
-# an unanchored match meant `echo SYMLINK_WRITE_GUARD_SKIP=1 > production.sh`
+# Bypass: SYMLINK_WRITE_GUARD_SKIP=1 as a leading assignment of the command
+# (or exported), with SYMLINK_WRITE_GUARD_SKIP_REASON="why". Audit-logged
+# through _lib/pipeline-skip.sh (jq-escaped, `gate:"symlink-write-guard"`);
+# when the row cannot be written the bypass is REFUSED. The token is honoured
+# only in the leading assignments of the FIRST command, because an
+# unanchored match meant `echo SYMLINK_WRITE_GUARD_SKIP=1 > production.sh`
 # disabled the guard using the very text it was about to write.
 
-HOOK_DIR=$(cd "$(dirname "$0")" && pwd)
+HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LIB_DENY="${HOOK_DIR}/../_lib/hook-deny.sh"
 if [ -f "$LIB_DENY" ]; then
 	# shellcheck source=../_lib/hook-deny.sh
@@ -57,8 +83,7 @@ fi
 
 # Fail CLOSED on unreadable input, matching the sibling gate
 # (pre-merge-cr-comments-gate.sh), whose own comment records that silently
-# coercing a bad payload to {} hid real bugs. The first version of this file
-# exited 0 on all three of these, which quietly disabled the guard.
+# coercing a bad payload to {} hid real bugs.
 PAYLOAD=$(cat 2>/dev/null) || hook_deny "symlink-write-guard" "stdin read failed — failing closed"
 [ -n "$PAYLOAD" ] || hook_deny "symlink-write-guard" "empty hook payload — failing closed"
 command -v jq >/dev/null 2>&1 ||
@@ -66,27 +91,343 @@ command -v jq >/dev/null 2>&1 ||
 printf '%s' "$PAYLOAD" | jq -e . >/dev/null 2>&1 ||
 	hook_deny "symlink-write-guard" "hook payload is not valid JSON — failing closed"
 
-CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""')
-FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // ""')
+TOOL=$(printf '%s' "$PAYLOAD" | jq -r '.tool_name // ""')
+case "$TOOL" in
+# An empty tool_name is inspected rather than waved through: a payload that
+# does not say what it is may still carry a command or a file_path.
+Bash | Write | Edit | MultiEdit | NotebookEdit | "") ;;
+*) exit 0 ;;
+esac
+
+CMD=""
+FILE_PATH=""
+if [ "$TOOL" = "Bash" ] || [ -z "$TOOL" ]; then
+	CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""')
+fi
+if [ "$TOOL" != "Bash" ]; then
+	FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input.notebook_path // ""')
+fi
 CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""')
 [ -n "$CWD" ] || CWD=$PWD
 
+# --- tokenizer --------------------------------------------------------------
+# One awk pass. Characters are split ONCE into an array, so the scan is linear
+# even for a command carrying a large heredoc (bash substring indexing would
+# be quadratic). Output protocol, one record per line:
+#   A<TAB>NAME=value   a leading assignment of the FIRST simple command
+#   T<TAB>path         a write target (expanded; absolute or relative)
+#   U<TAB>raw          a write target that depends on an unexpanded variable
+#   C<TAB>path         a cd/pushd target;  CU<TAB>raw  one that cannot be resolved
+#   X<TAB>raw          a write target containing a newline (cannot be checked)
+#   E<TAB>incomplete   unterminated quote / substitution: the parse is partial
+# The append-both-streams operator is spelled "&" ">>" below: written as one
+# literal it trips the bash-4 lexical gate, which cannot tell awk from bash.
+# shellcheck disable=SC2016 # the awk program is single-quoted on purpose
+_LEX_AWK='
+function addc(x, quoted) {
+	if (!wstarted && !quoted && x == "~") wtil = 1
+	if (quoted && wqpos < 0) wqpos = length(w)
+	w = w x; wstarted = 1
+}
+function emit_word() {
+	if (!wstarted) return
+	ntok++; tt[ntok] = "W"; tv[ntok] = w; tdyn[ntok] = wdyn; ttil[ntok] = wtil; tqp[ntok] = wqpos
+	if (want_delim) { hd_n++; hd_delim[hd_n] = w; hd_dash[hd_n] = want_dash; want_delim = 0 }
+	w = ""; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1
+}
+function emit_op(o) {
+	emit_word()
+	ntok++; tt[ntok] = "O"; tv[ntok] = o
+	if (o == "<<" || o == "<<-") { want_delim = 1; want_dash = (o == "<<-") }
+}
+# A $(...) / `...` / >(...) / <(...) is a nested command: its tokens are
+# fenced by <SUB / >SUB so the second pass analyses them with their own
+# state, and the word being built around it is suspended, then resumed.
+function push_cmd(kind) {
+	fd++; fstack[fd] = kind; fdepth[fd] = 0
+	sw[fd] = w; swst[fd] = wstarted; swdyn[fd] = wdyn; swtil[fd] = wtil; swqp[fd] = wqpos
+	w = ""; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1
+	ntok++; tt[ntok] = "O"; tv[ntok] = "<SUB"
+}
+function pop_cmd() {
+	emit_word()
+	ntok++; tt[ntok] = "O"; tv[ntok] = ">SUB"
+	w = sw[fd]; wstarted = swst[fd]; wdyn = 1; wtil = swtil[fd]; wqpos = swqp[fd]
+	fd--
+}
+function dollar(i, inD,   y, j, depth) {
+	y = c[i + 1]
+	if (y == "(" && c[i + 2] == "(") {
+		j = i + 3; depth = 0
+		while (j <= n) {
+			if (c[j] == "(") depth++
+			else if (c[j] == ")") { if (depth == 0 && c[j + 1] == ")") break; depth-- }
+			j++
+		}
+		addc("$((...))", inD); wdyn = 1
+		if (j > n) { incomplete = 1; return n + 1 }
+		return j + 2
+	}
+	if (y == "(") { addc("$(...)", inD); wdyn = 1; push_cmd("C"); return i + 2 }
+	if (y == "{") {
+		j = i + 2
+		while (j <= n && c[j] != "}") j++
+		if (j > n) { incomplete = 1; return n + 1 }
+		addc(substr(buf, i, j - i + 1), inD); wdyn = 1
+		return j + 1
+	}
+	if (y == "\047" && !inD) {
+		j = i + 2
+		while (j <= n && c[j] != "\047") { if (c[j] == "\\") j++; j++ }
+		if (j > n) { incomplete = 1; return n + 1 }
+		addc(substr(buf, i + 2, j - i - 2), 1)
+		return j + 1
+	}
+	addc("$", inD); wdyn = 1
+	return i + 1
+}
+function redir(i,   x, y, z, fdp) {
+	x = c[i]; y = c[i + 1]; z = c[i + 2]
+	# An all-digit, unquoted word glued to the operator is its fd number.
+	fdp = ""
+	if (wstarted && w ~ /^[0-9]+$/ && wqpos < 0 && !wdyn) { fdp = w; w = ""; wstarted = 0 }
+	if (x == ">") {
+		if (y == "(") { emit_op("PSUB"); push_cmd("P"); return i + 2 }
+		if (y == ">") { emit_op(fdp ">>"); return i + 2 }
+		if (y == "|") { emit_op(fdp ">|"); return i + 2 }
+		if (y == "&") { emit_op(fdp ">&"); return i + 2 }
+		emit_op(fdp ">"); return i + 1
+	}
+	if (y == "(") { emit_op("PSUB"); push_cmd("P"); return i + 2 }
+	if (y == "<" && z == "<") { emit_op(fdp "<<<"); return i + 3 }
+	if (y == "<" && z == "-") { emit_op(fdp "<<-"); return i + 3 }
+	if (y == "<") { emit_op(fdp "<<"); return i + 2 }
+	if (y == ">") { emit_op(fdp "<>"); return i + 2 }
+	if (y == "&") { emit_op(fdp "<&"); return i + 2 }
+	emit_op(fdp "<"); return i + 1
+}
+function skip_heredocs(i,   k, line, j, cmp) {
+	for (k = hd_done + 1; k <= hd_n; k++) {
+		while (i <= n) {
+			j = i; line = ""
+			while (j <= n && c[j] != "\n") { line = line c[j]; j++ }
+			i = j + 1
+			cmp = line
+			if (hd_dash[k]) sub(/^\t+/, "", cmp)
+			if (cmp == hd_delim[k]) break
+		}
+	}
+	hd_done = hd_n
+	return i
+}
+function is_assign(k) {
+	if (!match(tv[k], /^[A-Za-z_][A-Za-z0-9_]*=/)) return 0
+	return (tqp[k] < 0 || tqp[k] >= RLENGTH)
+}
+function resolve(k, s,   r) {
+	r = s
+	if (ttil[k] && (r == "~" || substr(r, 1, 2) == "~/")) r = home substr(r, 2)
+	if (tdyn[k]) {
+		if (r ~ /^\$PWD(\/|$)/) r = cwd substr(r, 5)
+		else if (r ~ /^\$\{PWD\}(\/|$)/) r = cwd substr(r, 7)
+		else if (r ~ /^\$HOME(\/|$)/) r = home substr(r, 6)
+		else if (r ~ /^\$\{HOME\}(\/|$)/) r = home substr(r, 8)
+		if (index(r, "$") > 0) return "\001" s
+	}
+	return r
+}
+function out(kind, k, s,   r) {
+	r = resolve(k, s)
+	if (index(r, "\n") > 0) { gsub(/\n/, "\\n", r); print "X\t" r; return }
+	if (substr(r, 1, 1) == "\001") { r = substr(r, 2); gsub(/\n/, "\\n", r); print (kind == "T" ? "U" : "CU") "\t" r; return }
+	print kind "\t" r
+}
+{ buf = buf $0 "\n" }
+END {
+	n = split(buf, c, "")
+	i = 1; fd = 0; w = ""; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1
+	while (i <= n) {
+		x = c[i]
+		top = (fd > 0) ? fstack[fd] : "N"
+		if (top == "D") {
+			if (x == "\"") { fd--; i++; continue }
+			if (x == "\\") {
+				y = c[i + 1]
+				if (y == "\n") { i += 2; continue }
+				if (y == "$" || y == "`" || y == "\"" || y == "\\") { addc(y, 1); i += 2; continue }
+				addc(x, 1); i++; continue
+			}
+			if (x == "$") { i = dollar(i, 1); continue }
+			if (x == "`") { addc("$(...)", 1); wdyn = 1; push_cmd("B"); i++; continue }
+			addc(x, 1); i++; continue
+		}
+		if (top == "B" && x == "`") { pop_cmd(); i++; continue }
+		if (x == " " || x == "\t") { emit_word(); i++; continue }
+		if (x == "\n") {
+			emit_word(); emit_op("NL"); i++
+			if (hd_n > hd_done) i = skip_heredocs(i)
+			continue
+		}
+		if (x == "\\") {
+			y = c[i + 1]
+			if (y == "\n") { i += 2; continue }
+			if (i < n) { addc(y, 1); i += 2; continue }
+			i++; continue
+		}
+		if (x == "\047") {
+			if (wqpos < 0) wqpos = length(w)
+			wstarted = 1
+			j = i + 1
+			while (j <= n && c[j] != "\047") { w = w c[j]; j++ }
+			if (j > n) { incomplete = 1; i = n + 1; continue }
+			i = j + 1; continue
+		}
+		if (x == "\"") {
+			if (wqpos < 0) wqpos = length(w)
+			wstarted = 1
+			fd++; fstack[fd] = "D"; i++; continue
+		}
+		if (x == "$") { i = dollar(i, 0); continue }
+		if (x == "`") { addc("$(...)", 0); wdyn = 1; push_cmd("B"); i++; continue }
+		if (x == "#" && !wstarted) {
+			while (i <= n && c[i] != "\n") i++
+			continue
+		}
+		if (x == ">" || x == "<") { i = redir(i); continue }
+		if (x == "&") {
+			if (c[i + 1] == "&") { emit_op("&&"); i += 2; continue }
+			if (c[i + 1] == ">" && c[i + 2] == ">") { emit_op("&" ">>"); i += 3; continue }
+			if (c[i + 1] == ">") { emit_op("&>"); i += 2; continue }
+			emit_op("&"); i++; continue
+		}
+		if (x == "|") {
+			if (c[i + 1] == "|") { emit_op("||"); i += 2; continue }
+			if (c[i + 1] == "&") { emit_op("|&"); i += 2; continue }
+			emit_op("|"); i++; continue
+		}
+		if (x == ";") {
+			if (c[i + 1] == ";") { emit_op(";;"); i += 2; continue }
+			emit_op(";"); i++; continue
+		}
+		if (x == "(") {
+			if (top == "C" || top == "P") fdepth[fd]++
+			emit_op("("); i++; continue
+		}
+		if (x == ")") {
+			if ((top == "C" || top == "P") && fdepth[fd] == 0) { pop_cmd(); i++; continue }
+			if (top == "C" || top == "P") fdepth[fd]--
+			emit_op(")"); i++; continue
+		}
+		addc(x, 0); i++
+	}
+	emit_word()
+	if (fd > 0) incomplete = 1
+
+	# Second pass: which words are write targets. A nested command gets a
+	# fresh state; the state of the command around it is restored after.
+	sp = 0; expect = ""; cmdpos = 1; in_tee = 0; tee_dd = 0; in_dd = 0
+	in_cd = 0; cd_dd = 0; first = 1; seen = 0
+	for (k = 1; k <= ntok; k++) {
+		if (tt[k] == "O") {
+			o = tv[k]
+			if (o == "<SUB") {
+				sp++; Se[sp] = expect; Sc[sp] = cmdpos; St[sp] = in_tee; Sd[sp] = tee_dd
+				Sdd[sp] = in_dd; Sf[sp] = first; Scd[sp] = in_cd
+				expect = ""; cmdpos = 1; in_tee = 0; tee_dd = 0; in_dd = 0; in_cd = 0; first = 0
+				continue
+			}
+			if (o == ">SUB") {
+				if (sp > 0) {
+					expect = Se[sp]; cmdpos = Sc[sp]; in_tee = St[sp]; tee_dd = Sd[sp]
+					in_dd = Sdd[sp]; first = Sf[sp]; in_cd = Scd[sp]; sp--
+				}
+				continue
+			}
+			if (o == "PSUB") continue
+			if (o == "NL" || o == ";" || o == ";;" || o == "&" || o == "&&" || o == "||" || o == "|" || o == "|&" || o == "(" || o == ")") {
+				expect = ""; cmdpos = 1; in_tee = 0; tee_dd = 0; in_dd = 0; in_cd = 0
+				if (seen) first = 0
+				continue
+			}
+			seen = 1
+			if (o ~ /^[0-9]*(>|>>|>\||<>)$/ || o == "&>" || o == "&" ">>") { expect = "file"; continue }
+			if (o ~ /^[0-9]*>&$/) { expect = "dup"; continue }
+			expect = "skip"; continue
+		}
+		wv = tv[k]
+		if (expect == "file") { out("T", k, wv); expect = ""; continue }
+		if (expect == "dup") { if (wv !~ /^[0-9]+-?$/ && wv != "-") out("T", k, wv); expect = ""; continue }
+		if (expect == "skip") { expect = ""; continue }
+		seen = 1
+		if (cmdpos && is_assign(k)) { if (first) print "A\t" wv; continue }
+		atcmd = cmdpos; cmdpos = 0
+		if (in_cd) {
+			if (!cd_dd && wv == "--") { cd_dd = 1; continue }
+			if (!cd_dd && wv ~ /^-/) continue
+			out("C", k, wv); in_cd = 0; continue
+		}
+		if (in_tee) {
+			if (!tee_dd && wv == "--") { tee_dd = 1; continue }
+			if (!tee_dd && wv ~ /^-/) continue
+			out("T", k, wv); continue
+		}
+		base = wv; sub(/.*\//, "", base)
+		if (base == "tee") { in_tee = 1; tee_dd = 0; continue }
+		if (base == "dd") { in_dd = 1; continue }
+		if (in_dd && wv ~ /^of=/) { out("T", k, substr(wv, 4)); continue }
+		if (atcmd && (wv == "cd" || wv == "pushd")) { in_cd = 1; cd_dd = 0; continue }
+	}
+	if (incomplete) print "E\tincomplete"
+}'
+
+_lex() { # stdin = command; stdout = records (see protocol above)
+	LC_ALL=C awk -v cwd="$CWD" -v home="${HOME:-}" "$_LEX_AWK"
+}
+
+# --- bypass -------------------------------------------------------------------
+INLINE_SKIP=0
+INLINE_REASON=""
+LEX_OUT=""
+if [ -n "$CMD" ]; then
+	# rc checked OUTSIDE the substitution so a failing awk denies in THIS
+	# shell instead of being captured as text.
+	_rc=0
+	LEX_OUT=$(printf '%s' "$CMD" | _lex) || _rc=$?
+	[ "$_rc" -eq 0 ] ||
+		hook_deny "symlink-write-guard" "command tokenizer failed (awk rc=$_rc) — failing closed rather than treating an unparsed command as having no write targets"
+	while IFS= read -r _rec; do
+		case "$_rec" in
+		"A	SYMLINK_WRITE_GUARD_SKIP=1") INLINE_SKIP=1 ;;
+		"A	SYMLINK_WRITE_GUARD_SKIP_REASON="*) INLINE_REASON=${_rec#A	SYMLINK_WRITE_GUARD_SKIP_REASON=} ;;
+		esac
+	done <<EOF
+$LEX_OUT
+EOF
+fi
+
 # Returns NON-ZERO when the audit row could not be written. The bypass is
-# sold as "genuinely audit-logged"; if the row does not land, that sentence is
-# false and the escape hatch becomes an untracked hole. An unwritable log is
-# rare and easy to fix, so refusing is cheap — silently allowing is not.
+# sold as audit-logged; if the row does not land, that sentence is false and
+# the escape hatch becomes an untracked hole, so the caller refuses.
+#
+# Through _lib/pipeline-skip.sh, the designated single writer for this log:
+# jq escapes the reason (v0.34.307 escaped by hand and missed tabs and
+# control characters, which jq then rejected), and every row carries a `gate`
+# so session-start-report.sh can tell these apart from pre-push bypasses. The
+# reason comes from the INLINE assignment when there is one: a hook does not
+# inherit the command's environment, so the inline form — the one the denial
+# advertises — used to be logged as "unstated".
 _audit_bypass() {
-	local root reason log
-	root=$(git rev-parse --show-toplevel 2>/dev/null) || root="$CWD"
-	reason=${SYMLINK_WRITE_GUARD_SKIP_REASON:-unstated}
-	reason=${reason//\\/\\\\}
-	reason=${reason//\"/\\\"}
-	reason=${reason//$'\n'/ }
-	log="$root/.claude/logs/pipeline-skip.jsonl"
-	mkdir -p "$root/.claude/logs" 2>/dev/null || return 1
-	printf '{"ts":"%s","kind":"symlink-write-guard-skip","reason":"%s"}\n' \
-		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" \
-		>>"$log" 2>/dev/null || return 1
+	local root lib reason
+	root=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || root=$CWD
+	lib="${HOOK_DIR}/../_lib/pipeline-skip.sh"
+	[ -f "$lib" ] || return 1
+	# shellcheck source=../_lib/pipeline-skip.sh
+	source "$lib" || return 1
+	reason=${INLINE_REASON:-${SYMLINK_WRITE_GUARD_SKIP_REASON:-unstated}}
+	(
+		cd "$root" 2>/dev/null || exit 1
+		PIPELINE_GATE_SKIP_REASON=$reason pipeline_skip_log "symlink-write-guard"
+	) >/dev/null 2>&1
 }
 
 _bypass_or_deny() {
@@ -94,141 +435,52 @@ _bypass_or_deny() {
 	hook_deny "symlink-write-guard" "bypass REFUSED — the audit row could not be written to .claude/logs/pipeline-skip.jsonl, and an unlogged bypass is not a bypass this guard offers. Fix the log path (check permissions on .claude/logs), then retry."
 }
 
-# Anchored to the START of the command, not to any segment boundary. Accepting
-# it after `;`, `&` or `|` meant the token could sit AFTER the write it was
-# meant to authorise:
-#
-#     cat > .claude/scripts/cr/x.sh; SYMLINK_WRITE_GUARD_SKIP=1 true
-#
-# The guard sees one CMD string and cannot attribute a per-segment prefix to a
-# particular redirect, so the only honest reading is "the whole command is
-# bypassed, and the operator said so up front".
-if printf '%s' "$CMD" | grep -qE '^[[:space:]]*SYMLINK_WRITE_GUARD_SKIP=1[[:space:]]'; then
-	_bypass_or_deny
-fi
-if [ "${SYMLINK_WRITE_GUARD_SKIP:-0}" = "1" ]; then
+if [ "$INLINE_SKIP" = "1" ] || [ "${SYMLINK_WRITE_GUARD_SKIP:-0}" = "1" ]; then
 	_bypass_or_deny
 fi
 
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=""
+# --- collect targets ----------------------------------------------------------
+TARGETS=""
+BASES=$CWD
+CD_UNRESOLVED=""
+[ -n "$FILE_PATH" ] && TARGETS=$FILE_PATH
+_incomplete=0
+while IFS= read -r _rec; do
+	case "$_rec" in
+	"T	"*) TARGETS=$(printf '%s\n%s' "$TARGETS" "${_rec#T	}") ;;
+	"C	"*)
+		_cdt=${_rec#C	}
+		case "$_cdt" in
+		/*) ;;
+		*) _cdt="$CWD/$_cdt" ;;
+		esac
+		BASES=$(printf '%s\n%s' "$BASES" "$_cdt")
+		;;
+	"CU	"*) CD_UNRESOLVED=${_rec#CU	} ;;
+	"X	"*)
+		hook_deny "symlink-write-guard" "REFUSED: a write target contains a newline ('${_rec#X	}'), so this hook cannot check where it lands. Rewrite the path, or use the audited bypass."
+		;;
+	"E	"*) _incomplete=1 ;;
+	esac
+done <<EOF
+$LEX_OUT
+EOF
 
-# --- collect write targets ------------------------------------------------
-TARGETS=$FILE_PATH
-# Every extractor below used `|| true`, which maps ANY failure — a missing
-# grep, a broken sed, an OOM — onto "no targets found", and the empty-TARGETS
-# check further down then EXITS 0. A guard whose parser silently disappearing
-# means "allow" is the fail-open shape this whole file exists to remove.
-#
-# grep's rc 1 is the one benign non-zero: it means "no match", which really is
-# "no target". Anything else, from either tool, denies.
-#
-# _extract RETURNS a status; it must NOT call hook_deny itself. Each call site
-# is a command substitution, so hook_deny would print its JSON into the
-# captured value and its `exit 0` would end only the subshell — the deny would
-# be swallowed and assigned to a variable, which is worse than the `|| true`
-# it replaces. The caller checks the rc and denies in the parent shell.
-_extract() { # $1 = grep -E pattern, $2 = sed -E script; echoes matches, rc 0/9
-	local out rc=0
-	out=$(printf '%s\n' "$CMD" | grep -oE "$1" 2>/dev/null) || rc=$?
-	if [ "$rc" -eq 1 ]; then
-		return 0 # no match — a real, empty answer
-	elif [ "$rc" -ne 0 ]; then
-		return 9 # grep itself failed
-	fi
-	[ -n "$out" ] || return 0
-	printf '%s\n' "$out" | sed -E "$2" || return 9
-}
-_ext_deny() { # $1 = which extractor, $2 = rc
-	hook_deny "symlink-write-guard" "target extraction failed ($1, rc=$2) — failing closed rather than treating an unparsed command as having no write targets"
-}
-if [ -n "$CMD" ]; then
-	# Strips a leading double OR single quote. Single quotes were not handled,
-	# so `> '/opt/homebrew/bin/brew'` kept its apostrophe, failed the absolute
-	# test, and skipped Rule B entirely — incident #1 with different quoting.
-	# rc checked OUTSIDE each substitution — `$(...)` propagates the function
-	# status to `||`, so the deny runs in this shell and its JSON reaches
-	# stdout instead of a variable.
-	_rc=0
-	REDIRECTS=$(_extract \
-		'[0-9]?>>?[[:space:]]*["'"'"']?[^ "'"'"'|;&)]+' \
-		's/^[0-9]?>>?[[:space:]]*["'"'"']?//') || _rc=$?
-	[ "$_rc" -eq 0 ] || _ext_deny "redirects" "$_rc"
-	# EVERY tee operand, not just the first. `tee` takes a LIST of files, so
-	# `tee /tmp/safe .claude/scripts/cr/x.sh` checked only /tmp/safe and let
-	# the protected target through — the guard reported on a decoy. `tee --`
-	# was worse: it recorded `--` and dropped every real operand.
-	#
-	# Grab the whole tee segment up to the next shell separator, then split it
-	# into words and keep the non-flag ones. `--` ends option parsing, so
-	# everything after it is a filename even if it starts with a dash.
-	#
-	# A QUOTED separator defeats the segment scan: in
-	#     tee '/tmp/safe|decoy' <protected-path>
-	# the `|` is DATA, but `[^|;&]*` stops there and the protected operand is
-	# never seen. Properly fixing that needs a shell tokenizer, which is not
-	# something a regex hook should pretend to be — so the ambiguous case is
-	# REFUSED instead. Fail-closed on "I cannot parse this" is the contract
-	# the rest of this file already keeps; quietly parsing half a command is
-	# how the two incidents in the header happened.
-	# Scoped to the tee CLAUSE: the quoted span must begin in the operand
-	# region, not merely somewhere in the command. The first cut asked "does
-	# the command contain tee, and separately contain a quoted separator" —
-	# which refused any long text argument that happened to mention both, and
-	# blocked this very fix's own audit record twice. A guard that fires on
-	# prose gets bypassed habitually, and then it guards nothing.
-	#
-	# The leading run has to skip QUOTED operands too, not just bare words.
-	# Excluding quotes from it meant one quoted operand in front of the
-	# ambiguous one broke the match entirely — `tee "/tmp/safe"
-	# '/tmp/decoy|tail' <protected>` sailed through the check it exists for.
-	# Three alternatives, all separator-free so the run cannot swallow the
-	# very thing being looked for: a bare word, a double-quoted span, a
-	# single-quoted span.
-	_tee_operand='([^"'"'"'|;&[:space:]]+|"[^"|;&]*"|'"'"'[^'"'"'|;&]*'"'"')'
-	_tee_ambiguous='("[^"]*[|;&][^"]*"|'"'"'[^'"'"']*[|;&][^'"'"']*'"'"')'
-	if printf '%s' "$CMD" |
-		grep -qE '\btee[[:space:]]+('"$_tee_operand"'[[:space:]]+)*'"$_tee_ambiguous"; then
-		hook_deny "symlink-write-guard" 'REFUSED: a tee clause contains a QUOTED shell separator, so this hook cannot tell which words are operands and which are pipeline boundaries — and guessing is how a protected path gets skipped. Rewrite without the quoted separator, or use the audited bypass:
-  SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON="why" <command>'
-	fi
-	_rc=0
-	_tee_seg=$(_extract '\btee[[:space:]]+[^|;&]*' 's/^tee[[:space:]]+//') || _rc=$?
-	[ "$_rc" -eq 0 ] || _ext_deny "tee" "$_rc"
-	TEES=""
-	if [ -n "$_tee_seg" ]; then
-		_past_ddash=0
-		# shellcheck disable=SC2086 # deliberate word-splitting of the operand list
-		for _w in $_tee_seg; do
-			if [ "$_past_ddash" = "0" ]; then
-				case "$_w" in
-				--)
-					_past_ddash=1
-					continue
-					;;
-				-*) continue ;;
-				esac
-			fi
-			_w=${_w%\"}
-			_w=${_w#\"}
-			_w=${_w%\'}
-			_w=${_w#\'}
-			TEES=$(printf '%s\n%s' "$TEES" "$_w")
-		done
-	fi
-	# `dd of=path` writes through a symlink exactly like a redirect does, and
-	# it was in the documented-gaps list purely because nobody had written the
-	# two lines. cp/mv/install/ln/sed -i stay listed as gaps: each needs
-	# argument parsing this hook has no business attempting.
-	_rc=0
-	DDS=$(_extract \
-		'\bdd[[:space:]]+([^|;&]*[[:space:]])?of=["'"'"']?[^ "'"'"'|;&)]+' \
-		's/^.*of=["'"'"']?//') || _rc=$?
-	[ "$_rc" -eq 0 ] || _ext_deny "dd" "$_rc"
-	TARGETS=$(printf '%s\n%s\n%s\n%s\n' "$TARGETS" "$REDIRECTS" "$TEES" "$DDS")
+# A command the tokenizer could not finish (an unterminated quote or
+# substitution) is not treated as having no targets: every word that names a
+# protected dir becomes a candidate, and Rule A decides from the filesystem.
+if [ "$_incomplete" = "1" ]; then
+	_cand=$(printf '%s\n' "$CMD" | grep -oE '[^[:space:]"'"'"'<>|;&()]*\.claude/(scripts|hooks|_lib)(/[^[:space:]"'"'"'<>|;&()]*)?' 2>/dev/null) || true
+	[ -n "$_cand" ] && TARGETS=$(printf '%s\n%s' "$TARGETS" "$_cand")
 fi
+
 [ -n "$(printf '%s' "$TARGETS" | tr -d '[:space:]')" ] || exit 0
 
-_deny_symlink() { # $1 = path, $2 = why
+REPO_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=""
+
+_deny_symlink() { # $1 = path written, $2 = why, $3 = where it really goes (optional)
+	local real_hint=""
+	[ -n "${3:-}" ] && real_hint=" (here: '$3')"
 	hook_deny "symlink-write-guard" "REFUSED a write to '$1' — $2
 
 This is the shape that replaced /opt/homebrew/bin/brew with a stub, and that
@@ -237,122 +489,125 @@ damage surfaced much later.
 
 If this is a TEST FIXTURE: build the path from your \$TEST_TMP so it lands in
 a temp dir — e.g. \"\\\$TEST_TMP/.claude/scripts/x.sh\". A temp path is allowed.
-Writing '.claude/scripts/...' relative to the repo is refused NO MATTER the
-cwd, because the guard cannot tell a cd'd shell from an un-cd'd one.
 
-If you really mean to change the production file: edit the real path
-(scripts/..., hooks/..., _lib/...), so the change shows up in the diff.
+If you really mean to change the production file: edit the real path the
+symlink points to$real_hint, so the change shows up in the diff.
 
 Bypass (audit-logged to .claude/logs/pipeline-skip.jsonl):
   SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=\"why\" <command>"
 }
 
-# Does an absolute path land inside one of THIS repo's symlinked .claude dirs?
-# Resolving the parent is what catches the absolute form: `pwd -P` follows the
-# symlink to <repo>/scripts, which the earlier version then treated as
-# "inside the repo, therefore fine" — permitting the exact damage it exists to
-# stop, and permitting it for Write/Edit specifically, since those tools only
-# ever send absolute paths.
-_lands_in_repo_symlink_dir() { # $1 = absolute path
-	local d real
-	# The MARKER is checked before the parent-exists test, because the
-	# resolved-parent path below cannot see a directory that does not exist
-	# yet. An absolute write to `<repo>/.claude/scripts/newdir/x.sh` failed
-	# `[ -d "$d" ]`, returned 1, and was ALLOWED — and the relative case arm
-	# never got a look at it, since a leading `/` matches the `/*` arm first.
-	# Creating a subdirectory is the ordinary way a fixture gets built, so
-	# that was the hole open on the most likely route.
-	case "$1" in
-	*/.claude/scripts/* | */.claude/hooks/* | */.claude/_lib/*)
-		[ -n "$REPO_ROOT" ] || return 1
-		case "$1" in
-		"$REPO_ROOT"/*) return 0 ;;
-		esac
-		;;
-	esac
-	d=$(dirname "$1")
-	[ -d "$d" ] || return 1
-	real=$(cd "$d" 2>/dev/null && pwd -P) || return 1
-	[ -n "$REPO_ROOT" ] || return 1
-	case "$real/" in
-	"$REPO_ROOT"/scripts/* | "$REPO_ROOT"/scripts/ | \
-		"$REPO_ROOT"/hooks/* | "$REPO_ROOT"/hooks/ | \
-		"$REPO_ROOT"/_lib/* | "$REPO_ROOT"/_lib/)
-		# It resolves into production. Only refuse when the path was written
-		# THROUGH the .claude symlink — a direct `scripts/foo.sh` edit is
-		# ordinary work and must stay allowed.
-		case "$1" in
-		*/.claude/scripts/* | */.claude/hooks/* | */.claude/_lib/*) return 0 ;;
-		esac
-		;;
+_has_protected() { # $1 = path; rc 0 when it passes through .claude/{scripts,hooks,_lib}
+	case "/$1/" in
+	*/.claude/scripts/* | */.claude/hooks/* | */.claude/_lib/*) return 0 ;;
 	esac
 	return 1
 }
 
-while IFS= read -r t; do
-	[ -n "$t" ] || continue
-	t_norm="${t#./}"
-
-	# A target built from an unexpanded variable cannot be resolved here. The
-	# common case by far is a fixture path ($TEST_TMP/...), and refusing those
-	# would deny the remedy this guard prescribes — after which it gets
-	# bypassed habitually and protects nothing. Left to Rule B's realpath
-	# check, which sees through nothing, so this is a known bound.
-	case "$t_norm" in
-	'$'* | '"$'* | "'\$"*) continue ;;
-	esac
-
-	case "$t_norm" in
-	/*)
-		# Absolute: does it land in the repo's symlinked dirs?
-		if _lands_in_repo_symlink_dir "$t_norm"; then
-			_deny_symlink "$t" \
-				".claude/{scripts,hooks,_lib} are SYMLINKS to this repo's production directories — this absolute path resolves into one of them"
-		fi
-		;;
-	.claude/scripts/* | .claude/hooks/* | .claude/_lib/* | \
-		*/.claude/scripts/* | */.claude/hooks/* | */.claude/_lib/*)
-		# Relative through the symlink. Refused regardless of cwd: the hook
-		# cannot verify a cd that happens inside the same command, and the
-		# fixture remedy (an absolute temp path) is unaffected.
-		#
-		# Anchored to a path boundary — leading, or after a `/`. The bare
-		# `*.claude/...` form also matched `notes.claude/scripts/x`, an
-		# ordinary directory that merely ENDS in ".claude" and is nobody's
-		# symlink. A guard that refuses innocent writes gets bypassed
-		# habitually, and then it is not guarding anything.
-		_deny_symlink "$t" \
-			".claude/{scripts,hooks,_lib} are SYMLINKS to this repo's production directories, so a relative write there lands on the real file"
-		;;
-	esac
-
-	# --- Rule B: a PATH directory outside this repo -------------------------
-	case "$t_norm" in
-	/*)
-		t_dir=$(dirname "$t_norm")
-		[ -d "$t_dir" ] || continue
-		t_real=$(cd "$t_dir" 2>/dev/null && pwd -P) || continue
-		if [ -n "$REPO_ROOT" ]; then
-			case "$t_real/" in
-			"$REPO_ROOT"/*) continue ;;
+# Rule A. Echoes "<symlink>\t<its target>" for the first symlink at or below
+# the protected `.claude` dir, rc 0; rc 1 when the path is symlink-free there.
+# Walks the path AS WRITTEN, component by component, so a not-yet-existing
+# tail (a fixture's new subdirectory) is simply where the walk stops.
+_protected_symlink() { # $1 = absolute path
+	local rest comp cur="" armed=0 prev=""
+	rest=${1#/}
+	while [ -n "$rest" ]; do
+		case "$rest" in
+		*/*)
+			comp=${rest%%/*}
+			rest=${rest#*/}
+			;;
+		*)
+			comp=$rest
+			rest=""
+			;;
+		esac
+		[ -n "$comp" ] || continue
+		cur="$cur/$comp"
+		if [ "$armed" = "0" ] && [ "$prev" = ".claude" ]; then
+			case "$comp" in
+			scripts | hooks | _lib)
+				armed=1
+				# The .claude dir above it counts too: a symlinked .claude
+				# moves every protected dir with it.
+				if [ -L "${cur%/*}" ]; then
+					printf '%s\t%s\n' "${cur%/*}" "$(readlink "${cur%/*}" 2>/dev/null)"
+					return 0
+				fi
+				;;
 			esac
 		fi
-		case "$t_real" in
-		/tmp/* | /private/tmp/* | /var/folders/*) continue ;;
-		esac
-		_on_path=0
-		_old_ifs=$IFS
-		IFS=:
-		for d in $PATH; do
-			[ -n "$d" ] || continue
-			d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
-			[ "$d_real" = "$t_real" ] && _on_path=1 && break
-		done
-		IFS=$_old_ifs
-		if [ "$_on_path" = "1" ]; then
-			_deny_symlink "$t" \
-				"'$t_real' is on \$PATH and outside this repo — writing there replaces a binary other tools resolve"
+		prev=$comp
+		[ "$armed" = "1" ] || continue
+		if [ -L "$cur" ]; then
+			printf '%s\t%s\n' "$cur" "$(readlink "$cur" 2>/dev/null)"
+			return 0
 		fi
+		[ -e "$cur" ] || return 1
+	done
+	return 1
+}
+
+_check_rule_a() { # $1 = path as written, $2 = absolute candidate
+	local hit link dest
+	_has_protected "$2" || return 0
+	hit=$(_protected_symlink "$2") || return 0
+	link=${hit%%	*}
+	dest=${hit#*	}
+	_deny_symlink "$1" "'$link' is a SYMLINK (-> '$dest'), so this write lands on whatever it points to, not at the path written" "$dest"
+}
+
+_check_rule_b() { # $1 = path as written, $2 = absolute candidate
+	local t_dir t_real d d_real on_path=0 old_ifs
+	t_dir=$(dirname "$2")
+	[ -d "$t_dir" ] || return 0
+	t_real=$(cd "$t_dir" 2>/dev/null && pwd -P) || return 0
+	if [ -n "$REPO_ROOT" ]; then
+		case "$t_real/" in
+		"$REPO_ROOT"/*) return 0 ;;
+		esac
+	fi
+	case "$t_real" in
+	/tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) return 0 ;;
+	esac
+	old_ifs=$IFS
+	IFS=:
+	for d in $PATH; do
+		[ -n "$d" ] || continue
+		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
+		if [ "$d_real" = "$t_real" ]; then
+			on_path=1
+			break
+		fi
+	done
+	IFS=$old_ifs
+	[ "$on_path" = "1" ] || return 0
+	_deny_symlink "$1" "'$t_real' is on \$PATH and outside this repo — writing there replaces a binary other tools resolve"
+}
+
+while IFS= read -r t; do
+	[ -n "$t" ] || continue
+	case "$t" in
+	/*)
+		_check_rule_a "$t" "$t"
+		_check_rule_b "$t" "$t"
+		;;
+	*)
+		# Relative: the shell resolves it against wherever the command has
+		# cd'd to by then. Every candidate base is checked; when a cd target
+		# could not be resolved, a protected relative write cannot be checked
+		# at all, and is refused with the remedy instead of guessed at.
+		if [ -n "$CD_UNRESOLVED" ] && _has_protected "$t"; then
+			hook_deny "symlink-write-guard" "REFUSED a write to '$t' — the command cd's to '$CD_UNRESOLVED', which this hook cannot resolve, so it cannot check whether .claude/{scripts,hooks,_lib} there is a symlink. Write the absolute path instead, or use the audited bypass:
+  SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=\"why\" <command>"
+		fi
+		while IFS= read -r _base; do
+			[ -n "$_base" ] || continue
+			_check_rule_a "$t" "$_base/${t#./}"
+			_check_rule_b "$t" "$_base/${t#./}"
+		done <<BASES_EOF
+$BASES
+BASES_EOF
 		;;
 	esac
 done <<EOF
