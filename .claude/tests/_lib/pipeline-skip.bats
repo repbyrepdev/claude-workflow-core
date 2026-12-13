@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 # covers: _lib/pipeline-skip.sh
 #
-# _lib/pipeline-skip.sh is the ONE writer for .claude/logs/pipeline-skip.jsonl
-# (pre-push bypasses, cap overrides, the symlink-write-guard bypass). Its
-# callers refuse their override when the row cannot be written, so the row's
-# shape is a contract.
+# _lib/pipeline-skip.sh is the designated writer for
+# .claude/logs/pipeline-skip.jsonl (pre-push bypasses, cap overrides, the
+# symlink-write-guard bypass). Most callers refuse their override when the row
+# cannot be written, so the row's shape is a contract.
 
 load '../assert'
 
