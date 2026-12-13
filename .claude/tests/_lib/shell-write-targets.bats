@@ -100,11 +100,11 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 	_expect "$(printf 'cat <<EOF\nbody\nEOF\necho x > after.txt')" "T | after.txt"
 }
 
-@test 'a heredoc inside a $(...) commit message is data' {
+@test "a heredoc inside a command-substitution commit message is data" {
 	_expect "$(printf '%s\n' 'git commit -m "$(cat <<'"'"'EOF'"'"'' 'fix: a > b "quoted"' 'EOF' ')"')" ""
 }
 
-@test 'writes nested in $(...), backticks and >(...) are found' {
+@test "writes nested in command substitution, backticks and process substitution are found" {
 	# The assignment itself is reported too (its value is opaque: *).
 	_expect 'x=$(echo y > a)' "$(printf 'T | a\nA | x=*')"
 	_expect 'echo `echo y > b`' "T | b"
@@ -116,11 +116,11 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 	_expect "tee >(cat) '\$PWD/lit' </dev/null" 'T | $PWD/lit'
 }
 
-@test 'quotes inside ${...} do not end it early' {
+@test "quotes inside a braced parameter expansion do not end it early" {
 	_expect "echo \${x:-'}'} > f" "T | f"
 }
 
-@test 'arithmetic is not a redirect: $((..)) and ((..))' {
+@test "arithmetic is not a redirect: arithmetic expansion and the (( )) command" {
 	_expect 'echo $((1 > 0)) > f' "T | f"
 	_expect "$(printf '(( y = 1 << 2 ))\necho x > g')" "T | g"
 }
@@ -131,13 +131,13 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 
 # --- expansions -----------------------------------------------------------------
 
-@test '~, $HOME and ${HOME} expand to the given home' {
+@test "tilde, HOME and braced HOME expand to the given home" {
 	_expect 'echo x > ~/a' "T | /HOME/a"
 	_expect 'echo x > "$HOME/b"' "T | /HOME/b"
 	_expect 'echo x > "${HOME}/c"' "T | /HOME/c"
 }
 
-@test '$PWD-rooted targets come out RELATIVE, so the caller joins them to every cd' {
+@test "PWD-rooted targets come out RELATIVE, so the caller joins them to every cd" {
 	_expect 'printf x > "$PWD/a/b"' "T | a/b"
 	_expect 'printf x > "${PWD}/c"' "T | c"
 	_expect 'cd /p && printf x > $PWD/d' "$(printf 'C | /p\nT | d')"

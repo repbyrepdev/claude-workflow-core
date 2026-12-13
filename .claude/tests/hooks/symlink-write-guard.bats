@@ -336,7 +336,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_allowed
 }
 
-@test 'fixture paths: an absolute temp path and the literal $TEST_TMP form are allowed' {
+@test "fixture paths: an absolute temp path and the literal TEST_TMP-variable form are allowed" {
 	_bash "$PLUG" "cat > /var/folders/ab/T/t.99/.claude/scripts/cr/x.sh"
 	_allowed
 	_bash "$PLUG" "cat > /tmp/fixture/.claude/hooks/x.sh"
@@ -378,7 +378,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 
 # --- cd and $PWD ------------------------------------------------------------------
 
-@test "\$PWD and \${PWD} are resolved against wherever the command cd'd" {
+@test "PWD and braced PWD are resolved against wherever the command cd'd" {
 	_bash "$PLUG" 'printf x > "$PWD/.claude/scripts/cr/x.sh"'
 	_denied
 	_bash "$PLUG" 'printf x > "${PWD}/.claude/hooks/x.sh"'
@@ -415,7 +415,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_denied
 }
 
-@test '~, $HOME and ${HOME} in a target are expanded' {
+@test "tilde, HOME and braced HOME in a target are expanded" {
 	local h="$TEST_TMP/home" cmd
 	_mkrepo_plugin "$h"
 	for cmd in 'echo x > ~/.claude/hooks/x.sh' 'echo x > "$HOME/.claude/hooks/x.sh"' 'echo x > "${HOME}/.claude/scripts/x.sh"'; do
