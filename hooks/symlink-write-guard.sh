@@ -92,12 +92,21 @@ printf '%s' "$PAYLOAD" | jq -e . >/dev/null 2>&1 ||
 	hook_deny "symlink-write-guard" "hook payload is not valid JSON — failing closed"
 
 TOOL=$(printf '%s' "$PAYLOAD" | jq -r '.tool_name // ""')
-case "$TOOL" in
+# The `# matcher:` header is the ONE list of inspected tools. Registration
+# reads it, and so does this filter, so the two cannot drift apart. A header
+# that lost its matcher fails CLOSED: an empty list would otherwise wave
+# every tool through.
+_MATCHER=$(sed -n 's/^# matcher:[[:space:]]*//p' "${BASH_SOURCE[0]}" 2>/dev/null | head -n 1)
+[ -n "$_MATCHER" ] ||
+	hook_deny "symlink-write-guard" "could not read this hook's own '# matcher:' header, which is the list of tools it inspects — failing closed"
 # An empty tool_name is inspected rather than waved through: a payload that
 # does not say what it is may still carry a command or a file_path.
-Bash | Write | Edit | MultiEdit | NotebookEdit | "") ;;
-*) exit 0 ;;
-esac
+if [ -n "$TOOL" ]; then
+	case "|$_MATCHER|" in
+	*"|$TOOL|"*) ;;
+	*) exit 0 ;;
+	esac
+fi
 
 CMD=""
 FILE_PATH=""
@@ -416,23 +425,33 @@ fi
 # reason comes from the INLINE assignment when there is one: a hook does not
 # inherit the command's environment, so the inline form — the one the denial
 # advertises — used to be logged as "unstated".
+#
+# The writer's own diagnostic is KEPT (in _AUDIT_ERR) and quoted in the
+# refusal, so the operator learns WHY the row did not land.
+_AUDIT_ERR=""
 _audit_bypass() {
 	local root lib reason
 	root=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || root=$CWD
 	lib="${HOOK_DIR}/../_lib/pipeline-skip.sh"
-	[ -f "$lib" ] || return 1
+	if [ ! -f "$lib" ]; then
+		_AUDIT_ERR="$lib not found next to this hook"
+		return 1
+	fi
 	# shellcheck source=../_lib/pipeline-skip.sh
-	source "$lib" || return 1
+	if ! source "$lib"; then
+		_AUDIT_ERR="could not source $lib"
+		return 1
+	fi
 	reason=${INLINE_REASON:-${SYMLINK_WRITE_GUARD_SKIP_REASON:-unstated}}
-	(
-		cd "$root" 2>/dev/null || exit 1
-		PIPELINE_GATE_SKIP_REASON=$reason pipeline_skip_log "symlink-write-guard"
-	) >/dev/null 2>&1
+	_AUDIT_ERR=$(
+		cd "$root" 2>&1 || exit 1
+		PIPELINE_GATE_SKIP_REASON=$reason pipeline_skip_log "symlink-write-guard" 2>&1 >/dev/null
+	)
 }
 
 _bypass_or_deny() {
 	_audit_bypass && exit 0
-	hook_deny "symlink-write-guard" "bypass REFUSED — the audit row could not be written to .claude/logs/pipeline-skip.jsonl, and an unlogged bypass is not a bypass this guard offers. Fix the log path (check permissions on .claude/logs), then retry."
+	hook_deny "symlink-write-guard" "bypass REFUSED — the audit row could not be written to .claude/logs/pipeline-skip.jsonl (${_AUDIT_ERR:-no diagnostic}), and an unlogged bypass is not a bypass this guard offers. Fix the log path, then retry."
 }
 
 if [ "$INLINE_SKIP" = "1" ] || [ "${SYMLINK_WRITE_GUARD_SKIP:-0}" = "1" ]; then
@@ -470,7 +489,13 @@ EOF
 # substitution) is not treated as having no targets: every word that names a
 # protected dir becomes a candidate, and Rule A decides from the filesystem.
 if [ "$_incomplete" = "1" ]; then
-	_cand=$(printf '%s\n' "$CMD" | grep -oE '[^[:space:]"'"'"'<>|;&()]*\.claude/(scripts|hooks|_lib)(/[^[:space:]"'"'"'<>|;&()]*)?' 2>/dev/null) || true
+	# grep rc 1 is "no match" — a real, empty answer. Anything else is the
+	# scan itself failing, and a failed safety scan must not read as "no
+	# candidates", which would end in exit 0.
+	_rc=0
+	_cand=$(printf '%s\n' "$CMD" | grep -oE '[^[:space:]"'"'"'<>|;&()]*\.claude/(scripts|hooks|_lib)(/[^[:space:]"'"'"'<>|;&()]*)?' 2>/dev/null) || _rc=$?
+	[ "$_rc" -le 1 ] ||
+		hook_deny "symlink-write-guard" "the fallback scan of an unparseable command failed (grep rc=$_rc) — failing closed"
 	[ -n "$_cand" ] && TARGETS=$(printf '%s\n%s' "$TARGETS" "$_cand")
 fi
 

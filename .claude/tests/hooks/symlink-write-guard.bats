@@ -43,6 +43,9 @@ setup() {
 	TEST_TMP=$(cd "$TEST_TMP" && pwd -P) || return 1
 	# An inherited bypass or log redirect would change what is being tested.
 	unset SYMLINK_WRITE_GUARD_SKIP SYMLINK_WRITE_GUARD_SKIP_REASON SKIP_LOG
+	# Rule B cases use /usr/bin as "a PATH dir outside the repo". Put it on
+	# PATH explicitly instead of trusting the runner's environment.
+	PATH="/usr/bin:$PATH"
 	_mkrepo_plugin "$TEST_TMP/plugin"
 	PLUG="$TEST_TMP/plugin"
 	CONS="$TEST_TMP/consumer"
@@ -345,7 +348,15 @@ _skip_row() { # $1 = repo; echoes the LAST symlink-write-guard audit row
 	jq -nc --arg c "cat > .claude/scripts/cr/x.sh" --arg d "$PLUG" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
 	run bash -c "cd '$PLUG' && SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=from-env bash '$GUARD' < '$TEST_TMP/p.json'"
 	_allowed
-	[ "$(_skip_row "$PLUG" | jq -r .reason)" = "from-env" ]
+	local row
+	row=$(_skip_row "$PLUG") || return 1
+	[ "$(printf '%s' "$row" | jq -c '{reason, gate}')" = '{"reason":"from-env","gate":"symlink-write-guard"}' ] || {
+		echo "row: $row"
+		return 1
+	}
+	# The fixture repo has no commits: the sha is the explicit placeholder,
+	# not "HEAD\nunknown" glued together.
+	[ "$(printf '%s' "$row" | jq -r .sha)" = "unknown" ] || return 1
 }
 
 @test "a bypass whose audit row cannot be written is REFUSED" {
@@ -453,4 +464,166 @@ _skip_row() { # $1 = repo; echoes the LAST symlink-write-guard audit row
 	run bash -c "cd '$fresh' && source '$PLUGIN/_lib/pipeline-skip.sh' && PIPELINE_GATE_SKIP_REASON=r pipeline_skip_log probe"
 	[ "$status" -eq 0 ]
 	[ "$(jq -c '{sha, branch, gate}' "$fresh/.claude/logs/pipeline-skip.jsonl")" = '{"sha":"unknown","branch":"unknown","gate":"probe"}' ]
+}
+
+# --- coverage added from the Phase 0.5 review of #2660 ---------------------
+
+_guard_copy() { # $1 = dir, $2 = "no-skip-lib" to leave the audit writer out
+	mkdir -p "$1/hooks" "$1/_lib"
+	cp "$GUARD" "$1/hooks/symlink-write-guard.sh"
+	cp "$PLUGIN/_lib/hook-deny.sh" "$1/_lib/"
+	[ "${2:-}" = "no-skip-lib" ] || cp "$PLUGIN/_lib/pipeline-skip.sh" "$1/_lib/"
+}
+
+@test "tools outside the matcher are never inspected: Grep, Glob, WebFetch" {
+	local t
+	for t in Grep Glob WebFetch NotebookRead; do
+		_tool "$PLUG" "$t" "$PLUG/.claude/hooks/shared-hook.sh"
+		_allowed || {
+			echo "tool=$t"
+			return 1
+		}
+	done
+}
+
+@test "MultiEdit file_path and NotebookEdit notebook_path are inspected" {
+	_tool "$PLUG" MultiEdit "$PLUG/.claude/scripts/cr/thread-reply.sh"
+	_denied
+	jq -nc --arg f "$PLUG/.claude/hooks/nb.ipynb" --arg d "$PLUG" '{tool_name:"NotebookEdit", tool_input:{notebook_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
+	_run_in "$PLUG"
+	_denied
+}
+
+@test "a payload with no tool_name is still inspected" {
+	jq -nc --arg c "cat > .claude/scripts/cr/x.sh" --arg d "$PLUG" '{tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+	_run_in "$PLUG"
+	_denied
+}
+
+@test "the runtime tool list IS the matcher header: one list, and a lost header fails closed" {
+	local g="$TEST_TMP/g"
+	_guard_copy "$g"
+	# Drop Edit from the header: the filter must follow it.
+	sed -i.bak 's/^# matcher: .*/# matcher: Bash|Write/' "$g/hooks/symlink-write-guard.sh"
+	jq -nc --arg f "$PLUG/.claude/scripts/cr/thread-reply.sh" --arg d "$PLUG" '{tool_name:"Edit", tool_input:{file_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
+	run bash -c "cd '$PLUG' && bash '$g/hooks/symlink-write-guard.sh' < '$TEST_TMP/p.json'"
+	_allowed
+	# Delete the header line entirely: that must DENY, not allow everything.
+	sed -i.bak '/^# matcher:/d' "$g/hooks/symlink-write-guard.sh"
+	run bash -c "cd '$PLUG' && bash '$g/hooks/symlink-write-guard.sh' < '$TEST_TMP/p.json'"
+	_denied
+	assert_output_contains "matcher"
+}
+
+@test "every write operator is a write: >| &> &>> <> 2> 2>>" {
+	local op
+	for op in '>|' '&>' '&>>' '<>' '2>' '2>>'; do
+		_bash "$PLUG" "echo x $op .claude/scripts/cr/x.sh"
+		_denied || {
+			echo "operator: $op"
+			return 1
+		}
+	done
+}
+
+@test 'a write hidden inside $(...), backticks or >(...) is still seen' {
+	_bash "$PLUG" 'x=$(echo y > .claude/scripts/cr/x.sh)'
+	_denied
+	_bash "$PLUG" 'echo `echo y > .claude/hooks/x.sh`'
+	_denied
+	_bash "$PLUG" 'echo y | tee >(cat > .claude/_lib/x.sh) >/dev/null'
+	_denied
+}
+
+@test 'a leading ~, $HOME and ${HOME} are expanded' {
+	local h="$TEST_TMP/home" cmd
+	_mkrepo_plugin "$h"
+	for cmd in 'echo x > ~/.claude/hooks/x.sh' 'echo x > "$HOME/.claude/hooks/x.sh"' 'echo x > "${HOME}/.claude/scripts/x.sh"'; do
+		jq -nc --arg c "$cmd" --arg d "$CONS" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+		run bash -c "cd '$CONS' && HOME='$h' bash '$GUARD' < '$TEST_TMP/p.json'"
+		_denied || {
+			echo "cmd: $cmd"
+			return 1
+		}
+	done
+}
+
+@test "pushd, cd -- and a second cd are all followed" {
+	_bash "$CONS" "pushd $PLUG && echo x > .claude/scripts/x.sh"
+	_denied
+	_bash "$CONS" "cd -- $PLUG && echo x > .claude/scripts/x.sh"
+	_denied
+	_bash "$CONS" "cd /tmp && cd $PLUG && echo x > .claude/hooks/x.sh"
+	_denied
+}
+
+@test "a <<- heredoc (tab-stripped) and a double-quoted delimiter are data too" {
+	_bash "$PLUG" "$(printf 'cat <<-EOF > /tmp/notes\n\tfoo > .claude/scripts/cr/x.sh\n\tEOF\necho done')"
+	_allowed
+	_bash "$PLUG" "$(printf 'cat <<"END" > /tmp/notes\nfoo > .claude/hooks/x.sh\nEND')"
+	_allowed
+}
+
+@test "the command AFTER a heredoc is still parsed" {
+	_bash "$PLUG" "$(printf 'cat <<EOF > /tmp/notes\nbody\nEOF\necho x > .claude/scripts/cr/x.sh')"
+	_denied
+}
+
+@test "a failing tokenizer DENIES rather than allowing an unparsed command" {
+	mkdir -p "$TEST_TMP/badbin"
+	printf '#!/bin/sh\nexit 3\n' >"$TEST_TMP/badbin/awk"
+	chmod +x "$TEST_TMP/badbin/awk"
+	jq -nc --arg c "echo hello" --arg d "$PLUG" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+	run bash -c "cd '$PLUG' && PATH='$TEST_TMP/badbin:$PATH' bash '$GUARD' < '$TEST_TMP/p.json'"
+	_denied
+	assert_output_contains "tokenizer failed"
+}
+
+@test "a bypass with the audit writer missing is REFUSED and says why" {
+	local g="$TEST_TMP/g"
+	_guard_copy "$g" no-skip-lib
+	jq -nc --arg c "SYMLINK_WRITE_GUARD_SKIP=1 cat > .claude/scripts/cr/x.sh" --arg d "$PLUG" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+	run bash -c "cd '$PLUG' && bash '$g/hooks/symlink-write-guard.sh' < '$TEST_TMP/p.json'"
+	_denied
+	assert_output_contains "pipeline-skip.sh not found"
+}
+
+@test "an unfinished substitution, expansion or arithmetic still checks the protected words" {
+	local cmd
+	for cmd in 'cat > .claude/scripts/cr/x.sh $(echo' 'cat > .claude/hooks/x.sh ${X' 'cat > .claude/_lib/x.sh $((1+'; do
+		_bash "$PLUG" "$cmd"
+		_denied || {
+			echo "cmd: $cmd"
+			return 1
+		}
+	done
+	# ...and the same unfinished shape over a REAL dir stays allowed.
+	_bash "$CONS" 'cat > .claude/scripts/deploy/x.sh $(echo'
+	_allowed
+}
+
+@test "a symlinked .claude dir itself, a symlinked subdir and a dangling leaf are refused" {
+	local r="$TEST_TMP/r"
+	mkdir -p "$r/real-claude/scripts" "$r/elsewhere"
+	ln -s real-claude "$r/.claude"
+	_tool "$r" Write "$r/.claude/scripts/x.sh"
+	_denied
+	# Real .claude/scripts, but a symlinked directory below it.
+	mkdir -p "$CONS/.claude/scripts/real"
+	ln -s "$r/elsewhere" "$CONS/.claude/scripts/linked-dir"
+	_tool "$CONS" Write "$CONS/.claude/scripts/linked-dir/x.sh"
+	_denied
+	_tool "$CONS" Write "$CONS/.claude/scripts/real/x.sh"
+	_allowed
+	# A dangling leaf symlink: -L is checked before -e.
+	ln -s "$r/does-not-exist.sh" "$CONS/.claude/hooks/dangling.sh"
+	_tool "$CONS" Write "$CONS/.claude/hooks/dangling.sh"
+	_denied
+}
+
+@test "Rule B exempts a temp dir on PATH (where test stubs live)" {
+	mkdir -p "$TEST_TMP/stubbin"
+	jq -nc --arg c "printf x > $TEST_TMP/stubbin/git" --arg d "$PLUG" '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' >"$TEST_TMP/p.json"
+	run bash -c "cd '$PLUG' && PATH='$TEST_TMP/stubbin:$PATH' bash '$GUARD' < '$TEST_TMP/p.json'"
+	_allowed
 }
