@@ -44,12 +44,23 @@ deny() {
 
 # Bypass FIRST — before stdin read — so emergency override works even
 # if stdin is broken.
+#
+# (#2668) Rc 0 only when the row was written, the log path in BYPASS_LOG;
+# otherwise rc 1 with the reason on stderr. The row goes to the repo the call
+# works in, so a call outside any repo has nowhere to write it, and the
+# bypass must say so rather than report a row that does not exist.
 _audit_log_bypass() {
 	local repo_root log_dir log_file
-	repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+	if ! repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || [ -z "$repo_root" ]; then
+		echo "monitor-misuse-block: '$PWD' is not inside a git repo — no repo log for the bypass row" >&2
+		return 1
+	fi
 	log_dir="$repo_root/.claude/logs"
 	log_file="$log_dir/monitor-misuse-bypass.jsonl"
-	mkdir -p "$log_dir" 2>/dev/null || return 0
+	if ! mkdir -p "$log_dir" 2>/dev/null; then
+		echo "monitor-misuse-block: cannot create $log_dir" >&2
+		return 1
+	fi
 	local cmd_hash="-"
 	if [ -n "${1:-}" ]; then
 		# Try sha256sum first (GNU coreutils, Linux default), fall back
@@ -73,11 +84,14 @@ _audit_log_bypass() {
 	fi
 	local ts
 	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-	printf '{"ts":"%s","event":"monitor_misuse_skip","cmd_hash":"%s"}\n' "$ts" "$cmd_hash" >>"$log_file" 2>/dev/null || true
+	if ! printf '{"ts":"%s","event":"monitor_misuse_skip","cmd_hash":"%s"}\n' "$ts" "$cmd_hash" >>"$log_file" 2>/dev/null; then
+		echo "monitor-misuse-block: cannot append to $log_file" >&2
+		return 1
+	fi
+	BYPASS_LOG=$log_file
 }
 
 if [ "${MONITOR_MISUSE_SKIP:-0}" = "1" ]; then
-	echo "monitor-misuse-block: MONITOR_MISUSE_SKIP=1 — passing through (logged to .claude/logs/monitor-misuse-bypass.jsonl)" >&2
 	# Bypass path intentionally runs BEFORE the jq presence check
 	# below — operator's emergency override must work even if jq
 	# is missing from the environment. The audit-log helpers handle
@@ -104,7 +118,11 @@ if [ "${MONITOR_MISUSE_SKIP:-0}" = "1" ]; then
 	else
 		echo "monitor-misuse-block: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
 	fi
-	_audit_log_bypass "$bypass_cmd"
+	if _audit_log_bypass "$bypass_cmd"; then
+		echo "monitor-misuse-block: MONITOR_MISUSE_SKIP=1 — passing through (logged to $BYPASS_LOG)" >&2
+	else
+		echo "monitor-misuse-block: MONITOR_MISUSE_SKIP=1 — passing through, but NO audit row was written (see above)" >&2
+	fi
 	exit 0
 fi
 

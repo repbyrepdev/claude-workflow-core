@@ -105,6 +105,16 @@ _in() {
 	[ "$output" = "$B"$'\n'"GIT_DIR=$A/.git" ]
 }
 
+@test "after entering, the session root is still the one the session's git environment gives (#2668)" {
+	# The readers of session state never enter the call's repo, so they keep
+	# an inherited GIT_DIR. A hook that entered and cleared it must find the
+	# session root where they do, or one session's queue splits in two.
+	git init -q "$TEST_TMP/c" || return 1
+	_in "$A" "export GIT_DIR='$TEST_TMP/c/.git' GIT_WORK_TREE='$TEST_TMP/c'; before=\$(call_repo_session_root); call_repo_enter '{\"cwd\":\"$B/sub\"}' && echo \"\$before|\$(call_repo_session_root)\""
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$TEST_TMP/c|$TEST_TMP/c" ]
+}
+
 @test "in the start directory an inherited GIT_DIR is the session's own, and stays (#2668)" {
 	_in "$A" "export GIT_DIR='$B/.git'; call_repo_enter '{\"cwd\":\"$A\"}' && echo \"GIT_DIR=\${GIT_DIR:-unset}\""
 	[ "$status" -eq 0 ] || return 1

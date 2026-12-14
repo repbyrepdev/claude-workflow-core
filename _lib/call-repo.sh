@@ -51,9 +51,11 @@
 #                              hook STARTED in — the session's start checkout,
 #                              where Claude Code runs it — even after
 #                              call_repo_enter moved on (it records that
-#                              directory in CALL_REPO_START_DIR first). Falls
-#                              back to the directory itself outside a repo.
-#                              Always rc 0.
+#                              directory in CALL_REPO_START_DIR first, and the
+#                              root itself in CALL_REPO_SESSION_ROOT before it
+#                              clears git's variables, so the answer is the one
+#                              the session's readers get). Falls back to the
+#                              directory itself outside a repo. Always rc 0.
 #
 # SESSION STATE STAYS PUT. Two queues belong to the session, not to whichever
 # repo a call happens to work in: the hook-ack queue (_lib/hook-ack.sh, read
@@ -107,6 +109,11 @@ call_repo_enter() {
 	[ -n "${CALL_REPO_START_DIR:-}" ] || CALL_REPO_START_DIR=$PWD
 	d=$(call_repo_dir "${1:-}")
 	[ "$d" = "$PWD" ] && return 0
+	# The session root, resolved BEFORE the move and the clear below. The
+	# readers of session state (stale-state-gate, hook-ack-clear) never move
+	# and keep the session's git environment, so this is where they look; one
+	# resolved after the clear could differ, and split the session's queues.
+	[ -n "${CALL_REPO_SESSION_ROOT:-}" ] || CALL_REPO_SESSION_ROOT=$(call_repo_session_root)
 	cd "$d" 2>/dev/null || {
 		echo "call-repo: cannot enter the call's directory '$d' — staying in '$PWD'" >&2
 		return 1
@@ -124,6 +131,10 @@ call_repo_root() {
 }
 
 call_repo_session_root() {
+	if [ -n "${CALL_REPO_SESSION_ROOT:-}" ]; then
+		printf '%s\n' "$CALL_REPO_SESSION_ROOT"
+		return 0
+	fi
 	local d=${CALL_REPO_START_DIR:-$PWD}
 	git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf '%s\n' "$d"
 }

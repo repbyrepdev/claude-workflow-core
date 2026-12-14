@@ -130,6 +130,22 @@ done"
 	[[ $got_hash =~ ^[a-f0-9]{64}$ ]]
 }
 
+@test "a bypass whose row cannot be written says so, and claims no log (#2668)" {
+	# The row goes to the repo the call works in. A call outside any repo has
+	# nowhere to write it: the operator's override still applies, but the hook
+	# must not report a row that does not exist.
+	local out p
+	out="$BATS_TEST_TMPDIR/norepo"
+	mkdir -p "$out"
+	p=$(jq -nc --arg c 'until grep -q done; do sleep 5; done' --arg d "$out" '{tool_name:"Monitor",tool_input:{command:$c},cwd:$d}')
+	run bash -c 'cd "$1" && MONITOR_MISUSE_SKIP=1 bash "$2" <<<"$3" 2>&1' _ "$TEST_TMP" "$SCRIPT" "$p"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"is not inside a git repo"* ]] || return 1
+	[[ $output == *"NO audit row was written"* ]] || return 1
+	[[ $output != *"logged to"* ]] || return 1
+	[ ! -e "$TEST_TMP/.claude/logs/monitor-misuse-bypass.jsonl" ]
+}
+
 # --- non-Monitor passthrough ------------------------------------
 
 @test "non-Monitor tool passes through" {
