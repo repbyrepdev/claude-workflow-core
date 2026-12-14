@@ -94,7 +94,7 @@ deny() {
 # (scripts/ship-pr-cycle.sh). Best-effort: if absent, the Agent-path handshake
 # below falls back to expecting protocol 1. Resolves ../_lib relative to THIS
 # hook so it works at the plugin hooks/ layout AND a consumer .claude/hooks/.
-_SCG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd || echo "")"
+_SCG_LIB_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd || echo "")"
 # v0.34.32 (#2238 CR; r2 #2238): the protocol lib is a SECURITY-GATE input. If it
 # is PRESENT it MUST load — a present-but-UNREADABLE lib OR a present-but-
 # UNSOURCEABLE lib (syntax error) fails CLOSED on the Agent path (flag →
@@ -136,10 +136,36 @@ _scg_branch_is_pipeline() { # is HEAD of the repo at $PWD a pipeline branch?
 	return 1
 }
 _scg_start=$PWD
-_scg_cwd=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
-if [ -n "$_scg_cwd" ] && [ -d "$_scg_cwd" ]; then
+# The call's directory comes from the shared resolver (_lib/call-repo.sh, #2668)
+# — the one place `.cwd` is read. This guard does NOT call call_repo_enter: it
+# keeps its own rule above, entering the call's directory only when that is a
+# pipeline branch. Without the lib it judges the start checkout, as before.
+#
+# Which branch the call's directory is on is asked with git's repo-local
+# variables cleared (call_repo_clear_git_env): git reads an inherited GIT_DIR
+# before the working directory, so the guard would otherwise ask the session's
+# repo, call the call's pipeline branch "not one", fall back to the start
+# checkout and let a gated command through. When the call's repo is the one
+# judged, they stay cleared; a fall back to the start checkout keeps the
+# session's own.
+_scg_cwd=""
+if [ -n "$_SCG_LIB_DIR" ] && [ -f "$_SCG_LIB_DIR/call-repo.sh" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	. "$_SCG_LIB_DIR/call-repo.sh"
+	_scg_cwd=$(call_repo_dir "$PAYLOAD")
+else
+	echo "ship-cycle-guard: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
+if [ -n "$_scg_cwd" ] && [ "$_scg_cwd" != "$PWD" ]; then
 	cd "$_scg_cwd" || deny "cannot enter the payload cwd '$_scg_cwd' — failing closed"
-	_scg_branch_is_pipeline || cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
+	if (
+		call_repo_clear_git_env
+		_scg_branch_is_pipeline
+	); then
+		call_repo_clear_git_env
+	else
+		cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
+	fi
 fi
 
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then

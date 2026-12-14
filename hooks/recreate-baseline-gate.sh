@@ -30,6 +30,19 @@ deny() {
 }
 
 INPUT=$(cat 2>/dev/null || echo "{}")
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$INPUT" || true # it says why on stderr
+else
+	echo "recreate-baseline-gate: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
 CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || echo "")
 [ -z "$CMD" ] && exit 0
 
@@ -68,7 +81,7 @@ if [ -d "$LOG_DIR" ]; then
 fi
 
 if [ -z "$recent" ]; then
-	deny "🛑 docker compose recreate / up --force-recreate without recent health-check baseline. Run \`scripts/health-check.sh --mode=baseline --label=manual\` first so post-deploy regressions can be diffed. Override: HEALTH_CHECK_GATE_SKIP=1 <your-command> (use only for cold boots)."
+	deny '🛑 docker compose recreate / up --force-recreate without recent health-check baseline. Run `scripts/health-check.sh --mode=baseline --label=manual` first so post-deploy regressions can be diffed. Override: HEALTH_CHECK_GATE_SKIP=1 <your-command> (use only for cold boots).'
 fi
 
 exit 0

@@ -158,3 +158,54 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 		return 1
 	}
 }
+
+@test "github-pr-creation verifies the branch with ITS OWN meta-bootstrap, not the repo's stale copy (#2659)" {
+	# Consumers do not mirror scripts/ (#247), so a consumer's
+	# scripts/meta-bootstrap.sh is whatever it last copied: plex_arr_media_stack's
+	# predated the worktree fix (#2667) and failed in every worktree.
+	local t="$BATS_TEST_TMPDIR" plug cons
+	plug="$t/plug"
+	cons="$t/cons"
+	mkdir -p "$plug/skills/github-pr-creation" "$plug/skills/_lib" "$plug/scripts" "$cons/scripts" "$t/bin"
+	cp "$(_wrapper github-pr-creation)" "$plug/skills/github-pr-creation/run.sh"
+	cp "$REPO/skills/_lib/skill-common.sh" "$plug/skills/_lib/"
+	printf '#!/bin/bash\necho plugin >>"%s/which"\nexit 0\n' "$t" >"$plug/scripts/meta-bootstrap.sh"
+	printf '#!/bin/bash\necho consumer >>"%s/which"\nexit 1\n' "$t" >"$cons/scripts/meta-bootstrap.sh"
+	# no network: every gh call fails at once
+	printf '#!/bin/bash\nexit 1\n' >"$t/bin/gh"
+	chmod +x "$plug/scripts/meta-bootstrap.sh" "$cons/scripts/meta-bootstrap.sh" "$t/bin/gh"
+	(cd "$cons" && git init -q && git checkout -qb fix/v0.0.1/1-x) || return 1
+	printf 'body\n' >"$t/body.md"
+	run bash -c 'cd "$1" && PATH="$2:$PATH" bash "$3" --title t --body-file "$4" --no-copilot' \
+		_ "$cons" "$t/bin" "$plug/skills/github-pr-creation/run.sh" "$t/body.md"
+	# The plugin's verifier passed, so the run went on past verification to
+	# the PR summary, and stopped later, at the non-interactive approval.
+	[ "$status" -eq 2 ] || return 1
+	[[ $output == *"=== Creating PR ==="* ]] || return 1
+	[[ $output == *"non-interactive run without --yes"* ]] || return 1
+	[[ $output != *"SSOT verify failed"* ]] || return 1
+	run cat "$t/which"
+	[ "$output" = "plugin" ]
+}
+
+@test "github-pr-creation falls back to the repo's meta-bootstrap when none ships beside it (#2659)" {
+	local t="$BATS_TEST_TMPDIR" plug cons
+	plug="$t/plug"
+	cons="$t/cons"
+	mkdir -p "$plug/skills/github-pr-creation" "$plug/skills/_lib" "$cons/scripts" "$t/bin"
+	cp "$(_wrapper github-pr-creation)" "$plug/skills/github-pr-creation/run.sh"
+	cp "$REPO/skills/_lib/skill-common.sh" "$plug/skills/_lib/"
+	printf '#!/bin/bash\necho consumer >>"%s/which"\nexit 1\n' "$t" >"$cons/scripts/meta-bootstrap.sh"
+	printf '#!/bin/bash\nexit 1\n' >"$t/bin/gh"
+	chmod +x "$cons/scripts/meta-bootstrap.sh" "$t/bin/gh"
+	(cd "$cons" && git init -q && git checkout -qb fix/v0.0.1/1-x) || return 1
+	printf 'body\n' >"$t/body.md"
+	run bash -c 'cd "$1" && PATH="$2:$PATH" bash "$3" --title t --body-file "$4" --no-copilot' \
+		_ "$cons" "$t/bin" "$plug/skills/github-pr-creation/run.sh" "$t/body.md"
+	# the repo's copy ran, and its failure still refuses the PR
+	[ "$status" -eq 2 ] || return 1
+	[[ $output == *"feature-branch SSOT verify failed — refusing to open PR"* ]] || return 1
+	[[ $output != *"=== Creating PR ==="* ]] || return 1
+	run cat "$t/which"
+	[ "$output" = "consumer" ]
+}

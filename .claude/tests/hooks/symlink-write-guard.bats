@@ -97,7 +97,7 @@ _guard_copy() { # $1 = dir; a copy of the hook + its libs, minus any named in $2
 	mkdir -p "$1/hooks" "$1/_lib"
 	cp "$GUARD" "$1/hooks/symlink-write-guard.sh"
 	local lib
-	for lib in hook-deny event-frontmatter shell-write-targets pipeline-skip; do
+	for lib in hook-deny event-frontmatter shell-write-targets pipeline-skip call-repo; do
 		case " ${2:-} " in
 		*" $lib "*) ;;
 		*) cp "$PLUGIN/_lib/$lib.sh" "$1/_lib/" ;;
@@ -626,6 +626,17 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	assert_output_contains "shell-write-targets.sh is missing"
 }
 
+@test "a missing call-repo lib DENIES: the guard cannot tell where the call writes (#2668)" {
+	# Relative targets resolve against the call's directory, which only
+	# _lib/call-repo.sh reads from the payload. Guessing the session's start
+	# directory instead would judge the wrong tree, so the guard fails closed.
+	local g="$TEST_TMP/g"
+	_guard_copy "$g" "call-repo"
+	_bash "$PLUG" "echo hello" "" "$g/hooks/symlink-write-guard.sh"
+	_denied
+	assert_output_contains "call-repo.sh is missing"
+}
+
 @test "a 2 MB heredoc command is judged in seconds, not minutes" {
 	# A timed-out PreToolUse hook does not block the call, so a slow guard is
 	# an open one.
@@ -1055,4 +1066,16 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_run_payload ""
 	_denied
 	assert_output_contains "contains a newline"
+}
+
+@test "a relative PATH entry is resolved PHYSICALLY: jump/.. lands where the link points (CR on #2679)" {
+	# jump -> <a dir under /usr/share>: the shell searches `jump/..` as
+	# /usr/share itself; a logical cd took it as <cwd>, a different directory.
+	local sub
+	sub=$(find /usr/share -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1)
+	[ -n "$sub" ] || skip "no directory under /usr/share on this runner (CR on #2679)"
+	ln -s "$sub" "$TEST_TMP/jump"
+	_bash "$TEST_TMP" "printf x > /usr/share/not-a-real-file-xyz" "PATH='jump/..:$PATH'"
+	_denied
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo"
 }

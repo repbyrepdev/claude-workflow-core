@@ -146,6 +146,18 @@ done
 # Fail-closed when meta-bootstrap.sh is missing/non-exec: silently
 # skipping would defeat the gate. Per feedback_build_infra_dont_skip:
 # missing infra fails-closed and forces install.
+#
+# (#2659) The verify runs the meta-bootstrap.sh that ships WITH this wrapper —
+# the plugin's own copy, in the same tree — not the copy in the repo the PR is
+# for. Consumers do not mirror scripts/ (#247: hash-drift.sh does not track it,
+# so refresh-from-source.sh never updates it), so a consumer's
+# scripts/meta-bootstrap.sh is whatever it last copied by hand.
+# plex_arr_media_stack's dated from v0.34.38 and still looked for
+# .git/hooks/pre-commit, which fails in every git worktree (#2667 fixed the
+# plugin's copy): every PR from a worktree needed PR_BRANCH_VERIFY_SKIP. The
+# repo's own copy is only the fallback, for a layout that ships no scripts/.
+_BRANCH_VERIFIER="$SCRIPT_DIR/../../scripts/meta-bootstrap.sh"
+[ -x "$_BRANCH_VERIFIER" ] || _BRANCH_VERIFIER="$REPO_ROOT/scripts/meta-bootstrap.sh"
 if [ "${PR_BRANCH_VERIFY_SKIP:-0}" = "1" ]; then
 	echo "warn: PR_BRANCH_VERIFY_SKIP=1 — feature-branch SSOT verify bypassed" >&2
 	_skip_log="$REPO_ROOT/.claude/logs/dogfood-gate-skip.jsonl"
@@ -154,13 +166,13 @@ if [ "${PR_BRANCH_VERIFY_SKIP:-0}" = "1" ]; then
 		--arg wrapper "github-pr-creation" \
 		'{ts:$ts, env:$env, wrapper:$wrapper}' >>"$_skip_log" 2>/dev/null || true
 else
-	if [ ! -x "$REPO_ROOT/scripts/meta-bootstrap.sh" ]; then
-		echo "error: scripts/meta-bootstrap.sh missing/non-exec — cannot verify branch convention" >&2
+	if [ ! -x "$_BRANCH_VERIFIER" ]; then
+		echo "error: meta-bootstrap.sh missing/non-exec (neither beside this wrapper nor in $REPO_ROOT/scripts) — cannot verify branch convention" >&2
 		echo "  fix: install plugin meta-bootstrap, or set PR_BRANCH_VERIFY_SKIP=1 (audit-logged)" >&2
 		exit 3
 	fi
 	_verify_err=$(mktemp -t feature-branch-verify-err.XXXXXX) || _verify_err=""
-	if ! "$REPO_ROOT/scripts/meta-bootstrap.sh" --target feature-branch >/dev/null 2>"${_verify_err:-/dev/null}"; then
+	if ! "$_BRANCH_VERIFIER" --target feature-branch >/dev/null 2>"${_verify_err:-/dev/null}"; then
 		echo "error: feature-branch SSOT verify failed — refusing to open PR" >&2
 		if [ -n "$_verify_err" ] && [ -s "$_verify_err" ]; then
 			echo "  details:" >&2

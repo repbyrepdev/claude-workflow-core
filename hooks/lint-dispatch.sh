@@ -27,9 +27,6 @@ set -u
 
 # shellcheck source=/dev/null
 source "$(dirname "$0")/_otel-silence.sh"
-# shellcheck disable=SC2034  # REPO_ROOT may be referenced by sourced libs
-
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # shellcheck source=../_lib/lint-log.sh
 source "$(dirname "$0")/../_lib/lint-log.sh"
 # v4.28-W3-C: hook-ack helper for the universal acknowledgment sentinel.
@@ -37,6 +34,21 @@ source "$(dirname "$0")/../_lib/lint-log.sh"
 [ -f "$(dirname "$0")/../_lib/hook-ack.sh" ] && source "$(dirname "$0")/../_lib/hook-ack.sh"
 
 INPUT=$(cat)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$INPUT" || true # it says why on stderr
+else
+	echo "lint-dispatch: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
+# shellcheck disable=SC2034  # REPO_ROOT may be referenced by sourced libs
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
 
 if [ -z "${FILE:-}" ]; then

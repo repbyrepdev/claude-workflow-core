@@ -51,10 +51,6 @@ set -euo pipefail
 # Output: rc=0 to allow; rc=2 + stderr to deny; rc=0 with stderr WARN on
 #         infrastructure failure (jq missing, malformed stdin, etc.).
 
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-LOG_DIR="$REPO_ROOT/.claude/logs"
-AUDIT_LOG="$LOG_DIR/ship-cycle-gate-skip.jsonl"
-
 # v0.8.4 CR r1 F1/F4 fix: jq-missing check at top level (not inside a
 # subshell-invoked function), so `exit 0` actually exits the script.
 if ! command -v jq >/dev/null 2>&1; then
@@ -77,6 +73,22 @@ _audit() {
 # (the prior fail-silent path would let dangerous commands through with
 # no diagnostic).
 INPUT=$(cat)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$INPUT" || true # it says why on stderr
+else
+	echo "ship-cycle-director-gate: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+LOG_DIR="$REPO_ROOT/.claude/logs"
+AUDIT_LOG="$LOG_DIR/ship-cycle-gate-skip.jsonl"
 jq_err=$(mktemp -t scgate-jq.XXXXXX) || jq_err="/dev/null"
 CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>"$jq_err") || {
 	[ -s "$jq_err" ] && echo "ship-cycle-director-gate: WARN — malformed PreToolUse JSON (jq err): $(head -c 200 "$jq_err") — fail-open" >&2
@@ -223,8 +235,11 @@ if [ -n "$branch" ] && [ "$branch" != "HEAD" ]; then
 	# _lib/ lives under .claude/plugins/cache/...
 	if [ ! -f "$grad_lib" ]; then
 		find_err=$(_capture_err_tmp "scgate-find")
+		# (#2668) No cache directory makes `find` fail, and under pipefail the
+		# assignment then killed the gate (exit 1, no message) before the
+		# fail-open warning just below could say why.
 		grad_lib=$(find "$HOME/.claude/plugins/cache/claude-workflow-core" \
-			-maxdepth 4 -type f -name "phase-graduation.sh" 2>"$find_err" | head -1)
+			-maxdepth 4 -type f -name "phase-graduation.sh" 2>"$find_err" | head -1) || grad_lib=""
 		if [ -z "$grad_lib" ]; then
 			_warn_with_err "phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation" "$find_err"
 			GRAD_FAIL_OPEN=1

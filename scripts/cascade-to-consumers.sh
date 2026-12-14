@@ -388,7 +388,14 @@ for ((i = 0; i < n; i++)); do
 		worst_rc=3
 		continue
 	fi
-	case "$(jq -r '.isArchived' <<<"$repo_json" 2>/dev/null)" in
+	# Guarded: output holding two JSON values made jq print `false` and THEN
+	# fail, and an unguarded substitution kept the `false` (CR on #2679). Any jq
+	# failure, or more than one value, lands in the fail-closed arm below.
+	archived=""
+	if ! archived=$(jq -r '.isArchived | if type == "boolean" then tostring else error("isArchived is not a boolean") end' <<<"$repo_json" 2>/dev/null); then
+		archived="<jq failed>"
+	fi
+	case "$archived" in
 	true)
 		echo "[SKIP-ARCHIVED] $name ($repo) — repository is archived (read-only); no cascade issue"
 		_log "$name" "$repo" "$old_ver" "skip-archived"
@@ -397,7 +404,7 @@ for ((i = 0; i < n; i++)); do
 		;;
 	false) ;;
 	*)
-		echo "[FAIL] $name ($repo) — gh repo view returned no isArchived field: $(printf '%s' "$repo_json" | head -c 200)" >&2
+		echo "[FAIL] $name ($repo) — gh repo view returned no single boolean isArchived: $(printf '%s' "$repo_json" | head -c 200)" >&2
 		_log "$name" "$repo" "$old_ver" "fail-repo-probe" "" "unparsable gh repo view output"
 		failed=$((failed + 1))
 		worst_rc=3

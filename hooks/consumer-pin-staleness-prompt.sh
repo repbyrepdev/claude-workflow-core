@@ -38,11 +38,18 @@ command -v jq >/dev/null 2>&1 || exit 0
 
 payload=$(cat 2>/dev/null) || payload=""
 session_id=$(printf '%s' "$payload" | jq -r '.session_id // empty' 2>/dev/null) || session_id=""
-cwd=$(printf '%s' "$payload" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
 # Nothing to deduplicate on without a session id; SessionStart has already
 # covered the repo the session started in.
 [ -n "$session_id" ] || exit 0
-if [ -z "$cwd" ] || [ ! -d "$cwd" ]; then
+# The call's directory, from the one shared resolver (#2668): the payload's cwd
+# when it names a directory, else where the hook runs. Advice only, so a
+# missing lib falls back to where the hook runs.
+_cr_lib="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/call-repo.sh"
+if [ -f "$_cr_lib" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	. "$_cr_lib"
+	cwd=$(call_repo_dir "$payload")
+else
 	cwd=$PWD
 fi
 

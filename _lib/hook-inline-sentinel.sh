@@ -18,8 +18,12 @@ set -u
 #   $1 = prefix (e.g. LINT_GATE_SKIP, ISSUE_BEFORE_CODE_SKIP)
 #   $2 = full command string ($CMD)
 #   $3 = label for the audit log and stderr message
-# Log path: .claude/logs/<lowercase-prefix>.jsonl
-# Returns 0 if sentinel detected (caller should exit 0), 1 otherwise.
+# Log path: <repo>/.claude/logs/<lowercase-prefix>.jsonl, where <repo> is the
+#   git top level of the working directory. A hook enters the CALL's repo
+#   first (call_repo_enter, _lib/call-repo.sh) so the row lands there (#2668).
+# Returns 0 if the sentinel is present AND its audit row was written (caller
+# should exit 0); 1 otherwise — including a sentinel whose row could not be
+# written (no repo, no jq, unwritable log), which is refused, loudly (#2668).
 
 hook_inline_sentinel_check() {
 	# Split local declarations — `local a=$1 b=${2:-$a}` evaluates right-
@@ -82,20 +86,39 @@ hook_inline_sentinel_check() {
 		fi
 	done
 	[ "$found" = "1" ] || return 1
-	local repo_root log
-	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-	if [ -n "$repo_root" ] && command -v jq >/dev/null 2>&1; then
+	local repo_root="" log_name log="" why=""
+	# (#2668) The row goes to the repo the CALL works in: callers enter it first
+	# (_lib/call-repo.sh), so the working directory here is the payload's cwd,
+	# not the directory the session started in, where every row used to land.
+	#
+	# And a bypass whose row cannot be written is REFUSED. Every failure here
+	# used to be swallowed (`|| true`, or no repo at all) while the bypass still
+	# applied, so an override could pass with no record — the one thing an
+	# audit-logged bypass promises cannot happen. Refusing runs the gate as
+	# usual, and the message says why.
+	if ! command -v jq >/dev/null 2>&1; then
+		why="jq is not installed"
+	elif ! repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || [ -z "$repo_root" ]; then
+		why="'$PWD' is not inside a git repo, so there is no repo log to write it to (run the command from the repo it acts on)"
+	else
 		# Derive log filename from prefix — lowercase + _skip → -skip.jsonl
 		log_name=$(printf '%s' "$prefix" | tr '[:upper:]_' '[:lower:]-')
 		log="$repo_root/.claude/logs/${log_name}.jsonl"
-		mkdir -p "$(dirname "$log")" 2>/dev/null || true
-		jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		if ! mkdir -p "$(dirname "$log")" 2>/dev/null; then
+			why="cannot create $(dirname "$log")"
+		elif ! jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 			--arg cmd "${cmd:0:200}" \
 			--arg reason "${reason:-<no reason>}" \
 			--arg label "$label" \
 			'{ts:$ts, label:$label, reason:$reason, cmd_preview:$cmd}' \
-			>>"$log" 2>/dev/null || true
+			>>"$log" 2>/dev/null; then
+			why="cannot append to $log"
+		fi
 	fi
-	echo "$label: inline $prefix=1 — bypassing (reason: ${reason:-<none>})" >&2
+	if [ -n "$why" ]; then
+		echo "$label: inline $prefix=1 NOT applied — its audit row could not be written: $why. An unlogged bypass is what audit logging rules out, so the gate runs as usual." >&2
+		return 1
+	fi
+	echo "$label: inline $prefix=1 — bypassing (reason: ${reason:-<none>}; logged to $log)" >&2
 	return 0
 }

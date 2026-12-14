@@ -163,8 +163,15 @@ if printf '%s' "$PAYLOAD" | jq -e '(.tool_input.file_path // .tool_input.noteboo
 	hook_deny "symlink-write-guard" "REFUSED: the file path contains a newline, so this hook cannot check where it lands. Rewrite the path."
 fi
 FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input.notebook_path // "" | if type == "string" then . else "" end')
-CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""')
-[ -n "$CWD" ] || CWD=$PWD
+# The call's directory, from the one shared resolver (#2668, _lib/call-repo.sh):
+# the payload's cwd when it names a directory, else where the hook runs. This
+# guard never enters it — every path below is resolved against $CWD explicitly.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+[ -f "$LIB_CALL_REPO" ] ||
+	hook_deny "symlink-write-guard" "$LIB_CALL_REPO is missing — this guard cannot tell which directory the call writes from; failing closed"
+# shellcheck source=../_lib/call-repo.sh
+source "$LIB_CALL_REPO"
+CWD=$(call_repo_dir "$PAYLOAD")
 
 _nl=$'\n'
 # The tokenizer's G record marks an expansion it cannot evaluate ($name,
@@ -574,7 +581,10 @@ _path_real() {
 		"") d=$CWD ;;
 		*) d="$CWD/$d" ;;
 		esac
-		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
+		# cd -P: a `..` in an entry is taken after its symlinks, as the shell
+		# searches it — `jump/../bin` with jump -> /opt/x/lib is /opt/x/bin, and
+		# a logical cd recorded <cwd>/bin instead (CR on #2679).
+		d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
 		_PATH_REAL="$_PATH_REAL$_nl$d_real"
 	done
 	_PATH_REAL="$_PATH_REAL$_nl"

@@ -54,6 +54,18 @@ fi
 HOOK_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../_lib/cmd-prefix-regex.sh
 source "$HOOK_DIR/../_lib/cmd-prefix-regex.sh"
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "phase0.5-before-phase1: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
 if ! printf '%s' "$CMD" | grep -qE "$(cmd_prefix_target 'phase1-launcher\.sh')"; then
 	exit 0
 fi

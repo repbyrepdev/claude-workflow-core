@@ -84,6 +84,7 @@ case "$1" in
           exit 1
           ;;
         garbage) echo 'not json' ;;
+        twojson) printf '{"isArchived":false}\n[]\n' ;;
         *) echo '{"isArchived":false}' ;;
       esac
       exit 0
@@ -533,7 +534,7 @@ EOF
 	cd "$TEST_TMP/plugin" || return 1
 	run env GH_STUB_REPO_org_alpha=garbage scripts/cascade-to-consumers.sh --version 1.2.3
 	[ "$status" -eq 3 ] || return 1
-	assert_output_contains "returned no isArchived field" || return 1
+	assert_output_contains "returned no single boolean isArchived" || return 1
 	run grep -c 'label create' "$GH_STUB_LOG"
 	[ "$output" = "0" ]
 }
@@ -555,4 +556,15 @@ EOF
 	[ "$status" -eq 0 ] || return 1
 	assert_output_contains "[SKIP-ARCHIVED] alpha" || return 1
 	assert_output_lacks "[DRY-RUN] alpha"
+}
+
+@test "an archive probe whose output holds TWO JSON values fails closed (CR on #2679)" {
+	# jq printed `false` for the first value and then failed on the second; the
+	# unguarded case kept the `false` and went on to write to the repo.
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=twojson scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "no single boolean isArchived" || return 1
+	run grep -cE 'label create|issue create' "$GH_STUB_LOG"
+	[ "$output" = "0" ]
 }

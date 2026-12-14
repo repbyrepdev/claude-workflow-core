@@ -39,6 +39,19 @@ deny() {
 if ! PAYLOAD=$(cat); then
 	deny "stdin read failed — failing closed"
 fi
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "phase0.5-before-cr: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
 if ! CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""'); then
 	deny "payload unparseable — failing closed"
 fi
@@ -63,7 +76,7 @@ fi
 # v4.29 #792: branch-graduation short-circuit. If this branch already
 # passed Phase 0.5/1 (marker exists), allow Phase 2 CR CLI invocation
 # without re-running Phase 0.5 on every new HEAD.
-GRAD_LIB="$(dirname "$0")/../_lib/phase-graduation.sh"
+GRAD_LIB="$HOOK_DIR/../_lib/phase-graduation.sh"
 if [ -r "$GRAD_LIB" ]; then
 	if ! GRAD_BRANCH=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>&1); then
 		deny "graduation branch resolution failed ($GRAD_BRANCH) — failing closed"
