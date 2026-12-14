@@ -31,7 +31,7 @@ source "$(dirname "$0")/_lib.sh" 2>/dev/null || true
 trap 'hook_log_run "$0" "$?" "$_HOOK_START" 2>/dev/null || true' EXIT
 
 input=$(cat 2>/dev/null || echo '{}')
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # (#2668) Judge the repo this CALL works in — the payload's cwd — not the
 # directory the session started in (_lib/call-repo.sh says why). Without the
 # lib, or when that directory cannot be entered, the hook stays where it was

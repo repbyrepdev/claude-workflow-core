@@ -13,7 +13,7 @@ command -v jq >/dev/null 2>&1 || {
 
 # Read JSON input from stdin
 INPUT=$(cat)
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # (#2668) Judge the repo this CALL works in — the payload's cwd — not the
 # directory the session started in (_lib/call-repo.sh says why). Without the
 # lib, or when that directory cannot be entered, the hook stays where it was

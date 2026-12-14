@@ -43,7 +43,7 @@ set -euo pipefail
 # Absolute, resolved before the hook enters the call's directory (#2668): a
 # consumer registers hooks by a RELATIVE path, so "$(dirname "$0")" would
 # point somewhere else once the working directory changes.
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCALER_SCRIPT="$HOOK_DIR/phase1-scaler.sh"
 _resolve_min_rounds() {
 	local scaler_rounds=""

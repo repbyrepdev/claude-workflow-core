@@ -94,7 +94,7 @@ deny() {
 # (scripts/ship-pr-cycle.sh). Best-effort: if absent, the Agent-path handshake
 # below falls back to expecting protocol 1. Resolves ../_lib relative to THIS
 # hook so it works at the plugin hooks/ layout AND a consumer .claude/hooks/.
-_SCG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd || echo "")"
+_SCG_LIB_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd || echo "")"
 # v0.34.32 (#2238 CR; r2 #2238): the protocol lib is a SECURITY-GATE input. If it
 # is PRESENT it MUST load — a present-but-UNREADABLE lib OR a present-but-
 # UNSOURCEABLE lib (syntax error) fails CLOSED on the Agent path (flag →

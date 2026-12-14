@@ -73,7 +73,7 @@ _audit() {
 # (the prior fail-silent path would let dangerous commands through with
 # no diagnostic).
 INPUT=$(cat)
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # (#2668) Judge the repo this CALL works in — the payload's cwd — not the
 # directory the session started in (_lib/call-repo.sh says why). Without the
 # lib, or when that directory cannot be entered, the hook stays where it was
@@ -235,8 +235,11 @@ if [ -n "$branch" ] && [ "$branch" != "HEAD" ]; then
 	# _lib/ lives under .claude/plugins/cache/...
 	if [ ! -f "$grad_lib" ]; then
 		find_err=$(_capture_err_tmp "scgate-find")
+		# (#2668) No cache directory makes `find` fail, and under pipefail the
+		# assignment then killed the gate (exit 1, no message) before the
+		# fail-open warning just below could say why.
 		grad_lib=$(find "$HOME/.claude/plugins/cache/claude-workflow-core" \
-			-maxdepth 4 -type f -name "phase-graduation.sh" 2>"$find_err" | head -1)
+			-maxdepth 4 -type f -name "phase-graduation.sh" 2>"$find_err" | head -1) || grad_lib=""
 		if [ -z "$grad_lib" ]; then
 			_warn_with_err "phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation" "$find_err"
 			GRAD_FAIL_OPEN=1

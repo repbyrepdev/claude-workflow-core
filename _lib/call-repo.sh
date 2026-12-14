@@ -38,8 +38,12 @@
 #                              rc 1 (cwd unchanged, message on stderr) when the
 #                              directory exists but cannot be entered; the
 #                              caller picks its own fail-open or fail-closed.
+#                              Once it has moved, it also clears git's
+#                              repo-local variables (GIT_DIR, GIT_WORK_TREE, …;
+#                              see _call_repo_clear_git_env).
 #   call_repo_root <payload>   echo the git top level of call_repo_dir; rc 1
-#                              outside a repo.
+#                              outside a repo. Leaves the caller's environment
+#                              alone.
 #   call_repo_session_root     echo the git top level of the directory the
 #                              hook STARTED in — the session's start checkout,
 #                              where Claude Code runs it — even after
@@ -78,6 +82,21 @@ call_repo_dir() {
 	fi
 }
 
+# Git applies GIT_DIR, GIT_WORK_TREE and its other repo-local variables BEFORE
+# it looks at the working directory (or at -C), so one inherited from the
+# session's environment would keep every lookup on the start repo after a move
+# into the call's directory. Clear git's own list of them, as
+# scripts/hash-drift.sh and pre-commit-hooks/bats-gate.sh do for their
+# cross-repository calls. Only for a call that works somewhere else: in the
+# start directory an inherited GIT_DIR (a bare dotfiles repo, say) is the
+# session's own choice, and the hook judges there exactly as it always did.
+_call_repo_clear_git_env() {
+	local _v
+	for _v in $(git rev-parse --local-env-vars 2>/dev/null); do
+		unset "$_v"
+	done
+}
+
 call_repo_enter() {
 	local d
 	# Recorded before any move, and only once: a second call must not
@@ -89,12 +108,16 @@ call_repo_enter() {
 		echo "call-repo: cannot enter the call's directory '$d' — staying in '$PWD'" >&2
 		return 1
 	}
+	_call_repo_clear_git_env
 }
 
 call_repo_root() {
 	local d
 	d=$(call_repo_dir "${1:-}")
-	git -C "$d" rev-parse --show-toplevel 2>/dev/null
+	(
+		[ "$d" = "$PWD" ] || _call_repo_clear_git_env
+		git -C "$d" rev-parse --show-toplevel 2>/dev/null
+	)
 }
 
 call_repo_session_root() {

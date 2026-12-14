@@ -18,7 +18,7 @@ _HOOK_START=$(date +%s)
 # EXIT trap into a no-op and breaking telemetry without any visible signal.
 # Absolute (#2668): the hook enters the call's directory below, and a consumer
 # registers hooks by a RELATIVE path that would no longer resolve there.
-LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+LIB_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 if ! source "$LIB_DIR/_lib.sh"; then
 	echo "phase1-post-commit-resume: failed to load $LIB_DIR/_lib.sh" >&2

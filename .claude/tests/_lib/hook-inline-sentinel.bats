@@ -40,6 +40,7 @@ _check() { # $1 = dir, $2 = command string
 @test "the token outside the leading assignments is not a bypass" {
 	_check "$R" 'git commit -m "LINT_GATE_SKIP=1"'
 	[ "$status" -eq 1 ] || return 1
+	[ -z "$output" ] || return 1
 	[ ! -e "$R/.claude/logs/lint-gate-skip.jsonl" ]
 }
 

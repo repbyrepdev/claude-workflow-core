@@ -44,7 +44,7 @@ session_id=$(printf '%s' "$payload" | jq -r '.session_id // empty' 2>/dev/null) 
 # The call's directory, from the one shared resolver (#2668): the payload's cwd
 # when it names a directory, else where the hook runs. Advice only, so a
 # missing lib falls back to where the hook runs.
-_cr_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/call-repo.sh"
+_cr_lib="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/call-repo.sh"
 if [ -f "$_cr_lib" ]; then
 	# shellcheck source=../_lib/call-repo.sh
 	. "$_cr_lib"

@@ -37,16 +37,18 @@ _in() {
 }
 
 @test "call_repo_dir falls back to the hook's own directory: no payload, no cwd, a gone dir, a non-string" {
-	_in "$A" "call_repo_dir ''"
-	[ "$output" = "$A" ] || return 1
-	_in "$A" "call_repo_dir '{\"session_id\":\"s\"}'"
-	[ "$output" = "$A" ] || return 1
-	_in "$A" "call_repo_dir '{\"cwd\":\"$TEST_TMP/gone\"}'"
-	[ "$output" = "$A" ] || return 1
-	_in "$A" "call_repo_dir '{\"cwd\":42}'"
-	[ "$output" = "$A" ] || return 1
-	_in "$A" "call_repo_dir 'not json'"
-	[ "$output" = "$A" ]
+	local p
+	for p in '' '{"session_id":"s"}' "{\"cwd\":\"$TEST_TMP/gone\"}" '{"cwd":42}' 'not json'; do
+		run bash -c 'cd "$1" || exit 99; . "$2"; call_repo_dir "$3"' _ "$A" "$LIB" "$p"
+		[ "$status" -eq 0 ] || {
+			echo "rc $status for payload: $p"
+			return 1
+		}
+		[ "$output" = "$A" ] || {
+			echo "'$output' for payload: $p"
+			return 1
+		}
+	done
 }
 
 @test 'a cwd holding a newline is refused, even a trailing one $( ) would drop' {
@@ -54,6 +56,7 @@ _in() {
 	local p
 	p=$(jq -nc --arg c "$TEST_TMP/x"$'\n' '{cwd:$c}')
 	run bash -c 'cd "$1" || exit 99; . "$2"; call_repo_dir "$3"' _ "$A" "$LIB" "$p"
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A" ]
 }
 
@@ -65,6 +68,7 @@ _in() {
 
 @test "a second call_repo_enter does not overwrite the start directory" {
 	_in "$A" "call_repo_enter '{\"cwd\":\"$B\"}' && call_repo_enter '{\"cwd\":\"$B/sub\"}' && printf '%s' \"\$CALL_REPO_START_DIR\""
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A" ]
 }
 
@@ -83,12 +87,35 @@ _in() {
 	[ "$output" = "$B" ] || return 1
 	mkdir -p "$TEST_TMP/norepo"
 	_in "$A" "call_repo_root '{\"cwd\":\"$TEST_TMP/norepo\"}'"
-	[ "$status" -ne 0 ]
+	[ "$status" -ne 0 ] || return 1
+	[ -z "$output" ]
+}
+
+@test "an inherited GIT_DIR cannot keep lookups on the start repo once the call's directory is entered (#2668)" {
+	# Git reads GIT_DIR before the working directory, so without the clear
+	# `git rev-parse` would still answer A after the move into B.
+	_in "$A" "export GIT_DIR='$A/.git' GIT_WORK_TREE='$A'; call_repo_enter '{\"cwd\":\"$B/sub\"}' && git rev-parse --show-toplevel && echo \"GIT_DIR=\${GIT_DIR:-unset}\""
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$B"$'\n'"GIT_DIR=unset" ]
+}
+
+@test "call_repo_root ignores an inherited GIT_DIR too, and leaves the caller's environment alone (#2668)" {
+	_in "$A" "export GIT_DIR='$A/.git'; call_repo_root '{\"cwd\":\"$B/sub\"}' && echo \"GIT_DIR=\$GIT_DIR\""
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$B"$'\n'"GIT_DIR=$A/.git" ]
+}
+
+@test "in the start directory an inherited GIT_DIR is the session's own, and stays (#2668)" {
+	_in "$A" "export GIT_DIR='$B/.git'; call_repo_enter '{\"cwd\":\"$A\"}' && echo \"GIT_DIR=\${GIT_DIR:-unset}\""
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "GIT_DIR=$B/.git" ]
 }
 
 @test "call_repo_session_root is the START repo, before and after entering the call's" {
 	_in "$A" "call_repo_session_root"
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A" ] || return 1
 	_in "$A" "call_repo_enter '{\"cwd\":\"$B/sub\"}' && call_repo_session_root"
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A" ]
 }

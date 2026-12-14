@@ -29,7 +29,7 @@ set -euo pipefail
 # hooks are best-effort — propagate skip as exit 0.
 # Absolute, and resolved BEFORE post_commit_detect_init enters the call's
 # directory (#2668): a consumer registers hooks by a relative path.
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../_lib/post-commit-detect.sh
 source "$HOOK_DIR/../_lib/post-commit-detect.sh"
 post_commit_detect_init || exit 0

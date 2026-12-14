@@ -44,7 +44,7 @@ _hook_ack_in_bats_context() {
 # (_lib/call-repo.sh) must still append here, so the root comes from
 # call_repo_session_root when that lib is loaded; without it, the working
 # directory, as before.
-_HOOK_ACK_LIBDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _HOOK_ACK_LIBDIR=""
+_HOOK_ACK_LIBDIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _HOOK_ACK_LIBDIR=""
 if [ -n "$_HOOK_ACK_LIBDIR" ] && [ -f "$_HOOK_ACK_LIBDIR/call-repo.sh" ]; then
 	# shellcheck source=call-repo.sh
 	. "$_HOOK_ACK_LIBDIR/call-repo.sh"

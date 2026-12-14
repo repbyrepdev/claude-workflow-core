@@ -30,7 +30,7 @@ if [ "${COMMIT_CORRUPT_GUARD_SKIP:-0}" = "1" ]; then
 	# .claude/hooks/ layout: run from the plugin checkout it landed in the
 	# user's home, and run from the plugin cache, inside the cache.
 	_skip_payload=$(cat 2>/dev/null) || _skip_payload=""
-	HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 	# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
 	# directory the session started in (_lib/call-repo.sh says why). Without the
 	# lib, or when that directory cannot be entered, the hook stays where it was

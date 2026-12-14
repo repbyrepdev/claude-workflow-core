@@ -178,6 +178,12 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 	printf 'body\n' >"$t/body.md"
 	run bash -c 'cd "$1" && PATH="$2:$PATH" bash "$3" --title t --body-file "$4" --no-copilot' \
 		_ "$cons" "$t/bin" "$plug/skills/github-pr-creation/run.sh" "$t/body.md"
+	# The plugin's verifier passed, so the run went on past verification to
+	# the PR summary, and stopped later, at the non-interactive approval.
+	[ "$status" -eq 2 ] || return 1
+	[[ $output == *"=== Creating PR ==="* ]] || return 1
+	[[ $output == *"non-interactive run without --yes"* ]] || return 1
+	[[ $output != *"SSOT verify failed"* ]] || return 1
 	run cat "$t/which"
 	[ "$output" = "plugin" ]
 }
@@ -198,6 +204,8 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 		_ "$cons" "$t/bin" "$plug/skills/github-pr-creation/run.sh" "$t/body.md"
 	# the repo's copy ran, and its failure still refuses the PR
 	[ "$status" -eq 2 ] || return 1
+	[[ $output == *"feature-branch SSOT verify failed — refusing to open PR"* ]] || return 1
+	[[ $output != *"=== Creating PR ==="* ]] || return 1
 	run cat "$t/which"
 	[ "$output" = "consumer" ]
 }

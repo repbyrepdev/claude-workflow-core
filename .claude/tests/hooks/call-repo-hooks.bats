@@ -92,14 +92,28 @@ _run_from_a() {
 		bash -c 'cd "$1" && bash "$2" <<<"$3"' _ "$A" "$PLUGIN/hooks/$1" "$p"
 }
 
-# Every git/gh lookup resolved inside B, and at least one happened (a hook
-# that exits before looking at any repo proves nothing).
+# The hook answered as it should — exit status $1, and output holding $2, or
+# no output at all when $2 is '-' — and every git/gh lookup resolved inside B,
+# at least one of them (a hook that exits before looking at any repo proves
+# nothing; one that looked at B and then crashed proves nothing either).
 #
 # ONE lookup in A is expected and allowed: `git -C <A> rev-parse
 # --show-toplevel`, which is call_repo_session_root finding the SESSION's repo
 # for the hook-ack queue (session state stays where the session started; see
 # the last two tests). Anything else in A is the bug.
-_resolved_only_in_b() {
+_resolved_only_in_b() { # $1 = expected status, $2 = expected output fragment, or '-' for none
+	[ "$status" -eq "$1" ] || {
+		echo "the hook exited $status, expected $1. output: $output"
+		return 1
+	}
+	if [ "$2" = - ]; then
+		[ -z "$output" ] || {
+			echo "expected no output, got: $output"
+			return 1
+		}
+	else
+		assert_output_contains "$2" || return 1
+	fi
 	[ -s "$CALLS" ] || {
 		echo "no git/gh call recorded — the hook never reached its repo-state logic"
 		echo "output: $output"
@@ -129,57 +143,58 @@ _bash_post() { # $1 = command, $2 = exit code
 
 @test "lint-gate-bash judges the call's repo (#2668)" {
 	_run_from_a lint-gate-bash.sh "$(_bash_pre 'git commit -m x')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "phase0.5-before-cr judges the call's repo (#2668)" {
 	_run_from_a phase0.5-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'phase0.5-before-cr: Phase 0.5 log not found'
 }
 
 @test "phase0.5-before-phase1 judges the call's repo (#2668)" {
 	_run_from_a phase0.5-before-phase1.sh "$(_bash_pre '.claude/hooks/phase1-launcher.sh')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'phase0.5-before-phase1: Phase 0.5 log not found'
 }
 
 @test "phase1-before-cr judges the call's repo (#2668)" {
 	_run_from_a phase1-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'phase1-before-cr: .claude/hooks/list-phase1-agents.sh missing'
 }
 
 @test "pre-merge-cr-comments-gate looks the PR up from the call's repo (#2668)" {
 	_run_from_a pre-merge-cr-comments-gate.sh "$(_bash_pre 'gh pr merge 5 --squash')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'PR #5 has UNADDRESSED CodeRabbit findings — merge refused'
 }
 
 @test "issue-before-code looks the issue up from the call's repo (#2668)" {
 	_run_from_a issue-before-code.sh "$(_bash_pre 'git checkout -b fix/v0.0.2/2-y')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification'
 }
 
 @test "ship-cycle-director-gate judges the call's repo (#2668)" {
 	_run_from_a ship-cycle-director-gate.sh "$(_bash_pre 'git push -u origin HEAD')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation'
 }
 
 @test "ship-cycle-guard reads the call's directory through the shared resolver (#2668)" {
 	_run_from_a ship-cycle-guard.sh "$(_bash_pre 'gh pr merge 5 --squash')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "test-sh-scope-nudge judges the call's repo (#2668)" {
 	_run_from_a test-sh-scope-nudge.sh "$(_bash_pre 'scripts/test.sh')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'BLOCKED: bare `scripts/test.sh` runs all'
 }
 
 @test "recreate-baseline-gate judges the call's repo (#2668)" {
 	_run_from_a recreate-baseline-gate.sh "$(_bash_pre 'docker compose up -d --force-recreate grafana')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'without recent health-check baseline'
 }
 
 @test "skip-env-approval-gate keeps its approval state in the call's repo (#2668)" {
 	_run_from_a skip-env-approval-gate.sh "$(_bash_pre 'LINT_GATE_SKIP=1 git commit -m x')"
-	_resolved_only_in_b || return 1
+	_resolved_only_in_b 2 'BLOCKED by skip-env-approval-gate' || return 1
+	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/" || return 1
 	[ -d "$B/.claude/.session-state/skip-approvals" ] || return 1
 	[ ! -e "$A/.claude/.session-state/skip-approvals" ]
 }
@@ -187,7 +202,7 @@ _bash_post() { # $1 = command, $2 = exit code
 @test "bash-safety-write-guard judges the call's repo (#2668)" {
 	_run_from_a bash-safety-write-guard.sh \
 		"$(jq -nc --arg f "$B/hooks/x.sh" '{hook_event_name:"PreToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"#!/bin/bash\necho hi\n"}}')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 "shared lib missing at $B/.claude/_lib/bash-safety-check.sh"
 }
 
 @test "memory-guard applies the CALL's repo rules, not the start repo's (#2668)" {
@@ -205,6 +220,7 @@ _bash_post() { # $1 = command, $2 = exit code
 		'{"hook_event_name":"PreToolUse","tool_name":"Monitor","tool_input":{"command":"tail -f x"}}' \
 		"MONITOR_MISUSE_SKIP=1"
 	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "MONITOR_MISUSE_SKIP=1 — passing through" || return 1
 	[ -s "$B/.claude/logs/monitor-misuse-bypass.jsonl" ] || return 1
 	[ ! -e "$A/.claude/logs/monitor-misuse-bypass.jsonl" ]
 }
@@ -214,6 +230,7 @@ _bash_post() { # $1 = command, $2 = exit code
 		"$(jq -nc --arg f "$B/f.txt" '{hook_event_name:"PreToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"x"}}')" \
 		"COMMIT_CORRUPT_GUARD_SKIP=1"
 	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "COMMIT_CORRUPT_GUARD_SKIP=1 — bypassing (audit-logged)" || return 1
 	# it used to go to the hook's own grandparent directory, never to B
 	[ -s "$B/.claude/logs/edit-corrupt-guard-skip.jsonl" ] || return 1
 	[ ! -e "$A/.claude/logs/edit-corrupt-guard-skip.jsonl" ]
@@ -223,6 +240,7 @@ _bash_post() { # $1 = command, $2 = exit code
 	_run_from_a issue-before-code.sh \
 		"$(_bash_pre 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=test git checkout -b fix/v0.0.2/2-y')"
 	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "bypassing (reason: test; logged to $B/.claude/logs/issue-before-code-skip.jsonl)" || return 1
 	[ -s "$B/.claude/logs/issue-before-code-skip.jsonl" ] || return 1
 	[ ! -e "$A/.claude/logs/issue-before-code-skip.jsonl" ]
 }
@@ -232,42 +250,55 @@ _bash_post() { # $1 = command, $2 = exit code
 @test "lint-dispatch lints in the call's repo (#2668)" {
 	_run_from_a lint-dispatch.sh \
 		"$(jq -nc --arg f "$B/hooks/x.sh" '{hook_event_name:"PostToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"echo hi"}, tool_response:{success:true}}')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "phase0.5-post-commit-rerun reads the commit in the call's repo (#2668)" {
 	_run_from_a phase0.5-post-commit-rerun.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 "$B/.claude/review-config.yml missing"
 }
 
 @test "post-commit-template-lint reads the commit in the call's repo (#2668)" {
 	_run_from_a post-commit-template-lint.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "task-issue-reconcile reads the commit in the call's repo (#2668)" {
 	_run_from_a task-issue-reconcile.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "phase1-post-commit-resume reads the commit in the call's repo (#2668)" {
 	_run_from_a phase1-post-commit-resume.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 @test "cr-pause-detector looks the PR up from the call's repo (#2668)" {
 	_run_from_a cr-pause-detector.sh "$(_bash_post 'git push -u origin HEAD' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'gh pr list failed for fix/v0.0.1/1-test (rc=1) — skipping'
 }
 
 @test "pr-trigger resolves the call's repo (#2668)" {
 	_run_from_a pr-trigger.sh "$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5')"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 'PR #5 just created'
+}
+
+@test "a hook run by a bare relative path with CDPATH set still finds its libs (#2668)" {
+	# When a CDPATH entry resolves the directory, `cd` prints it, and a
+	# captured HOOK_DIR would hold two lines: the lib check then fails, and the
+	# hook stays in the start repo. `CDPATH='' cd --` keeps the capture clean.
+	local p
+	p=$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5' | jq -c --arg c "$B" '. + {cwd: $c}')
+	: >"$CALLS"
+	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" CDPATH=".:$TEST_TMP" \
+		bash -c 'cd "$1" && bash hooks/pr-trigger.sh <<<"$2"' _ "$PLUGIN" "$p"
+	[[ $output != *"call-repo.sh missing"* ]] || return 1
+	_resolved_only_in_b 0 'PR #5 just created'
 }
 
 @test "pr-close-prune prunes the call's repo, not CLAUDE_PROJECT_DIR (#2668)" {
 	_run_from_a pr-close-prune.sh "$(_bash_post 'gh pr merge 5 --squash' 0)"
-	_resolved_only_in_b
+	_resolved_only_in_b 0 -
 }
 
 # --- Stop ---------------------------------------------------------------------
@@ -278,7 +309,7 @@ _bash_post() { # $1 = command, $2 = exit code
 	GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$B" commit -q --amend --no-edit --date "2026-01-01T00:00:00Z"
 	printf 'dirty\n' >>"$B/f.txt"
 	_run_from_a stop-uncommitted-changes.sh '{"hook_event_name":"Stop","stop_hook_active":false}'
-	_resolved_only_in_b || return 1
+	_resolved_only_in_b 0 '1 uncommitted file(s) on `fix/v0.0.1/1-test`' || return 1
 	assert_output_contains "f.txt"
 }
 
@@ -296,6 +327,7 @@ _bash_post() { # $1 = command, $2 = exit code
 		HOOK_ACK_BATS_SKIP=0 hook_ack_append "t2668" "reason" "$3/f.txt"
 	' _ "$A" "$PLUGIN" "$B"
 	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ] || return 1
 	[ -s "$A/.claude/.session-state/hook-output-pending.txt" ] || return 1
 	[ ! -e "$B/.claude/.session-state/hook-output-pending.txt" ]
 }
