@@ -84,6 +84,15 @@ _run_hook() {
 	run bash -c 'printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$HOOK"
 }
 
+# A git repo of its own, printed physically. A bypass logs its audit row in
+# the repo the CALL works in (#2668), so a test that bypasses passes this as
+# the call's cwd: otherwise the row lands in the tree the suite runs from, as
+# a record of a bypass nobody made.
+_call_repo() {
+	local repo="$BATS_TEST_TMPDIR/call-repo"
+	git init -q "$repo" && (cd "$repo" && pwd -P)
+}
+
 # --- malformed work branch → deny (hook still exits 0; deny is via JSON) ---
 
 @test "REGRESSION #2289: chore/labels/2289-x denied at creation" {
@@ -173,9 +182,12 @@ _run_hook() {
 # --- bypass sentinel → allow ---
 
 @test "inline ISSUE_BEFORE_CODE_SKIP bypasses a malformed name" {
-	_run_hook 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="test" git checkout -b chore/labels/2289-x'
+	local repo
+	repo=$(_call_repo)
+	_run_hook_in 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="test" git checkout -b chore/labels/2289-x' "$repo"
 	[ "$status" -eq 0 ]
-	[[ $output != *'"permissionDecision":"deny"'* ]]
+	[[ $output != *'"permissionDecision":"deny"'* ]] || return 1
+	[ -s "$repo/.claude/logs/issue-before-code-skip.jsonl" ]
 }
 
 # --- valid branch → issue existence + assignment via stub gh ---
@@ -279,7 +291,7 @@ _hook_without_convention_lib() {
 	mkdir -p "$root/hooks" "$root/_lib"
 	cp "$HOOK" "$root/hooks/issue-before-code.sh"
 	local libdir="${BATS_TEST_DIRNAME}/../../../_lib"
-	cp "$libdir/hook-deny.sh" "$libdir/hook-inline-sentinel.sh" "$root/_lib/"
+	cp "$libdir/hook-deny.sh" "$libdir/hook-inline-sentinel.sh" "$libdir/call-repo.sh" "$root/_lib/"
 	# deliberately NOT copying branch-convention.sh
 	printf '%s' "$root/hooks/issue-before-code.sh"
 }
@@ -295,12 +307,13 @@ _hook_without_convention_lib() {
 }
 
 @test "missing SSOT lib + ISSUE_BEFORE_CODE_SKIP → allow (bypass reachable before fail-closed)" {
-	local hook payload
+	local hook repo
 	hook=$(_hook_without_convention_lib)
-	payload=$(jq -nc --arg c 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="x" git checkout -b wip' '{tool_input: {command: $c}}')
-	run bash -c 'printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$hook"
+	repo=$(_call_repo)
+	_run_hook_in 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="x" git checkout -b wip' "$repo" "$hook"
 	[ "$status" -eq 0 ]
-	[[ $output != *'"permissionDecision":"deny"'* ]]
+	[[ $output != *'"permissionDecision":"deny"'* ]] || return 1
+	[ -s "$repo/.claude/logs/issue-before-code-skip.jsonl" ]
 }
 
 # --- the repo the command runs in, and quoted prefixes (#2659) --------------
@@ -323,10 +336,10 @@ EOF
 	chmod +x "$TEST_TMP/bin/gh"
 }
 
-_run_hook_in() { # $1 = command, $2 = payload cwd; the hook itself runs from $TEST_TMP
+_run_hook_in() { # $1 = command, $2 = payload cwd, [$3 = hook]; the hook itself runs from $TEST_TMP
 	local payload
 	payload=$(jq -nc --arg c "$1" --arg d "$2" '{tool_input: {command: $c}, cwd: $d}')
-	run bash -c 'cd "$3" && printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$HOOK" "$TEST_TMP"
+	run bash -c 'cd "$3" && printf "%s" "$1" | "$2" 2>&1' _ "$payload" "${3:-$HOOK}" "$TEST_TMP"
 }
 
 @test "the issue is looked up in the repo the command runs in, not the hook's own cwd" {
@@ -365,11 +378,17 @@ _run_hook_in() { # $1 = command, $2 = payload cwd; the hook itself runs from $TE
 }
 
 @test "the bypass is recognised (and logged) when its reason has spaces" {
-	_run_hook 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="two words" git checkout -b chore/labels/2289-x'
+	# (#2668) The row lands in the call's repo, and the bypass applies only
+	# once it does.
+	local repo
+	repo=$(_call_repo)
+	_run_hook_in 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="two words" git checkout -b chore/labels/2289-x' "$repo"
 	[ "$status" -eq 0 ]
 	[[ $output != *'"permissionDecision":"deny"'* ]] || return 1
-	[[ $output == *"bypassing (reason: two words)"* ]] || {
+	[[ $output == *"bypassing (reason: two words; logged to $repo/.claude/logs/"* ]] || {
 		echo "the bypass never ran, so it was never logged: $output"
 		return 1
 	}
+	run jq -r .reason "$repo/.claude/logs/issue-before-code-skip.jsonl"
+	[ "$output" = "two words" ]
 }

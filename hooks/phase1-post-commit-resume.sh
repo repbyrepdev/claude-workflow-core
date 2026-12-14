@@ -16,7 +16,9 @@ _HOOK_START=$(date +%s)
 # Source the shared lib relative to this script's path. Fail loudly if it's
 # missing — silent fallback would leave hook_log_run undefined, turning the
 # EXIT trap into a no-op and breaking telemetry without any visible signal.
-LIB_DIR=$(dirname "${BASH_SOURCE[0]}")
+# Absolute (#2668): the hook enters the call's directory below, and a consumer
+# registers hooks by a RELATIVE path that would no longer resolve there.
+LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 if ! source "$LIB_DIR/_lib.sh"; then
 	echo "phase1-post-commit-resume: failed to load $LIB_DIR/_lib.sh" >&2
@@ -54,7 +56,7 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""')
 # wrapper invocations. Prior regex missed wrapper commits, leaving
 # phase1-post-commit-resume idle on the new HEAD.
 # shellcheck source=../_lib/cmd-anchor.sh
-source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
+source "$LIB_DIR/../_lib/cmd-anchor.sh"
 match_git_commit_or_wrapper "$CMD" || exit 0
 # v4.15.U: verify the commit actually succeeded. Failed commits (pre-commit
 # reject, nothing to commit) shouldn't fire the resume-loop directive.
@@ -63,6 +65,18 @@ match_git_commit_or_wrapper "$CMD" || exit 0
 # success. Unknown AND non-zero both skip.
 EXIT_CODE=$(printf '%s' "$PAYLOAD" | jq -r '.tool_response.exit_code // .tool_response.exitCode // "unknown"' 2>/dev/null || echo "unknown")
 [ "$EXIT_CODE" != "0" ] && exit 0
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$LIB_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "phase1-post-commit-resume: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 [ -z "$REPO_ROOT" ] && exit 0
@@ -73,7 +87,7 @@ cd "$REPO_ROOT" || exit 0
 # don't need the resume-loop directive — Phase 2/3 cover the changes.
 # CR Phase 2 MAJOR: fail-closed on git rev-parse error (was || echo "" —
 # silent swallow could let a broken repo state look like "ungraduated").
-GRAD_LIB="$(dirname "$0")/../_lib/phase-graduation.sh"
+GRAD_LIB="$LIB_DIR/../_lib/phase-graduation.sh"
 if [ -r "$GRAD_LIB" ]; then
 	if ! GRAD_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>&1); then
 		echo "phase1-post-commit-resume: graduation branch resolution failed: $GRAD_BRANCH" >&2

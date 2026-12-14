@@ -27,12 +27,15 @@ set -euo pipefail
 # `post_commit_detect_init` exports PAYLOAD/CMD/EXIT_CODE on success;
 # returns 1 to skip (non-commit, empty CMD, or failed commit). PostToolUse
 # hooks are best-effort — propagate skip as exit 0.
+# Absolute, and resolved BEFORE post_commit_detect_init enters the call's
+# directory (#2668): a consumer registers hooks by a relative path.
+HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../_lib/post-commit-detect.sh
-source "$(dirname "${BASH_SOURCE[0]}")/../_lib/post-commit-detect.sh"
+source "$HOOK_DIR/../_lib/post-commit-detect.sh"
 post_commit_detect_init || exit 0
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-PREFILTER="$(dirname "$0")/phase0.5-copilot-prefilter.sh"
+PREFILTER="$HOOK_DIR/phase0.5-copilot-prefilter.sh"
 [ -x "$PREFILTER" ] || exit 0
 
 HEAD_SHA=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) || exit 0
@@ -44,7 +47,7 @@ HEAD_SHA=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) || exit 0
 # capture stderr + fail-closed so a broken repo state doesn't silently
 # fall through to "treat as ungraduated" (which then runs the prefilter
 # in an already-broken environment).
-GRAD_LIB="$(dirname "$0")/../_lib/phase-graduation.sh"
+GRAD_LIB="$HOOK_DIR/../_lib/phase-graduation.sh"
 if [ -r "$GRAD_LIB" ]; then
 	if ! GRAD_BRANCH=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>&1); then
 		echo "phase0.5-post-commit-rerun: graduation branch resolution failed: $GRAD_BRANCH" >&2
@@ -84,7 +87,7 @@ fi
 # entry from PREV_SHA's most recent entries so the per-SHA gate
 # accepts; skip the prefilter detach entirely. This is the routing
 # decision that breaks the "every commit restarts Phase 0.5" loop.
-ARF="$(dirname "$0")/agent-relevant-files.sh"
+ARF="$HOOK_DIR/agent-relevant-files.sh"
 # Phase 1 r1 silent-failure-hunter: surface rev-parse failure (shallow
 # clone / corrupt refs) so future debugging has signal. Defensive
 # `|| true` keeps the hook from aborting the commit; capture err so

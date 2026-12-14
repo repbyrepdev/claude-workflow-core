@@ -1,0 +1,313 @@
+#!/usr/bin/env bats
+# covers: _lib/call-repo.sh _lib/post-commit-detect.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/phase0.5-post-commit-rerun.sh hooks/post-commit-template-lint.sh hooks/task-issue-reconcile.sh hooks/phase1-post-commit-resume.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh hooks/cr-pause-detector.sh hooks/pr-trigger.sh hooks/pr-close-prune.sh
+#
+# (#2668) Claude Code runs a session's hooks in the directory the session
+# STARTED in. The tool call can work somewhere else — a git worktree, another
+# repo — and the payload's `.cwd` says where. Every hook here decides by the
+# state of "this repo" (its branch, HEAD, logs, config, the PR it is on), so
+# each one is run the way production runs it when the two differ:
+#
+#   process cwd  = repo A   (where the session started)
+#   payload .cwd = repo B   (where the call works)
+#
+# and a git/gh shim records the directory every lookup resolved in. The hook
+# passes when it looked at B, at least once, and never at A. Before #2668 each
+# of these resolved in A.
+#
+# The bypass rows and the per-repo files (memory-guard's rules, skip
+# approvals, uncommitted changes) are checked by what lands where.
+
+load ../assert
+
+setup() {
+	PLUGIN=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
+	TEST_TMP=$(mktemp -d -t callrepo.XXXXXX) || return 1
+	# PHYSICAL paths: git reports /private/var/..., mktemp /var/... on macOS.
+	TEST_TMP=$(cd "$TEST_TMP" && pwd -P) || return 1
+	A="$TEST_TMP/a"
+	B="$TEST_TMP/b"
+	CALLS="$TEST_TMP/calls.log"
+	_mkrepo "$A" || return 1
+	_mkrepo "$B" || return 1
+	mkdir -p "$TEST_TMP/home/.claude" "$TEST_TMP/shim"
+	local real_git
+	real_git=$(command -v git) || return 1
+	# The shim applies -C the way git does, records where the call resolved,
+	# then hands the ORIGINAL argv to the real git.
+	cat >"$TEST_TMP/shim/git" <<SH
+#!/bin/bash
+start=\$PWD
+args=("\$@")
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+	-C) cd "\$2" 2>/dev/null; shift 2 ;;
+	-c) shift 2 ;;
+	*) break ;;
+	esac
+done
+printf 'git\t%s\t%s\n' "\$(pwd -P)" "\${args[*]}" >>"$CALLS"
+cd "\$start" 2>/dev/null
+exec "$real_git" "\${args[@]}"
+SH
+	# gh and every external reviewer CLI a hook might start: record, never
+	# touch the network.
+	local b
+	for b in gh copilot gemini codex coderabbit claude; do
+		printf '#!/bin/bash\nprintf "%s\\t%%s\\t%%s\\n" "$(pwd -P)" "$*" >>"%s"\nexit 1\n' "$b" "$CALLS" >"$TEST_TMP/shim/$b"
+	done
+	chmod +x "$TEST_TMP/shim/"*
+}
+
+teardown() {
+	case "${TEST_TMP:-}" in
+	*/callrepo.*) rm -rf "$TEST_TMP" ;;
+	esac
+}
+
+_mkrepo() { # $1 = dir: a repo on a pipeline-shaped branch with one commit ahead of main
+	mkdir -p "$1/.claude/.session-state" "$1/.claude/logs" "$1/hooks" &&
+		git -C "$1" init -q -b main &&
+		git -C "$1" config user.email t@t &&
+		git -C "$1" config user.name t &&
+		printf 'x\n' >"$1/f.txt" &&
+		git -C "$1" add -A &&
+		git -C "$1" commit -qm init &&
+		git -C "$1" checkout -qb fix/v0.0.1/1-test &&
+		printf 'y\n' >>"$1/f.txt" &&
+		git -C "$1" commit -qam "fix(v0.0.1): y
+
+Closes #1"
+}
+
+# Run hook $1 from A with payload $2, its .cwd set to B. $3: env assignments.
+_run_from_a() {
+	local p
+	p=$(printf '%s' "$2" | jq -c --arg c "$B" '. + {cwd: $c, session_id: "sess-1", transcript_path: "/nonexistent"}') || return 1
+	: >"$CALLS"
+	# env -i: nothing from the session running the suite (a bypass, a
+	# CLAUDE_* variable) can leak into the hook. $3 is word-split on purpose.
+	# shellcheck disable=SC2086
+	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+		CLAUDE_PROJECT_DIR="$A" SHIP_CYCLE_POST_COMMIT_SKIP=1 ${3:-} \
+		bash -c 'cd "$1" && bash "$2" <<<"$3"' _ "$A" "$PLUGIN/hooks/$1" "$p"
+}
+
+# Every git/gh lookup resolved inside B, and at least one happened (a hook
+# that exits before looking at any repo proves nothing).
+#
+# ONE lookup in A is expected and allowed: `git -C <A> rev-parse
+# --show-toplevel`, which is call_repo_session_root finding the SESSION's repo
+# for the hook-ack queue (session state stays where the session started; see
+# the last two tests). Anything else in A is the bug.
+_resolved_only_in_b() {
+	[ -s "$CALLS" ] || {
+		echo "no git/gh call recorded — the hook never reached its repo-state logic"
+		echo "output: $output"
+		return 1
+	}
+	local in_a
+	in_a=$(grep "	$A" "$CALLS" | grep -vxF "git	$A	-C $A rev-parse --show-toplevel" || true)
+	if [ -n "$in_a" ]; then
+		echo "resolved in the START repo (A) — must be the call's repo (B):"
+		printf '%s\n' "$in_a"
+		return 1
+	fi
+	grep -q "	$B" "$CALLS" || {
+		echo "no lookup resolved in B:"
+		cat "$CALLS"
+		return 1
+	}
+}
+
+_bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%s}}' "$(jq -Rn --arg c "$1" '$c')"; }
+_bash_post() { # $1 = command, $2 = exit code
+	printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":%s},"tool_response":{"stdout":%s,"exit_code":%s,"exitCode":%s}}' \
+		"$(jq -Rn --arg c "$1" '$c')" "$(jq -Rn --arg c "${3:-}" '$c')" "$2" "$2"
+}
+
+# --- PreToolUse gates --------------------------------------------------------
+
+@test "lint-gate-bash judges the call's repo (#2668)" {
+	_run_from_a lint-gate-bash.sh "$(_bash_pre 'git commit -m x')"
+	_resolved_only_in_b
+}
+
+@test "phase0.5-before-cr judges the call's repo (#2668)" {
+	_run_from_a phase0.5-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
+	_resolved_only_in_b
+}
+
+@test "phase0.5-before-phase1 judges the call's repo (#2668)" {
+	_run_from_a phase0.5-before-phase1.sh "$(_bash_pre '.claude/hooks/phase1-launcher.sh')"
+	_resolved_only_in_b
+}
+
+@test "phase1-before-cr judges the call's repo (#2668)" {
+	_run_from_a phase1-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
+	_resolved_only_in_b
+}
+
+@test "pre-merge-cr-comments-gate looks the PR up from the call's repo (#2668)" {
+	_run_from_a pre-merge-cr-comments-gate.sh "$(_bash_pre 'gh pr merge 5 --squash')"
+	_resolved_only_in_b
+}
+
+@test "issue-before-code looks the issue up from the call's repo (#2668)" {
+	_run_from_a issue-before-code.sh "$(_bash_pre 'git checkout -b fix/v0.0.2/2-y')"
+	_resolved_only_in_b
+}
+
+@test "ship-cycle-director-gate judges the call's repo (#2668)" {
+	_run_from_a ship-cycle-director-gate.sh "$(_bash_pre 'git push -u origin HEAD')"
+	_resolved_only_in_b
+}
+
+@test "ship-cycle-guard reads the call's directory through the shared resolver (#2668)" {
+	_run_from_a ship-cycle-guard.sh "$(_bash_pre 'gh pr merge 5 --squash')"
+	_resolved_only_in_b
+}
+
+@test "test-sh-scope-nudge judges the call's repo (#2668)" {
+	_run_from_a test-sh-scope-nudge.sh "$(_bash_pre 'scripts/test.sh')"
+	_resolved_only_in_b
+}
+
+@test "recreate-baseline-gate judges the call's repo (#2668)" {
+	_run_from_a recreate-baseline-gate.sh "$(_bash_pre 'docker compose up -d --force-recreate grafana')"
+	_resolved_only_in_b
+}
+
+@test "skip-env-approval-gate keeps its approval state in the call's repo (#2668)" {
+	_run_from_a skip-env-approval-gate.sh "$(_bash_pre 'LINT_GATE_SKIP=1 git commit -m x')"
+	_resolved_only_in_b || return 1
+	[ -d "$B/.claude/.session-state/skip-approvals" ] || return 1
+	[ ! -e "$A/.claude/.session-state/skip-approvals" ]
+}
+
+@test "bash-safety-write-guard judges the call's repo (#2668)" {
+	_run_from_a bash-safety-write-guard.sh \
+		"$(jq -nc --arg f "$B/hooks/x.sh" '{hook_event_name:"PreToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"#!/bin/bash\necho hi\n"}}')"
+	_resolved_only_in_b
+}
+
+@test "memory-guard applies the CALL's repo rules, not the start repo's (#2668)" {
+	mkdir -p "$B/.claude/hooks"
+	printf '{"rules":[{"id":"t2668","tool":"Bash","pattern":"forbidden-thing","message":"no","block":true}]}\n' \
+		>"$B/.claude/hooks/memory-guard.rules.json"
+	_run_from_a memory-guard.sh "$(_bash_pre 'echo forbidden-thing')"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains '"permissionDecision":"deny"' || return 1
+	assert_output_contains "t2668"
+}
+
+@test "monitor-misuse-block writes its bypass row in the call's repo (#2668)" {
+	_run_from_a monitor-misuse-block.sh \
+		'{"hook_event_name":"PreToolUse","tool_name":"Monitor","tool_input":{"command":"tail -f x"}}' \
+		"MONITOR_MISUSE_SKIP=1"
+	[ "$status" -eq 0 ] || return 1
+	[ -s "$B/.claude/logs/monitor-misuse-bypass.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/monitor-misuse-bypass.jsonl" ]
+}
+
+@test "edit-corruption-pretooluse-guard writes its bypass row in the call's repo (#2668)" {
+	_run_from_a edit-corruption-pretooluse-guard.sh \
+		"$(jq -nc --arg f "$B/f.txt" '{hook_event_name:"PreToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"x"}}')" \
+		"COMMIT_CORRUPT_GUARD_SKIP=1"
+	[ "$status" -eq 0 ] || return 1
+	# it used to go to the hook's own grandparent directory, never to B
+	[ -s "$B/.claude/logs/edit-corrupt-guard-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/edit-corrupt-guard-skip.jsonl" ]
+}
+
+@test "an inline bypass row lands in the call's repo, not the start repo (#2668)" {
+	_run_from_a issue-before-code.sh \
+		"$(_bash_pre 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=test git checkout -b fix/v0.0.2/2-y')"
+	[ "$status" -eq 0 ] || return 1
+	[ -s "$B/.claude/logs/issue-before-code-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/issue-before-code-skip.jsonl" ]
+}
+
+# --- PostToolUse ---------------------------------------------------------------
+
+@test "lint-dispatch lints in the call's repo (#2668)" {
+	_run_from_a lint-dispatch.sh \
+		"$(jq -nc --arg f "$B/hooks/x.sh" '{hook_event_name:"PostToolUse", tool_name:"Write", tool_input:{file_path:$f, content:"echo hi"}, tool_response:{success:true}}')"
+	_resolved_only_in_b
+}
+
+@test "phase0.5-post-commit-rerun reads the commit in the call's repo (#2668)" {
+	_run_from_a phase0.5-post-commit-rerun.sh "$(_bash_post 'git commit -m x' 0)"
+	_resolved_only_in_b
+}
+
+@test "post-commit-template-lint reads the commit in the call's repo (#2668)" {
+	_run_from_a post-commit-template-lint.sh "$(_bash_post 'git commit -m x' 0)"
+	_resolved_only_in_b
+}
+
+@test "task-issue-reconcile reads the commit in the call's repo (#2668)" {
+	_run_from_a task-issue-reconcile.sh "$(_bash_post 'git commit -m x' 0)"
+	_resolved_only_in_b
+}
+
+@test "phase1-post-commit-resume reads the commit in the call's repo (#2668)" {
+	_run_from_a phase1-post-commit-resume.sh "$(_bash_post 'git commit -m x' 0)"
+	_resolved_only_in_b
+}
+
+@test "cr-pause-detector looks the PR up from the call's repo (#2668)" {
+	_run_from_a cr-pause-detector.sh "$(_bash_post 'git push -u origin HEAD' 0)"
+	_resolved_only_in_b
+}
+
+@test "pr-trigger resolves the call's repo (#2668)" {
+	_run_from_a pr-trigger.sh "$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5')"
+	_resolved_only_in_b
+}
+
+@test "pr-close-prune prunes the call's repo, not CLAUDE_PROJECT_DIR (#2668)" {
+	_run_from_a pr-close-prune.sh "$(_bash_post 'gh pr merge 5 --squash' 0)"
+	_resolved_only_in_b
+}
+
+# --- Stop ---------------------------------------------------------------------
+
+@test "stop-uncommitted-changes reports the call's repo's changes (#2668)" {
+	# B has an uncommitted edit; A is clean. The hook stays quiet within 90s
+	# of a commit, so B's last commit is moved back first.
+	GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$B" commit -q --amend --no-edit --date "2026-01-01T00:00:00Z"
+	printf 'dirty\n' >>"$B/f.txt"
+	_run_from_a stop-uncommitted-changes.sh '{"hook_event_name":"Stop","stop_hook_active":false}'
+	_resolved_only_in_b || return 1
+	assert_output_contains "f.txt"
+}
+
+# --- session state stays where the session started ------------------------------
+
+@test "a hook that entered the call's repo still queues its ack in the START repo (#2668)" {
+	# The ack queue is session state: stale-state-gate and hook-ack-clear read
+	# it from the directory the session started in, and they never move.
+	run bash -c '
+		cd "$1" || exit 9
+		. "$2/_lib/call-repo.sh"
+		. "$2/_lib/hook-ack.sh"
+		call_repo_enter "{\"cwd\":\"$3\"}" || exit 8
+		[ "$PWD" = "$3" ] || exit 7
+		HOOK_ACK_BATS_SKIP=0 hook_ack_append "t2668" "reason" "$3/f.txt"
+	' _ "$A" "$PLUGIN" "$B"
+	[ "$status" -eq 0 ] || return 1
+	[ -s "$A/.claude/.session-state/hook-output-pending.txt" ] || return 1
+	[ ! -e "$B/.claude/.session-state/hook-output-pending.txt" ]
+}
+
+@test "...and the task queue stays in the START repo too (#2668)" {
+	run bash -c '
+		cd "$1" || exit 9
+		. "$2/_lib/call-repo.sh"
+		. "$2/_lib/task-queue.sh"
+		call_repo_enter "{\"cwd\":\"$3\"}" || exit 8
+		_task_queue_state_dir
+	' _ "$A" "$PLUGIN" "$B"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$A/.claude/.session-state/task-queue" ]
+}

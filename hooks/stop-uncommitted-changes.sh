@@ -78,6 +78,23 @@ json_escape() {
 		awk 'BEGIN{ORS=""} {if (NR>1) printf "\\n"; print}' || true
 }
 
+# (#2668) The Stop payload names the directory the session is working in.
+# "Uncommitted changes" means THAT repo's, not the start checkout's.
+PAYLOAD=$(cat 2>/dev/null) || PAYLOAD=""
+HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "stop-uncommitted-changes: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
+
 # Must be in a git repo
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 

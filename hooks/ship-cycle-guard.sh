@@ -136,8 +136,19 @@ _scg_branch_is_pipeline() { # is HEAD of the repo at $PWD a pipeline branch?
 	return 1
 }
 _scg_start=$PWD
-_scg_cwd=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
-if [ -n "$_scg_cwd" ] && [ -d "$_scg_cwd" ]; then
+# The call's directory comes from the shared resolver (_lib/call-repo.sh, #2668)
+# — the one place `.cwd` is read. This guard does NOT call call_repo_enter: it
+# keeps its own rule above, entering the call's directory only when that is a
+# pipeline branch. Without the lib it judges the start checkout, as before.
+_scg_cwd=""
+if [ -n "$_SCG_LIB_DIR" ] && [ -f "$_SCG_LIB_DIR/call-repo.sh" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	. "$_SCG_LIB_DIR/call-repo.sh"
+	_scg_cwd=$(call_repo_dir "$PAYLOAD")
+else
+	echo "ship-cycle-guard: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
+if [ -n "$_scg_cwd" ] && [ "$_scg_cwd" != "$PWD" ]; then
 	cd "$_scg_cwd" || deny "cannot enter the payload cwd '$_scg_cwd' — failing closed"
 	_scg_branch_is_pipeline || cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
 fi

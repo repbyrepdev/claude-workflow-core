@@ -67,6 +67,18 @@ fi
 # caller (the shell/wrapper) when the hook is sourced or invoked via a
 # wrapper, which would misresolve ../_lib. Matches every other hook.
 HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "issue-before-code: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+fi
 LIB_DENY="${HOOK_DIR}/../_lib/hook-deny.sh"
 LIB_SENTINEL="${HOOK_DIR}/../_lib/hook-inline-sentinel.sh"
 LIB_CONVENTION="${HOOK_DIR}/../_lib/branch-convention.sh"
@@ -162,14 +174,13 @@ fi
 # distinguish a genuine "not found" (deny) from transient auth/network (skip).
 gh_err=$(mktemp)
 gh_rc=0
-# `gh issue view N` resolves the repo from its working directory, and this
-# hook runs in the SESSION's start directory, not the command's. A session
-# that began in one repo and branched in another looked the issue up in the
-# wrong one: claude-workflow-core#2659 "did not exist" because gh asked
-# plex_arr_media_stack. The payload's cwd is where the command runs.
-GH_DIR=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
-{ [ -n "$GH_DIR" ] && [ -d "$GH_DIR" ]; } || GH_DIR=.
-gh_out=$(cd "$GH_DIR" && gh issue view "$ISSUE_NUM" --json assignees 2>"$gh_err") || gh_rc=$?
+# `gh issue view N` resolves the repo from its working directory. This hook
+# runs in the SESSION's start directory, so a session that began in one repo
+# and branched in another looked the issue up in the wrong one:
+# claude-workflow-core#2659 "did not exist" because gh asked
+# plex_arr_media_stack. The hook entered the call's directory above (#2668),
+# so the working directory here IS where the command runs.
+gh_out=$(gh issue view "$ISSUE_NUM" --json assignees 2>"$gh_err") || gh_rc=$?
 if [ "$gh_rc" -ne 0 ]; then
 	if gh_issue_view_missing "$gh_err"; then
 		# Issue genuinely doesn't exist — the branch references a phantom issue.

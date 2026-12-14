@@ -391,7 +391,11 @@ fi
 # `done < <(jq …)` discards jq's exit status, so a broken filter or unreadable
 # input would yield an empty loop and migrate NOTHING while still reporting
 # success — a silent fail-OPEN (CR-in-CI #2540). Capture, check, THEN iterate.
-_progtokens=$(printf '%s' "$migrate_json" | jq -r "$PROGTOKEN_JQ"' .[] | progtoken') || {
+# Keyed by the program's BASENAME, as the launchers are (CR on #2679):
+# progtoken splits at the FIRST /hooks/, so a checkout whose own path holds
+# /hooks/ (/tmp/hooks/core/hooks/x.sh) yielded "core/hooks/x.sh", found no
+# launcher, and the ref was never migrated.
+_progtokens=$(printf '%s' "$migrate_json" | jq -r "$PROGTOKEN_JQ"' .[] | progbasename') || {
 	echo "install-hook-launchers: could not extract program tokens from the refs to migrate — refusing to migrate (fail-closed)" >&2
 	exit 3
 }
@@ -431,7 +435,7 @@ have_json=$(printf '%s' "$have_list" | jq -Rsc 'split("\n") | map(select(length 
 # an array and jq dies "split input and separator must be strings" — the same
 # reason the rewrite filter below binds `$b` first.
 rewritable=$(printf '%s' "$migrate_json" | jq -r --argjson have "$have_json" "$PROGTOKEN_JQ"'
-	[ .[] | (progtoken) as $t | select(($have | index($t)) != null) ] | length
+	[ .[] | (progbasename) as $t | select(($have | index($t)) != null) ] | length
 ') || {
 	echo "install-hook-launchers: could not count rewritable refs — refusing to migrate (fail-closed)" >&2
 	exit 3
@@ -526,9 +530,9 @@ if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout
     if type == "string"
        and (test("claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/")
             or (. as $s | $checkout | index($s)) != null)
-    then # program token only, then re-append any arguments verbatim — via the
-         # SAME progtoken/progargs SSOT the completeness probe used above.
-         (progtoken) as $b
+    then # program basename only, then re-append any arguments verbatim — via
+         # the SAME progbasename/progargs SSOT the completeness probe used above.
+         (progbasename) as $b
        | (progargs) as $rest
          # Rewrite ONLY when a launcher for this basename actually exists.
          # Without this membership gate the walk relaunched every matching ref,

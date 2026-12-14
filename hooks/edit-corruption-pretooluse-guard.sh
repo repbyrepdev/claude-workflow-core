@@ -25,11 +25,35 @@ set -euo pipefail
 # r1 follow-up SFH HIGH: silent bypass = no audit trail. Mirror stale-state-gate
 # HOOK_ACK_CLEAR=1 pattern: emit stderr breadcrumb + append JSONL audit record.
 if [ "${COMMIT_CORRUPT_GUARD_SKIP:-0}" = "1" ]; then
-	repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-	log_file="$repo_root/.claude/logs/edit-corrupt-guard-skip.jsonl"
-	mkdir -p "$(dirname "$log_file")"
+	# (#2668) The row goes to the repo the CALL works in. It used to go to the
+	# hook's own grandparent directory, which is the repo only in a consumer's
+	# .claude/hooks/ layout: run from the plugin checkout it landed in the
+	# user's home, and run from the plugin cache, inside the cache.
+	_skip_payload=$(cat 2>/dev/null) || _skip_payload=""
+	HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+	# directory the session started in (_lib/call-repo.sh says why). Without the
+	# lib, or when that directory cannot be entered, the hook stays where it was
+	# started, as it always did, and says so.
+	LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+	if [ -f "$LIB_CALL_REPO" ]; then
+		# shellcheck source=../_lib/call-repo.sh
+		source "$LIB_CALL_REPO"
+		call_repo_enter "$_skip_payload" || true # it says why on stderr
+	else
+		echo "edit-corruption-guard: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+	fi
+	log_file=""
+	if repo_root=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$repo_root" ]; then
+		log_file="$repo_root/.claude/logs/edit-corrupt-guard-skip.jsonl"
+		mkdir -p "$(dirname "$log_file")" || log_file=""
+	else
+		echo "edit-corruption-guard: '$PWD' is not inside a git repo — no repo log for the bypass row" >&2
+	fi
 	audit_ok=0
-	if command -v jq >/dev/null 2>&1; then
+	if [ -n "$log_file" ] && ! command -v jq >/dev/null 2>&1; then
+		echo "edit-corruption-guard: jq missing; bypass audit not recorded" >&2
+	elif [ -n "$log_file" ]; then
 		if jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 			--arg reason "${COMMIT_CORRUPT_GUARD_SKIP_REASON:-no-reason}" \
 			'{ts:$ts, kind:"edit-corrupt-guard-skip", reason:$reason}' \
@@ -38,8 +62,6 @@ if [ "${COMMIT_CORRUPT_GUARD_SKIP:-0}" = "1" ]; then
 		else
 			echo "edit-corruption-guard: bypass audit append failed: $log_file" >&2
 		fi
-	else
-		echo "edit-corruption-guard: jq missing; bypass audit not recorded" >&2
 	fi
 	if [ "$audit_ok" = "1" ]; then
 		echo "edit-corruption-guard: COMMIT_CORRUPT_GUARD_SKIP=1 — bypassing (audit-logged)" >&2

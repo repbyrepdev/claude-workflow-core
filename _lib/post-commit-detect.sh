@@ -57,5 +57,20 @@ post_commit_detect_init() {
 	export EXIT_CODE
 	[ "$EXIT_CODE" = "0" ] || return 1
 
+	# (#2668) The commit landed in the repo the CALL works in — the payload's
+	# cwd — and every caller goes on to read that commit (`git rev-parse HEAD`,
+	# its message, its .claude/ state). Claude Code runs the hook in the
+	# session's START directory, so without this they read the start
+	# checkout's HEAD instead: another branch, or another repo. Callers must
+	# resolve their own paths before calling this (a consumer registers hooks
+	# by a relative path, which no longer resolves once the directory changes).
+	if [ -f "$_self_dir/call-repo.sh" ]; then
+		# shellcheck source=call-repo.sh
+		. "$_self_dir/call-repo.sh"
+		call_repo_enter "$PAYLOAD" || true # it says why on stderr
+	else
+		echo "post-commit-detect: call-repo.sh missing — judging '$PWD', which may not be the repo this commit landed in" >&2
+	fi
+
 	return 0
 }

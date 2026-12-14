@@ -28,6 +28,7 @@ setup() {
 	mkdir -p "$TEST_TMP/.claude/hooks" "$TEST_TMP/.claude/_lib"
 	ln -s "$REAL_SCRIPT" "$TEST_TMP/.claude/hooks/guard.sh"
 	ln -s "$REAL_LIB" "$TEST_TMP/.claude/_lib/hook-deny.sh"
+	ln -s "$(cd "${BATS_TEST_DIRNAME}/../../../_lib" && pwd)/call-repo.sh" "$TEST_TMP/.claude/_lib/call-repo.sh"
 	SCRIPT="$TEST_TMP/.claude/hooks/guard.sh"
 	# Assemble the corruption signature from parts so this tracked test file
 	# never itself contains the literal bytes the guard exists to keep OUT of
@@ -121,7 +122,13 @@ _run_guard() {
 }
 
 @test "COMMIT_CORRUPT_GUARD_SKIP=1 → bypass + audit log written" {
-	run _run_guard "$(_payload_write Write "$CORRUPT")" COMMIT_CORRUPT_GUARD_SKIP=1
+	# (#2668) The row goes to the repo the CALL works in (the payload's cwd),
+	# not wherever the hook process was started (here, the suite's own tree).
+	git -C "$TEST_TMP" init -q
+	local payload
+	payload=$(jq -nc --arg c "$CORRUPT" --arg d "$TEST_TMP" \
+		'{tool_name:"Write", cwd:$d, tool_input:{content:$c, file_path:"/tmp/x.sh"}}')
+	run _run_guard "$payload" COMMIT_CORRUPT_GUARD_SKIP=1
 	[ "$status" -eq 0 ]
 	# Bypass announces itself AND records the audit (jq present → audit-logged).
 	[[ $output == *bypassing* ]] || return 1

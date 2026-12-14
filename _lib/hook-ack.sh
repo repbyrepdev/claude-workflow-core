@@ -38,6 +38,25 @@ _hook_ack_in_bats_context() {
 	[ -n "${BATS_TEST_NAME:-}" ] && [ -n "${BATS_RUN_TMPDIR:-}" ]
 }
 
+# (#2668) The ack queue is SESSION state: it lives in the repo the session
+# started in, where stale-state-gate.sh and hook-ack-clear.sh (which never
+# move) read and clear it. A hook that entered the CALL's repo
+# (_lib/call-repo.sh) must still append here, so the root comes from
+# call_repo_session_root when that lib is loaded; without it, the working
+# directory, as before.
+_HOOK_ACK_LIBDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _HOOK_ACK_LIBDIR=""
+if [ -n "$_HOOK_ACK_LIBDIR" ] && [ -f "$_HOOK_ACK_LIBDIR/call-repo.sh" ]; then
+	# shellcheck source=call-repo.sh
+	. "$_HOOK_ACK_LIBDIR/call-repo.sh"
+fi
+_hook_ack_root() {
+	if declare -f call_repo_session_root >/dev/null 2>&1; then
+		call_repo_session_root
+	else
+		git rev-parse --show-toplevel 2>/dev/null || pwd
+	fi
+}
+
 hook_ack_append() {
 	# $1 = hook name (e.g. "lint-dispatch", "bats-gate")
 	# $2 = reason (short, < 80 chars)
@@ -61,7 +80,7 @@ hook_ack_append() {
 	local reason=${2:-no-reason}
 	local file=${3:-}
 	local repo_root
-	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+	repo_root=$(_hook_ack_root)
 	local sentinel="$repo_root/.claude/.session-state/hook-output-pending.txt"
 	mkdir -p "$(dirname "$sentinel")" 2>/dev/null || {
 		echo "hook_ack_append: cannot create sentinel dir" >&2
@@ -186,7 +205,7 @@ hook_ack_diagnostic_write() {
 	local reason=${2:-no-reason}
 	local body=${3:-}
 	local repo_root
-	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+	repo_root=$(_hook_ack_root)
 	# r8 PTA #5 (path traversal): sanitize $hook arg before using as
 	# directory component. basename strips leading dirs; tr drops any
 	# remaining path-separator/dot-dot chars. Reject empty result.

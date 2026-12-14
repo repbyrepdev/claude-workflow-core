@@ -91,6 +91,19 @@ if [ "${MONITOR_MISUSE_SKIP:-0}" = "1" ]; then
 	if BYPASS_PAYLOAD=$(cat 2>/dev/null) && command -v jq >/dev/null 2>&1; then
 		bypass_cmd=$(printf '%s' "$BYPASS_PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null || printf '')
 	fi
+	HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+	# directory the session started in (_lib/call-repo.sh says why). Without the
+	# lib, or when that directory cannot be entered, the hook stays where it was
+	# started, as it always did, and says so.
+	LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+	if [ -f "$LIB_CALL_REPO" ]; then
+		# shellcheck source=../_lib/call-repo.sh
+		source "$LIB_CALL_REPO"
+		call_repo_enter "$BYPASS_PAYLOAD" || true # it says why on stderr
+	else
+		echo "monitor-misuse-block: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
+	fi
 	_audit_log_bypass "$bypass_cmd"
 	exit 0
 fi

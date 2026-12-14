@@ -40,15 +40,19 @@ set -euo pipefail
 # CR #634 finding 43: defer scaler execution until after the CR-command
 # match. Calling phase1-scaler.sh on every Bash call (including the
 # common non-CR fast-exit path) was needless hot-path latency.
-SCALER_SCRIPT="$(dirname "$0")/phase1-scaler.sh"
+# Absolute, resolved before the hook enters the call's directory (#2668): a
+# consumer registers hooks by a RELATIVE path, so "$(dirname "$0")" would
+# point somewhere else once the working directory changes.
+HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCALER_SCRIPT="$HOOK_DIR/phase1-scaler.sh"
 _resolve_min_rounds() {
 	local scaler_rounds=""
 	if [ -x "$SCALER_SCRIPT" ]; then
 		scaler_rounds=$("$SCALER_SCRIPT" 2>/dev/null) || scaler_rounds=""
 	fi
-	if [ -n "${PHASE1_MIN_ROUNDS:-}" ] && [[ "$PHASE1_MIN_ROUNDS" =~ ^[1-9][0-9]*$ ]]; then
+	if [ -n "${PHASE1_MIN_ROUNDS:-}" ] && [[ $PHASE1_MIN_ROUNDS =~ ^[1-9][0-9]*$ ]]; then
 		printf '%s\n' "$PHASE1_MIN_ROUNDS"
-	elif [[ "$scaler_rounds" =~ ^[1-9][0-9]*$ ]]; then
+	elif [[ $scaler_rounds =~ ^[1-9][0-9]*$ ]]; then
 		printf '%s\n' "$scaler_rounds"
 	else
 		printf '5\n'
@@ -91,6 +95,18 @@ deny() {
 # v4.17.AA: `if !` form instead of `|| deny` for clarity (CR #511 Phase 2).
 if ! PAYLOAD=$(cat); then
 	deny "stdin read failed — failing closed"
+fi
+# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
+# directory the session started in (_lib/call-repo.sh says why). Without the
+# lib, or when that directory cannot be entered, the hook stays where it was
+# started, as it always did, and says so.
+LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+if [ -f "$LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	call_repo_enter "$PAYLOAD" || true # it says why on stderr
+else
+	echo "phase1-before-cr: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
 fi
 if ! CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""'); then
 	deny "payload unparseable — failing closed"
@@ -135,7 +151,7 @@ fi
 # without re-running Phase 1 rounds. The graduation marker is the
 # authoritative Phase 0.5/1 convergence signal; the round-count walk
 # below was the per-SHA treadmill engine pre-#792.
-GRAD_LIB="$(dirname "$0")/../_lib/phase-graduation.sh"
+GRAD_LIB="$HOOK_DIR/../_lib/phase-graduation.sh"
 if [ -r "$GRAD_LIB" ]; then
 	if ! GRAD_BRANCH=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>&1); then
 		deny "graduation branch resolution failed ($GRAD_BRANCH) — failing closed"
@@ -188,7 +204,7 @@ EXPECTED_COUNT=$(printf '%s\n' "$EXPECTED" | wc -l | tr -d ' ')
 # main, not just HEAD's log. Each commit resets HEAD's log but rounds
 # persist as (sha, round) tuples — this lets MIN_ROUNDS=5 be
 # satisfied across the branch's commit history.
-COLLECT="$(dirname "$0")/_phase1-collect-logs.sh"
+COLLECT="$HOOK_DIR/_phase1-collect-logs.sh"
 if [ ! -x "$COLLECT" ]; then
 	deny "$COLLECT missing — failing closed"
 fi

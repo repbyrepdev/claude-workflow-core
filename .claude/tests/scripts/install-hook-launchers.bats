@@ -796,3 +796,20 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	"$SCRIPT" --generate
 	[ -x "$l" ]
 }
+
+@test "--migrate rewrites a checkout ref whose checkout path itself holds /hooks/ (CR on #2679)" {
+	# progtoken splits at the FIRST /hooks/, so this ref became
+	# "core/hooks/task-queue-track.sh", found no launcher, and was left as is.
+	"$SCRIPT" --generate
+	local co="$TEST_TMP/hooks/core"
+	mkdir -p "$co/hooks" "$co/.claude-plugin"
+	cp "$(_plugin_checkout)/.claude-plugin/plugin.json" "$co/.claude-plugin/"
+	: >"$co/hooks/task-queue-track.sh"
+	printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"%s --flag"}]}]}}\n' \
+		"$co/hooks/task-queue-track.sh" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	# the launcher, with the argument kept
+	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh --flag" ]
+}

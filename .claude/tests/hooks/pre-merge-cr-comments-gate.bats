@@ -38,6 +38,7 @@ setup() {
 	ln -s "$libs/hook-deny.sh" "$TEST_TMP/.claude/_lib/hook-deny.sh"
 	ln -s "$libs/hook-inline-sentinel.sh" "$TEST_TMP/.claude/_lib/hook-inline-sentinel.sh"
 	ln -s "$libs/cmd-anchor.sh" "$TEST_TMP/.claude/_lib/cmd-anchor.sh"
+	ln -s "$libs/call-repo.sh" "$TEST_TMP/.claude/_lib/call-repo.sh"
 	SCRIPT="$TEST_TMP/.claude/hooks/guard.sh"
 	# No-op gh: the only gh call is the no-PR-number branch fallback; an empty
 	# result drives the "could not extract PR number" path deterministically.

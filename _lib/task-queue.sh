@@ -298,13 +298,25 @@ task_queue_next_actionable() { # $1 = items JSON array
 # because a fixture that `cd`s into its own scratch repo already has
 # REPO_ROOT pointed there. The isolation exists before the special case is
 # added to provide it, and the special case brings a bug of its own.
+#
+# (#2668) The queue is SESSION state, so its root is the repo the session
+# started in (call_repo_session_root), even when the hook calling this has
+# entered another repo to read a commit there (task-issue-reconcile.sh).
+_task_queue_root() {
+	if declare -f call_repo_session_root >/dev/null 2>&1; then
+		call_repo_session_root
+	else
+		git rev-parse --show-toplevel 2>/dev/null || printf '%s\n' "$PWD"
+	fi
+}
+
 _task_queue_state_dir() {
 	if [ -n "${TASK_QUEUE_STATE_DIR:-}" ]; then
 		printf '%s' "$TASK_QUEUE_STATE_DIR"
 		return 0
 	fi
 	local root
-	root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD
+	root=$(_task_queue_root)
 	printf '%s/.claude/.session-state/task-queue' "$root"
 }
 
@@ -688,7 +700,7 @@ task_queue_prune_superseded_diags() { # $1 = hook name, $2 = reason, $3 = path t
 	local hook=${1:-} reason=${2:-} keep=${3:-}
 	[ -n "$hook" ] && [ -n "$reason" ] && [ -n "$keep" ] || return 0
 	local repo_root dir safe_hook safe_reason f
-	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+	repo_root=$(_task_queue_root)
 	# Same sanitising hook_ack_diagnostic_write applies when it builds the
 	# path, so this looks in the directory the files are actually in.
 	safe_hook=$(printf '%s' "${hook##*/}" | tr -c '[:alnum:]_.-' '-')
