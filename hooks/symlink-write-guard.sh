@@ -159,10 +159,11 @@ if [ -n "$CMD" ]; then
 	# shellcheck source=../_lib/shell-write-targets.sh
 	source "$_lex_lib"
 	# Code hidden in a string (S: `bash -c`, `eval`, a heredoc fed to a shell)
-	# is lexed in its own right, three levels deep at most — deeper nesting is
-	# reported as an incomplete parse, which the fallback scan then covers.
-	# Its assignments are dropped: only the operator's FIRST command can carry
-	# the bypass.
+	# is lexed in its own right, three levels deep at most. Deeper nesting is
+	# REFUSED (a D record): the fallback scan for an incomplete parse knows
+	# only the protected-dir names, so a write into a PATH dir four levels
+	# down went unchecked. Its assignments are dropped: only the operator's
+	# FIRST command can carry the bypass.
 	_lex_all() { # $1 = command, $2 = depth → records; rc 1 when a lexer run failed
 		local out rec code
 		out=$(printf '%s' "$1" | shell_write_targets "${HOME:-}") || return 1
@@ -170,7 +171,7 @@ if [ -n "$CMD" ]; then
 			case "$rec" in
 			"S	"*)
 				if [ "$2" -ge 3 ]; then
-					printf 'E\tincomplete\n'
+					printf 'D\tdepth\n'
 					continue
 				fi
 				code=$(printf '%s' "${rec#S	}" | tr '\036' '\n')
@@ -314,6 +315,9 @@ B_EOF
 		hook_deny "symlink-write-guard" "REFUSED: a write target contains a newline ('${_rec#X	}'), so this hook cannot check where it lands. Rewrite the path, or use the audited bypass."
 		;;
 	"E	"*) _incomplete=1 ;;
+	"D	"*)
+		hook_deny "symlink-write-guard" "REFUSED: the command nests shell code (bash -c, eval, a heredoc fed to a shell) more than 3 levels deep, deeper than this hook follows, so it cannot check what the innermost level writes — failing closed. Flatten the command, or use the audited bypass."
+		;;
 	esac
 done <<EOF
 $LEX_OUT

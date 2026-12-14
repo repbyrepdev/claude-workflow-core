@@ -782,3 +782,25 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_bash "$CONS" "printf x > notes-link.txt"
 	_allowed
 }
+
+# --- CodeRabbit in CI (#2669) ----------------------------------------------------------
+
+_nest() { # $1 = levels of `bash -c` around $2 → the command
+	local cmd=$2 i
+	for ((i = 0; i < $1; i++)); do cmd="bash -c $(printf '%q' "$cmd")"; done
+	printf '%s' "$cmd"
+}
+
+@test "a PATH-dir write nested three shells deep is still lexed and refused by Rule B" {
+	_bash "$CONS" "$(_nest 3 'printf x > /usr/bin/not-a-real-tool-xyz')"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+}
+
+@test "shell code nested deeper than the hook follows is REFUSED, not waved through" {
+	# The fallback scan for an incomplete parse knows only the protected-dir
+	# names, so this write into a PATH dir went unchecked at four levels.
+	_bash "$CONS" "$(_nest 4 'printf x > /usr/bin/not-a-real-tool-xyz')"
+	_denied
+	assert_output_contains "more than 3 levels deep"
+}
