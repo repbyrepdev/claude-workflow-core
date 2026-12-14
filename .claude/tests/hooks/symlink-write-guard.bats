@@ -364,8 +364,10 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_denied
 	_bash "$PLUG" "printf x > \"$PLUG/.claude/hooks/\$n\""
 	_denied
+	# In REAL dirs too (#2669): below an existing protected dir the variable
+	# can name anything — linked-hook.sh, a symlink, is right there.
 	_bash "$CONS" 'cat > .claude/hooks/$name.sh'
-	_allowed
+	_denied
 }
 
 @test "a dynamic or globbed protected-dir name is tried as every dir it can match" {
@@ -803,4 +805,89 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_bash "$CONS" "$(_nest 4 'printf x > /usr/bin/not-a-real-tool-xyz')"
 	_denied
 	assert_output_contains "more than 3 levels deep"
+}
+
+# --- CodeRabbit in CI (#2669), round 2 ------------------------------------------------
+
+@test "a .. after a symlink climbs out of the link's TARGET: a write into a PATH dir that way is refused" {
+	# The kernel follows jump first, so jump/../bin is the bin dir next to
+	# /usr/share — /usr/bin — while the lexical form names the repo's own
+	# (missing) bin/. A temp dir cannot stand in for the PATH dir: Rule B
+	# exempts temp dirs, where test stubs live.
+	ln -s /usr/share "$CONS/jump"
+	_bash "$CONS" "printf x > jump/../bin/not-a-real-tool-xyz"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+	_tool "$CONS" Write "$CONS/jump/../bin/not-a-real-tool-xyz"
+	_denied
+}
+
+@test "...and so is a relative write after a cd through the same .." {
+	# With no bin/ in the repo, bash and zsh both fall back to the physical
+	# directory for `cd jump/../bin`, so the write lands in /usr/bin.
+	ln -s /usr/share "$CONS/jump"
+	_bash "$CONS" "cd jump/../bin && printf x > not-a-real-tool-xyz"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+}
+
+@test "...and a .. after a symlink that lands under a SYMLINKED protected dir is refused" {
+	# Lexically this is the consumer's own REAL hooks dir; physically it is
+	# the plugin's, whose .claude/hooks is a symlink.
+	ln -s "$PLUG/scripts" "$CONS/jump"
+	_bash "$CONS" "printf x > jump/../.claude/hooks/x.sh"
+	_denied
+	assert_output_contains "$PLUG/.claude/hooks' is a SYMLINK"
+}
+
+@test "a .. after a REAL dir, or after a symlink that stays in the repo, still passes" {
+	mkdir -p "$CONS/sub"
+	ln -s sub "$CONS/inlink"
+	_bash "$CONS" "printf x > sub/../notes.txt"
+	_allowed
+	_bash "$CONS" "cd sub/.. && printf x > notes.txt"
+	_allowed
+	_bash "$CONS" "printf x > inlink/../notes.txt"
+	_allowed
+	_tool "$CONS" Write "$CONS/sub/../notes.txt"
+	_allowed
+}
+
+@test "a glob BELOW a protected dir is expanded, and one that matches a symlink there is refused" {
+	# The shell expands it, so `*` went through hooks/link into the directory
+	# it points to, while the walk stopped at the literal `*` and saw no link.
+	mkdir -p "$TEST_TMP/ext"
+	: >"$TEST_TMP/ext/config"
+	ln -s "$TEST_TMP/ext" "$CONS/.claude/hooks/link"
+	_bash "$CONS" 'printf x > .claude/hooks/*/config'
+	_denied
+	assert_output_contains "$CONS/.claude/hooks/link' is a SYMLINK"
+	_bash "$CONS" 'echo x | tee .claude/hooks/l?nk/config'
+	_denied
+	_bash "$CONS" "printf x > \"$CONS\"/.claude/hooks/[l]ink/config"
+	_denied
+	# Braces are not expanded here: any symlink below the dir refuses them.
+	_bash "$CONS" 'echo x | tee .claude/hooks/{link,none}/config'
+	_denied
+}
+
+@test "a variable BELOW a protected dir is refused: it can name anything there, a symlink included" {
+	_bash "$CONS" 'printf x > .claude/hooks/$name/config'
+	_denied
+	assert_output_contains "cannot evaluate"
+	_bash "$CONS" 'cat > .claude/scripts/deploy/$(basename "$f")'
+	_denied
+}
+
+@test "a glob below a protected dir that matches only regular files still passes" {
+	# hooks/ holds linked-hook.sh, a symlink, too: only what the glob MATCHES
+	# counts, and a pattern with no match is written as the literal name.
+	_bash "$CONS" 'printf x > .claude/hooks/real-*.sh'
+	_allowed
+	_bash "$CONS" 'echo x | tee .claude/scripts/*/verify-specifics.sh'
+	_allowed
+	_bash "$CONS" 'printf x > .claude/hooks/*/no-such-file'
+	_allowed
+	_bash "$CONS" 'echo x | tee .claude/scripts/{deploy,none}/verify-specifics.sh'
+	_allowed
 }

@@ -150,10 +150,20 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 	_expect 'cd /p && printf x > $PWD/d' "$(printf 'C | /p\nT | d')"
 }
 
-@test "an unexpandable part becomes a wildcard: the static part stays checkable" {
-	_expect 'cat > .claude/hooks/$name.sh' "G | .claude/hooks/*.sh"
-	_expect 'cat > .claude/scripts/cr/$(basename $f)' "G | .claude/scripts/cr/*"
-	_expect 'cat > "$TEST_TMP/.claude/scripts/x.sh"' "G | */.claude/scripts/x.sh"
+@test 'an unexpandable part becomes a \034 marker: the static part stays checkable' {
+	_expect 'cat > .claude/hooks/$name.sh' "G | .claude/hooks/<DYN>.sh"
+	_expect 'cat > .claude/scripts/cr/$(basename $f)' "G | .claude/scripts/cr/<DYN>"
+	_expect 'cat > "$TEST_TMP/.claude/scripts/x.sh"' "G | <DYN>/.claude/scripts/x.sh"
+}
+
+@test "in a write target an expansion stays distinct from a glob; elsewhere it is *" {
+	# The caller expands a glob against the filesystem, but an expansion it
+	# cannot evaluate can name anything, so the two must not look alike
+	# (CodeRabbit, #2669).
+	_expect 'cat > .claude/hooks/*/$name' "G | .claude/hooks/*/<DYN>"
+	_expect 'echo x | tee `pwd`/a*' "G | <DYN>/a*"
+	_expect 'A=$(z) cd "$X/y" && cat > b' "$(printf 'A | A=*\nCU | */y\nT | b')"
+	_expect "$(printf 'cat > "$d\nx"')" 'X | *\nx'
 }
 
 @test "globs and braces are patterns" {

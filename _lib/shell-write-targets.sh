@@ -22,16 +22,20 @@ set -u
 #                  out as the relative `x`, so a caller resolves it against
 #                  every cd target exactly like any relative path)
 #   G  pattern     a write target with wildcards: unquoted glob/brace
-#                  characters, or an expansion this lexer cannot evaluate
-#                  (`$name`, `$(...)`, backticks) — each becomes `*`. So a
-#                  target with a STATIC protected part (`.claude/hooks/$n.sh`)
-#                  stays checkable, and one whose first component is dynamic
-#                  (`$TEST_TMP/...`) matches nothing real
+#                  characters, kept as written, or an expansion this lexer
+#                  cannot evaluate (`$name`, `$(...)`, backticks), each one
+#                  \034. The two stay apart because a caller can expand a
+#                  glob against the filesystem, while an expansion can name
+#                  anything (#2669). So a target with a STATIC protected part
+#                  (`.claude/hooks/$n.sh`) stays checkable, and one whose
+#                  first component is dynamic (`$TEST_TMP/...`) matches
+#                  nothing real
 #   C  path        a cd/pushd target, known; relative to the previous cd. A
 #                  bare `cd` is the home directory
 #   CU pattern     a cd/pushd target that cannot be resolved (`cd -`, an
-#                  expansion, a glob, a newline), wildcards as for G
-#   X  text        a write target containing a newline (\n shown escaped)
+#                  expansion, a glob, a newline), an expansion shown as `*`
+#   X  text        a write target containing a newline (\n shown escaped,
+#                  an expansion as `*`)
 #   S  code        shell code hidden in a string, to be lexed in its own
 #                  right (newlines as \036): the operand of a shell's -c
 #                  (`bash -c`, `sh -lc`, also after sudo/xargs), `eval`'s
@@ -452,10 +456,12 @@ function resolve(k, s,   r) {
 	}
 	return r
 }
+# A write target keeps its \034 markers (see the G record); a cd target and
+# the X text show them as *.
 function out(kind, k, s,   r, pattern) {
 	r = resolve(k, s)
 	pattern = (tglob[k] || index(r, "\034") > 0)
-	gsub(/\034/, "*", r)
+	if (kind == "C" || index(r, "\n") > 0) gsub(/\034/, "*", r)
 	if (index(r, "\n") > 0) {
 		gsub(/\n/, "\\n", r)
 		print ((kind == "C") ? "CU" : "X") "\t" r
