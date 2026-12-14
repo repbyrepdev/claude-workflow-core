@@ -49,6 +49,10 @@ if [ -f "$_cr_lib" ]; then
 	# shellcheck source=../_lib/call-repo.sh
 	. "$_cr_lib"
 	cwd=$(call_repo_dir "$payload")
+	# A call that works somewhere else is judged without the session's
+	# inherited GIT_DIR / GIT_WORK_TREE, which git reads before -C or the
+	# working directory: here, and in the check run below (#2668).
+	[ "$cwd" = "$PWD" ] || call_repo_clear_git_env
 else
 	cwd=$PWD
 fi

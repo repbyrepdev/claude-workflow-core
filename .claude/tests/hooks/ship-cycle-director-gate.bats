@@ -58,12 +58,17 @@ setup() {
 			echo "no match: $c"
 			return 1
 		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
 	done
 }
 
 @test "an export prefix is not read as an assignment: export X=1 git push runs no push (#2680)" {
 	run _cmd_starts_with "export X=1 git push" "git push"
-	[ "$status" -ne 0 ]
+	[ "$status" -ne 0 ] || return 1
+	[ -z "$output" ]
 }
 
 @test "REGRESSION (#224): deny message does not advertise SKILL_WRAPPER as a bypass" {
