@@ -60,8 +60,10 @@ set -uo pipefail
 #      /usr/local/bin, /opt/homebrew/bin — relative or absolute, judged where
 #      the write LANDS: a repo path that is itself a symlink into /usr/bin
 #      counts, and so does `<repo>/link/../bin/x` with the link's target in
-#      a directory next to such a bin/. Installing a tool is a job for a
-#      package manager, not a redirect.
+#      a directory next to such a bin/. A glob (`*`, `?`, `[...]`) is
+#      expanded as the shell expands it and every match is judged: with
+#      links/tool -> /usr/bin/tool, `> links/*` counts. Installing a tool is
+#      a job for a package manager, not a redirect.
 #   A file-tool path containing a newline is refused outright: it cannot be
 #   checked as one path.
 #
@@ -71,12 +73,18 @@ set -uo pipefail
 # the hook cannot resolve (`cd -`, `cd "$X"`) refuses a relative write that
 # would name a protected dir there, and nothing else.
 #
-# KNOWN BOUNDS: a wildcard ABOVE `.claude` (and a `.claude` component spelled
-# with one) is not expanded; a brace or recursive `**` below a protected dir
-# is not expanded either, but refused when any symlink lies below that dir;
-# cp/mv/install/ln/`sed -i` and writes inside scripts are not parsed (see the
-# lib). A command that leaves a quote, substitution or heredoc unterminated
-# is checked through every word that names a protected dir.
+# KNOWN BOUNDS: Rule A does not expand a wildcard ABOVE `.claude` (nor a
+# `.claude` component spelled with one); a brace or recursive `**` below a
+# protected dir is not expanded either, but refused when any symlink lies
+# below that dir. Outside the protected dirs an expansion this hook cannot
+# evaluate (`$name`, `$(...)`) cannot be expanded, and refusing every such
+# write would leave the guard unusable, so Rule B judges that target by its
+# literal directory alone (`> links/$name`, with links/tool -> /usr/bin/tool,
+# passes); Rule B does not expand a brace either, and takes a recursive `**`
+# one level deep. cp/mv/install/ln/`sed -i` and writes inside scripts are not
+# parsed (see the lib). A command that leaves a quote, substitution or
+# heredoc unterminated is checked through every word that names a protected
+# dir.
 #
 # Bypass: SYMLINK_WRITE_GUARD_SKIP=1 as a leading assignment of the command,
 # or set in the environment the hook itself runs in (a hook never sees the
@@ -281,6 +289,8 @@ _norm() { # $1 = absolute path
 # Prints each prefix a `..` climbs out of whose form here differs from the
 # lexical one (Rule A checks it, as _check_dotdot checks the lexical ones),
 # then the resolved path, last. A subshell: one per path, however many `..`.
+# The records are lines, so a path holding a newline (a symlink's target can)
+# is not printed: rc 3 instead, before either record.
 _phys() { # $1 = absolute path
 	(
 		rest=${1#/} lex="" phy=""
@@ -298,7 +308,10 @@ _phys() { # $1 = absolute path
 			case "$comp" in
 			"" | .) ;;
 			..)
-				[ "$phy" = "$lex" ] || printf '%s\n' "${phy:-/}"
+				if [ "$phy" != "$lex" ]; then
+					case "$phy" in *"$_nl"*) exit 3 ;; esac
+					printf '%s\n' "${phy:-/}"
+				fi
 				cd -P "${phy:-/}" 2>/dev/null && phy=$PWD
 				phy=${phy%/*}
 				lex=${lex%/*}
@@ -309,8 +322,27 @@ _phys() { # $1 = absolute path
 				;;
 			esac
 		done
+		case "$phy" in *"$_nl"*) exit 3 ;; esac
 		printf '%s\n' "${phy:-/}"
 	)
+}
+
+# _phys for a caller that must refuse when it fails; the output goes to
+# _PHYS. A newline in a physical path is refused (#2669): read as records,
+# the text after its last newline was checked in place of the directory the
+# write really uses.
+_PHYS=""
+_phys_or_deny() { # $1 = what is resolved, for the message ("a write to 'x'"), $2 = absolute path
+	local rc=0
+	_PHYS=$(_phys "$2") || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	3)
+		hook_deny "symlink-write-guard" "REFUSED $1 — a '..' in it climbs out of a directory whose physical path contains a newline, so this hook cannot check where it leads. Rewrite the path, or use the audited bypass:
+  SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=\"why\" <command>"
+		;;
+	esac
+	hook_deny "symlink-write-guard" "could not resolve the '..' in $1 — failing closed"
 }
 
 # BASES: every directory a relative path may be relative to, normalised and
@@ -329,9 +361,8 @@ _add_base() { # $1 = absolute dir
 	forms=$(_norm "$1")
 	case "/$1/" in
 	*/../*)
-		b=$(_phys "$1") ||
-			hook_deny "symlink-write-guard" "could not resolve the '..' in the directory '$1' — failing closed"
-		b=${b##*"$_nl"}
+		_phys_or_deny "a cd to '$1'" "$1"
+		b=${_PHYS##*"$_nl"}
 		[ "$b" = "$forms" ] || forms="$forms$_nl$b"
 		;;
 	esac
@@ -508,8 +539,27 @@ _leaf_dest() { # $1 = a path that is a symlink
 	printf '%s' "$p"
 }
 
+# The physical PATH dirs, newline-framed, resolved once per run as Rule B
+# always resolved them: each check used to fork once per entry, and a glob
+# can call for a check per directory it matches.
+_PATH_REAL=""
+_PATH_REAL_DONE=0
+_path_real() {
+	local d d_real old_ifs=$IFS
+	[ "$_PATH_REAL_DONE" = "0" ] || return 0
+	IFS=:
+	for d in $PATH; do
+		[ -n "$d" ] || continue
+		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
+		_PATH_REAL="$_PATH_REAL$_nl$d_real"
+	done
+	IFS=$old_ifs
+	_PATH_REAL="$_PATH_REAL$_nl"
+	_PATH_REAL_DONE=1
+}
+
 _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
-	local t_dir t_real d d_real old_ifs dest=$2 via=""
+	local t_dir t_real dest=$2 via=""
 	# A redirect follows a symlink AT the target too: `> /repo/tool`, with
 	# tool -> /usr/local/bin/tool, rewrites the binary while /repo itself is
 	# exempt. So the check is made where the write LANDS.
@@ -531,17 +581,10 @@ _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
 	case "$t_real" in
 	/tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) return 0 ;;
 	esac
-	old_ifs=$IFS
-	IFS=:
-	for d in $PATH; do
-		[ -n "$d" ] || continue
-		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
-		if [ "$d_real" = "$t_real" ]; then
-			IFS=$old_ifs
-			_deny_path_dir "$1" "$t_real" "$via"
-		fi
-	done
-	IFS=$old_ifs
+	_path_real
+	case "$_PATH_REAL" in
+	*"$_nl$t_real$_nl"*) _deny_path_dir "$1" "$t_real" "$via" ;;
+	esac
 }
 
 _is_pattern() { # $1 = one path component, or a path
@@ -610,17 +653,23 @@ _pattern_candidates() { # $1 = absolute, normalised pattern
 	printf '%s\n' "$1"
 }
 
+# For a subshell about to expand a glob as the shell expands a redirect or
+# tee operand: dot-entries match too (zsh GLOB_DOTS, bash dotglob), and a
+# pattern that matches nothing stays as written, neither dropped nor fatal.
+_glob_opts() {
+	unset GLOBIGNORE
+	shopt -s dotglob
+	shopt -u nullglob failglob
+}
+
 # The first symlink below an existing dir that a glob there can reach, or
-# nothing. The glob is expanded as the shell expands a redirect or tee
-# operand — only names that exist, dot-entries too (zsh GLOB_DOTS, bash
-# dotglob) — and each match is walked below the dir. A brace or a recursive
-# `**` is not expanded: the first symlink anywhere below the dir is reported.
-# A subshell, so the glob options stay its own.
+# nothing. The glob is expanded as the shell expands it (_glob_opts; only
+# names that exist count) and each match is walked below the dir. A brace or
+# a recursive `**` is not expanded: the first symlink anywhere below the dir
+# is reported. A subshell, so the glob options stay its own.
 _glob_symlink() { # $1 = existing dir, $2 = glob below it
 	(
-		unset GLOBIGNORE
-		shopt -s dotglob
-		shopt -u nullglob failglob
+		_glob_opts
 		case "/$2/" in
 		*[{}]* | */\*\*/* | */\*\*\*/*)
 			_any_symlink "$1"
@@ -663,6 +712,62 @@ _any_symlink() { # $1 = dir; prints the first symlink below it, rc 1 when none
 		[ -d "$e" ] && _any_symlink "$e" && return 0
 	done
 	return 1
+}
+
+# The names a glob matches, expanded as the shell expands it (_glob_opts):
+# only names that exist, a dangling link included. One per line; a name
+# holding a newline cannot travel as a line and comes out as a lone "!" for
+# the caller to refuse (a real match always starts with /).
+_glob_matches() { # $1 = literal dir ("" for /), $2 = glob below it
+	(
+		_glob_opts
+		IFS=
+		for m in "$1"/$2; do
+			[ -e "$m" ] || [ -L "$m" ] || continue
+			case "$m" in
+			*"$_nl"*) m="!" ;;
+			esac
+			printf '%s\n' "$m"
+		done
+	)
+}
+
+# Rule B for the names a glob in a write target matches (#2669). The shell
+# writes to the MATCHES, not to the pattern: with links/tool -> /usr/bin/tool,
+# `printf x > links/*` rewrote the binary while the pattern's own directory
+# is in the repo, and a globbed directory skipped Rule B altogether. So `*`,
+# `?` and `[...]` are expanded here as the shell expands them, from the
+# directory a relative target is relative to (kept literal), and each match
+# is judged where it lands. A match that is not a symlink lands in its own
+# directory, so one per directory is enough. An expansion this hook cannot
+# evaluate ($name, $(...)) is not expanded: see KNOWN BOUNDS.
+_check_glob_b() { # $1 = path as written, $2 = literal dir ("" for /), $3 = the pattern below it
+	local ms m dir=""
+	case "$3" in
+	*"$_DYN"*) return 0 ;;
+	*[*?[]*) ;;
+	*) return 0 ;;
+	esac
+	ms=$(_glob_matches "$2" "$3") ||
+		hook_deny "symlink-write-guard" "could not expand '$(_shown "$1")' — failing closed"
+	while IFS= read -r m; do
+		case "$m" in
+		"") continue ;;
+		"!")
+			hook_deny "symlink-write-guard" "REFUSED a write to '$(_shown "$1")' — a name it matches contains a newline, so this hook cannot check where that write lands. Rewrite the path, or use the audited bypass:
+  SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=\"why\" <command>"
+			;;
+		esac
+		if [ ! -L "$m" ]; then
+			[ "${m%/*}" != "$dir" ] || continue
+			dir=${m%/*}
+		fi
+		# The refusal names the match: the pattern alone does not say which
+		# name lands where.
+		_check_rule_b "$1', which matches '$m" "$m"
+	done <<M_EOF
+$ms
+M_EOF
 }
 
 # Rule A below a protected dir, for a target with wildcards (#2669). The walk
@@ -760,7 +865,7 @@ _check_dotdot() { # $1 = path as written, $2 = absolute path, not normalised, $3
 	done
 }
 
-_check_abs() { # $1 = path as written, $2 = absolute candidate, $3 = T or G
+_check_abs() { # $1 = path as written, $2 = absolute candidate, $3 = T or G, $4 = the literal dir it is relative to ("" when absolute)
 	local cand dest c out
 	_check_dotdot "$1" "$2" "$3"
 	cand=$(_norm "$2")
@@ -770,8 +875,8 @@ _check_abs() { # $1 = path as written, $2 = absolute candidate, $3 = T or G
 	dest=$cand
 	case "/$2/" in
 	*/../*)
-		out=$(_phys "$2") ||
-			hook_deny "symlink-write-guard" "could not resolve the '..' in '$(_shown "$1")' — failing closed"
+		_phys_or_deny "a write to '$(_shown "$1")'" "$2"
+		out=$_PHYS
 		dest=${out##*"$_nl"}
 		while IFS= read -r c; do
 			[ -n "$c" ] && [ "$c" != "$cand" ] && _check_a "$1" "$c" "$3"
@@ -780,17 +885,20 @@ $out
 P_EOF
 		;;
 	esac
-	# Rule B for a pattern only when its directory part is literal.
+	# Rule B for a pattern: on the pattern itself when its directory part is
+	# literal (no match leaves the name as written), and on every match. The
+	# pattern is expanded as written, `..` and all: the kernel resolves it.
 	if [ "$3" = "T" ] || ! _is_pattern "$(dirname "$dest")"; then
 		_check_rule_b "$1" "$dest"
 	fi
+	[ "$3" = "T" ] || _check_glob_b "$1" "$4" "${2#"$4"/}"
 }
 
 _check_target() { # $1 = path as written, $2 = T or G
 	local t=$1 cu base
 	case "$t" in
 	/*)
-		_check_abs "$t" "$t" "$2"
+		_check_abs "$t" "$t" "$2" ""
 		return 0
 		;;
 	esac
@@ -808,7 +916,7 @@ $CUS
 CU_EOF
 	fi
 	while IFS= read -r base; do
-		[ -n "$base" ] && _check_abs "$t" "$base/$t" "$2"
+		[ -n "$base" ] && _check_abs "$t" "$base/$t" "$2" "$base"
 	done <<BASES_EOF
 $BASES
 BASES_EOF

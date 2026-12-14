@@ -891,3 +891,58 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_bash "$CONS" 'echo x | tee .claude/scripts/{deploy,none}/verify-specifics.sh'
 	_allowed
 }
+
+# --- CodeRabbit in CI (#2669), round 3 ------------------------------------------------
+
+@test "Rule B follows a glob to its matches: one that links into a PATH dir is refused" {
+	# The shell writes to the MATCHES, so links/tool -> /usr/bin/... rewrote
+	# the binary while the pattern's own directory is in the repo; and a
+	# globbed directory skipped Rule B altogether.
+	mkdir -p "$CONS/links"
+	ln -s /usr/bin/not-a-real-tool-xyz "$CONS/links/tool"
+	_bash "$CONS" 'printf x > links/*'
+	_denied
+	assert_output_contains "links/tool' — it is a symlink, and the write lands where it points: '/usr/bin' is on \$PATH"
+	_bash "$CONS" 'echo x | tee links/t?ol'
+	_denied
+	ln -s /usr/bin "$CONS/bindir"
+	_bash "$CONS" 'printf x > b*/env'
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+	# A variable leaf outside the protected dirs cannot be expanded: it is
+	# judged by its directory alone (KNOWN BOUNDS in the hook).
+	_bash "$CONS" 'printf x > links/$name'
+	_allowed
+}
+
+@test "...while a glob matching only regular files, or links that stay in the repo, passes" {
+	mkdir -p "$CONS/out"
+	: >"$CONS/out/a.log"
+	: >"$CONS/out/b.log"
+	ln -s a.log "$CONS/out/c.log"
+	_bash "$CONS" 'printf x > out/*.log'
+	_allowed
+	_bash "$CONS" 'echo x | tee out/[abc].log'
+	_allowed
+}
+
+@test "a glob matching a name that holds a newline is refused, not split in two" {
+	mkdir -p "$CONS/out"
+	: >"$CONS/out/a"$'\n'"b.log"
+	_bash "$CONS" 'printf x > out/*.log'
+	_denied
+	assert_output_contains "newline"
+}
+
+@test "a .. out of a directory whose PHYSICAL path holds a newline is refused, not split" {
+	# The physical form travels as lines, so the text after the newline was
+	# checked in place of the directory the write really uses.
+	mkdir -p "$TEST_TMP/a"$'\n'"b/share"
+	ln -s "$TEST_TMP/a"$'\n'"b/share" "$CONS/jump"
+	_bash "$CONS" "printf x > jump/../bin/x"
+	_denied
+	assert_output_contains "newline"
+	_bash "$CONS" "cd jump/../bin && printf x > x"
+	_denied
+	assert_output_contains "newline"
+}
