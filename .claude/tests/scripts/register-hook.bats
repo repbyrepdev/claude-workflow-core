@@ -506,3 +506,29 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 	run jq -r '[.hooks.PreToolUse[] | "\(.matcher)=\(.hooks[0].command)"] | join(" ")' "$CLAUDE_SETTINGS_FILE"
 	[ "$output" = "Edit=$l Bash=$c/hooks/real-hook.sh" ]
 }
+
+@test "a launcher that cannot be written REFUSES the registration — no checkout path instead (#2659)" {
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	# a FILE where the launcher dir should be: nothing can be written under it
+	rm -rf "$PLUGIN_LAUNCHER_DIR"
+	: >"$PLUGIN_LAUNCHER_DIR"
+	run "$SCRIPT" hooks/task-queue-track.sh
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "refusing to register its checkout path instead" || return 1
+	# settings.json is untouched
+	run cat "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "{}" ]
+}
+
+@test "the stale-matcher prune keeps other hooks in a shared group, and an untouched empty group (#2659)" {
+	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
+	printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/opt/x/keep-me.sh"},{"type":"command","command":"%s"}]},{"matcher":"Edit","hooks":[]}]}}\n' "$l" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" hooks/symlink-write-guard.sh
+	[ "$status" -eq 0 ] || return 1
+	# the shared group lost only our stale entry
+	run jq -r '[.hooks.PreToolUse[] | select(has("matcher") | not) | .hooks[].command] | join(",")' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "/opt/x/keep-me.sh" ] || return 1
+	# an empty group this run did not empty is not ours to drop
+	run jq -r '[.hooks.PreToolUse[] | select(.matcher == "Edit")] | length' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "1" ]
+}

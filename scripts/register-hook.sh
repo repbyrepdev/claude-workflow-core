@@ -174,24 +174,6 @@ JQ
 	fi
 }
 
-# The "is this registration ours?" jq def (#2659) — shared with --unregister and
-# hooks/install-hooks.sh through the lib. Same lib-first / inline-fallback shape
-# as _progtoken_jq above, for the same reason.
-_owned_jq() {
-	if declare -f pcr_owned_jq >/dev/null 2>&1; then
-		pcr_owned_jq
-	else
-		cat <<'JQ'
-  def owned($ld; $rr):
-    (type == "string")
-    and (progpath as $p
-         | (($ld != "") and ($p | startswith($ld + "/")))
-           or ($p | test("/claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/[^/]+$"))
-           or (($rr != "") and ($p | startswith($rr + "/hooks/"))));
-JQ
-	fi
-}
-
 # --- Frontmatter parsing ---------------------------------------------
 
 # Reads first 15 lines of $1 and prints `event=X matcher=Y` (matcher
@@ -313,23 +295,23 @@ _resolve_hook_command() {
 _register_one() {
 	local settings_json=$1 event=$2 matcher=$3 command=$4
 	# Build the new hook object
-	local new_hook ldir="" prune='.'
+	local new_hook
 	new_hook=$(jq -n --arg cmd "$command" '{type:"command", command:$cmd}')
-	if declare -f pcr_launcher_dir >/dev/null 2>&1; then ldir=$(pcr_launcher_dir); fi
 	# (#2659) A hook whose `# matcher:` changed must not keep its old entry:
 	# drop this hook's own registrations under a DIFFERENT matcher in the same
 	# event first (pcr_prune_stale_jq says why), then upsert as before. Only for
 	# a command that is itself ours, so a consumer's own hook that shares a
 	# basename with a plugin hook never evicts the plugin's registration.
-	if declare -f pcr_prune_stale_jq >/dev/null 2>&1; then
-		prune="if (\$cmd | owned(\$ld; \$rr)) then ((\$cmd | progbasename) as \$base | ($(pcr_prune_stale_jq))) else . end"
+	if declare -f pcr_prune_stale >/dev/null 2>&1; then
+		settings_json=$(printf '%s' "$settings_json" | pcr_prune_stale "$event" "$matcher" "$command" "$PLUGIN_ROOT") || {
+			echo "register-hook.sh: pruning stale matchers for $command failed — refusing to write $SETTINGS" >&2
+			exit 3
+		}
 	fi
 	# Use jq to upsert: find existing matcher entry, append the hook
 	# (de-duplicated by command); if no matcher entry exists, create one.
 	printf '%s' "$settings_json" | jq \
-		--arg ev "$event" --arg mt "$matcher" --argjson nh "$new_hook" \
-		--arg cmd "$command" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" \
-		"$(_progtoken_jq)$(_owned_jq)($prune)"' |
+		--arg ev "$event" --arg mt "$matcher" --argjson nh "$new_hook" '
 		.hooks //= {} |
 		.hooks[$ev] //= [] |
 		# locate matcher entry by exact matcher string ("" === no matcher)
@@ -369,7 +351,13 @@ _unregister_one() {
 	# back to "<plugin>/hooks/<name>.sh" in dev / when the consumer IS the plugin,
 	# so registrations of that shape are ours. Keyed on PLUGIN_ROOT (BASH_SOURCE-
 	# derived), NEVER on REPO_ROOT — see the PLUGIN_ROOT note above.
-	printf '%s' "$settings_json" | jq --arg base "$base" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" "$(_progtoken_jq)$(_owned_jq)"'
+	# The ownership test of a DESTRUCTIVE edit comes from the ONE definition in
+	# the lib (pcr_owned_jq), never a local copy that could drift from it.
+	if ! declare -f pcr_owned_jq >/dev/null 2>&1; then
+		echo "register-hook.sh: _lib/plugin-cache-resolve.sh did not load — refusing to unregister without its ownership test" >&2
+		exit 3
+	fi
+	printf '%s' "$settings_json" | jq --arg base "$base" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" "$(_progtoken_jq)$(pcr_owned_jq)"'
 		if (.hooks // {}) == {} then
 			.
 		else

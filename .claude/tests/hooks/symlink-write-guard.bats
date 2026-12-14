@@ -1046,3 +1046,13 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_denied
 	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
 }
+
+@test "a NotebookEdit notebook_path ending in a newline is refused the same way (#2659)" {
+	: >"$CONS/.claude/hooks/nb.ipynb"
+	ln -s "$PLUG/hooks/shared-hook.sh" "$CONS/.claude/hooks/nb.ipynb"$'\n'
+	jq -nc --arg f "$CONS/.claude/hooks/nb.ipynb"$'\n' --arg d "$CONS" \
+		'{tool_name:"NotebookEdit", tool_input:{notebook_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
+	_run_payload ""
+	_denied
+	assert_output_contains "contains a newline"
+}

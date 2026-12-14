@@ -171,8 +171,6 @@ for hook in "$HOOKS_DIR"/*.sh; do
 	# that 404s once that version is GC'd, and silently runs a stale build until
 	# then. That is how 51 registrations ended up frozen at 0.34.108 while the
 	# cache had advanced to 0.34.121. A launcher re-resolves at RUN TIME instead.
-	# Falls back to $hook when no launcher is present (fresh install before
-	# install-hook-launchers.sh has run) — version-pinned, but registered.
 	# (#2659) From the plugin itself the launcher is REQUIRED: written now when
 	# missing or stale (outside the settings transaction, which is harmless —
 	# a launcher nothing references does nothing). Anywhere else (a consumer's
@@ -213,20 +211,18 @@ for i in "${!TGT_HOOK[@]}"; do
 	# replaces the old entry instead of running the hook twice (and still on
 	# the tools the new matcher drops). pcr_prune_stale_jq says why; it only
 	# ever touches plugin-owned commands, and only when $hook is one itself.
-	if declare -f pcr_prune_stale_jq >/dev/null 2>&1; then
-		_ih_ld=$(pcr_launcher_dir)
-		if ! jq --arg ev "$event" --arg mt "$matcher" --arg cmd "$hook" \
-			--arg ld "$_ih_ld" --arg rr "$_IH_RR" \
-			"$(pcr_progtoken_jq)$(pcr_owned_jq)"'
-			if ($cmd | owned($ld; $rr))
-			then (($cmd | progbasename) as $base | ('"$(pcr_prune_stale_jq)"'))
-			else . end' "$WORKING" >"$WORKING.next"; then
+	if declare -f pcr_prune_stale >/dev/null 2>&1; then
+		if ! pcr_prune_stale "$event" "$matcher" "$hook" "$_IH_RR" <"$WORKING" >"$WORKING.next"; then
 			echo "install-hooks: pruning stale matchers for $(basename "$hook") failed — $USER_SETTINGS untouched" >&2
 			exit 1
 		fi
-		# Compare the JSON, not the bytes: jq re-indents the file on its first
-		# pass, and a byte compare would report that as a replacement.
-		if [ "$(jq -cS . "$WORKING")" != "$(jq -cS . "$WORKING.next")" ]; then
+		# Compare the JSON, not the bytes (jq re-indents the file on its first
+		# pass). A compare that cannot run is a failure, not "unchanged".
+		if ! _ih_same=$(jq -n --slurpfile a "$WORKING" --slurpfile b "$WORKING.next" '$a == $b'); then
+			echo "install-hooks: could not compare settings before and after the prune for $(basename "$hook") — $USER_SETTINGS untouched" >&2
+			exit 1
+		fi
+		if [ "$_ih_same" = "false" ]; then
 			echo "~ replaced a registration of $(basename "$hook") under a stale matcher"
 			PRUNED=$((PRUNED + 1))
 		fi

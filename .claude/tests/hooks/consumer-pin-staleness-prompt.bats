@@ -191,3 +191,14 @@ _prompt() { # $1 = session id, $2 = cwd
 	run find "$TEST_TMP/consumer/.claude/.session-state/consumer-pin-staleness" -type f
 	[ -n "$output" ]
 }
+
+@test "a symlinked .claude dir is refused the same way (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	mkdir -p "$TEST_TMP/outside"
+	ln -s "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ] || return 1
+	run find "$TEST_TMP/outside" -type f
+	[ -z "$output" ]
+}

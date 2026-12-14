@@ -698,3 +698,16 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
 	assert_output_contains "0 new registration(s) (already up to date)"
 }
+
+@test "install-hooks.sh REFUSES when a launcher cannot be written, settings untouched (#2659)" {
+	mkdir -p "$TEST_TMP/home/.claude"
+	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
+	rm -rf "$PLUGIN_LAUNCHER_DIR"
+	: >"$PLUGIN_LAUNCHER_DIR" # a file where the dir should be
+	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
+		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "refusing to register its checkout path instead" || return 1
+	run cat "$TEST_TMP/home/.claude/settings.json"
+	[ "$output" = "{}" ]
+}

@@ -376,3 +376,19 @@ pcr_prune_stale_jq() {
   else . end
 JQ
 }
+
+# pcr_prune_stale <event> <matcher> <command> <plugin-root>
+#   settings JSON on stdin → the same JSON on stdout with pcr_prune_stale_jq
+#   applied: hook <command>'s own entries under a matcher other than <matcher>
+#   in <event> removed, when <command> is plugin-owned (else unchanged). The
+#   ONE call both writers make (register-hook.sh, hooks/install-hooks.sh), so
+#   the jq, its defs and its arguments cannot differ between them. rc is jq's;
+#   on a non-zero rc stdout is not a settings file and must not be used.
+pcr_prune_stale() {
+	jq --arg ev "$1" --arg mt "$2" --arg cmd "$3" --arg rr "${4:-}" \
+		--arg ld "$(pcr_launcher_dir)" \
+		"$(pcr_progtoken_jq)$(pcr_owned_jq)"'
+		if ($cmd | owned($ld; $rr))
+		then (($cmd | progbasename) as $base | ('"$(pcr_prune_stale_jq)"'))
+		else . end'
+}
