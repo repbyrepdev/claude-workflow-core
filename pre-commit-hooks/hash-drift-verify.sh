@@ -23,9 +23,10 @@ set -euo pipefail
 #   - Runs `--verify --gate` ONLY (#2664). Extra args rejected with exit 2 —
 #     contract is locked-down (use scripts/hash-drift.sh directly for custom
 #     args). The baseline is hash-drift.sh's own choice, made for every
-#     --verify: the release this clone IS (the pinned `rev:`), else that
-#     version's installed cache — not the auto-updating Desktop cache's
-#     newest. --gate only narrows which drift BLOCKS: a commit or push that
+#     --verify: the release the checked snapshot pins (`rev:` — the pushed
+#     commit's at pre-push, the staged one at commit), which is this clone
+#     when it matches, else that version's installed cache — not the
+#     auto-updating Desktop cache's newest. --gate only narrows which drift BLOCKS: a commit or push that
 #     touches a drifted plugin-managed file (or moves the pin / the override
 #     list); other drift is printed as an advisory with the exact
 #     refresh-from-source.sh command (shown on a passing run because the

@@ -139,7 +139,7 @@
     "hooks/review-log.sh": "d5a95e275373ef0bd78c506a433c1e3d9bf31d636ceecbe5a684d83a486990bf",
     "hooks/security-reminder.sh": "600177ab885313a35737291bf527823441cb897af48b670b47d7448ecdefea4d",
     "hooks/session-start-chmod-self-heal.sh": "7f7af91747ac4a1160ce471478045ca3b5ec34928f457393c8e7887e1825b260",
-    "hooks/session-start-consumer-pin-staleness.sh": "6f1c07e8ae104a796c03910a21058e4cc52909b87b06274315dce3e3cc51acc5",
+    "hooks/session-start-consumer-pin-staleness.sh": "a9de53a31e839f92ae783f9a55c092e5805dd91b9215056b8d51b58e38f88820",
     "hooks/session-start-report.sh": "738296594cb143d397e5a416b46594ebf50740add9932602ea42dbdbf8fe087e",
     "hooks/session-start-stale-marker-sweep.sh": "d0754b20d445aee621ee98c1da375a7fb5b52d3b65a4d9b624d5fc7566927f0f",
     "hooks/session-start-stale-pin.sh": "2d4a0fdd27b8f5cbf4b77aa881351729d3471767e4e41479939b75a34da2e9be",

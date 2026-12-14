@@ -11,9 +11,22 @@ setup() {
 		echo "FATAL: mktemp failed" >&2
 		return 1
 	}
-	# --gate reads GIT_INDEX_FILE as "a commit is being made" (git exports it
-	# to commit hooks). These cases set it themselves when they mean that.
-	unset GIT_INDEX_FILE
+	# Every case builds its own scratch repos, so none may inherit a git hook's
+	# environment (GIT_DIR, GIT_INDEX_FILE, ...): run inside `git commit`, they
+	# would point these git calls at the real repository. --gate also reads
+	# GIT_INDEX_FILE as "a commit is being made" and PRE_COMMIT_FROM_REF/
+	# PRE_COMMIT_TO_REF as a pushed range; a case that means either sets it
+	# for that call. Refuse to run if git names no local variables at all —
+	# then nothing here was cleared.
+	local _git_env
+	_git_env=$(git rev-parse --local-env-vars) || return 1
+	[ -n "$_git_env" ] || {
+		echo "FATAL: git rev-parse --local-env-vars listed nothing to clear" >&2
+		return 1
+	}
+	# shellcheck disable=SC2086 # one variable name per word
+	unset $_git_env
+	unset PRE_COMMIT_FROM_REF PRE_COMMIT_TO_REF
 }
 
 teardown() {
@@ -706,7 +719,11 @@ _two_cached_releases() {
 	printf 'repos:\n  - {repo: https://github.com/repbyrepdev/claude-workflow-core, rev: v0.34.50}\n' \
 		>"$CONSUMER/.pre-commit-config.yaml"
 	run bash -c "cd '$CONSUMER' && HASH_DRIFT_PLUGIN_CACHE_BASE='$BASE' bash '$SCRIPT' --verify 2>&1"
-	assert_output_contains "rev: could not be read"
+	# Unread, the pin cannot pick 0.34.50: the newest release, 0.34.52, is the
+	# baseline, and the mirrors drift from it.
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "rev: could not be read" || return 1
+	assert_output_contains "comparing against the newest installed release"
 }
 
 @test "--verify (#2664): a cache dir without a manifest is no candidate; the newest COMPLETE release is used" {
@@ -1082,4 +1099,163 @@ EOF
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "PRE_COMMIT_FROM_REF" || return 1
 	[ ! -e "$TEST_TMP/injected" ]
+}
+
+# Write an override for each consumer path given to the consumer's
+# .claude/local-overrides.yml.
+_override() {
+	local p
+	{
+		printf 'schema_version: 1\noverrides:\n'
+		for p in "$@"; do
+			printf '  - path: %s\n    category: legacy\n    reason: test\n    added: "2026-12-14"\n' "$p"
+		done
+	} >"$TEST_TMP/consumer/.claude/local-overrides.yml"
+}
+
+# On a branch `upgrade`, a refresh to 0.34.307 (mirrors and pin together);
+# the checkout is left on the original branch, pinned at 0.34.108. Prints
+# the commit the consumer started from, then the upgrade commit.
+_upgrade_branch() {
+	local c="$TEST_TMP/consumer" base
+	base=$(git -C "$c" rev-parse HEAD) || return 1
+	git -C "$c" checkout -q -b upgrade || return 1
+	cp "$TEST_TMP/rel307/hooks/foo.sh" "$c/.claude/hooks/foo.sh"
+	_write_pin 0.34.307
+	_git_commit_all "$c" "refresh to 0.34.307" >/dev/null || return 1
+	printf '%s %s\n' "$base" "$(git -C "$c" rev-parse HEAD)"
+	git -C "$c" checkout -q - || return 1
+}
+
+@test "--gate (#2664): a change git cannot list exits 2, even when every managed path is overridden" {
+	# Listing failure used to mean "check every managed path" — which passes
+	# when every one of them is overridden, so a corrupt index went through.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_override .claude/hooks/foo.sh .claude/hooks/bar.sh .claude/_lib/baz.sh \
+		.claude/_lib/resolve-plugin-pin.sh .claude/_lib/resolve-plugin-identity.sh \
+		.claude/skills/ship-pr-cycle/run.sh
+	_git_commit_all "$TEST_TMP/consumer" "override every mirror" || return 1
+	printf 'garbage' >"$TEST_TMP/consumer/.git/index"
+	_hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not list the paths this commit changes"
+}
+
+@test "--gate (#2664): a staged mirror is judged by its staged bytes, not a working copy git converts" {
+	# eol=crlf: git stores LF, checks out CRLF and calls the two equal. The
+	# staged blob is the release's; the working copy's bytes are not.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf '.claude/hooks/foo.sh text eol=crlf\n' >"$TEST_TMP/consumer/.gitattributes"
+	printf 'echo v55\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_git_commit_all "$TEST_TMP/consumer" "older mirror, crlf checkout" || return 1
+	printf 'echo v108\r\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	# git stores the release's bytes and calls the working copy unchanged.
+	[ "$(git -C "$TEST_TMP/consumer" cat-file blob :.claude/hooks/foo.sh)" = "echo v108" ] || return 1
+	[ -z "$(git -C "$TEST_TMP/consumer" diff --name-only -- .claude/hooks/foo.sh)" ] || return 1
+	_hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "drifted"
+}
+
+@test "--verify (#2664): with a baseline of unknown version the refresh command names no other checkout" {
+	# The manifest-only cache dir records no version: nothing says this
+	# script's own checkout is the release that manifest came from.
+	PRODUCER="$TEST_TMP/producer"
+	CONSUMER="$TEST_TMP/consumer"
+	mkdir -p "$PRODUCER" "$CONSUMER"
+	_make_producer "$PRODUCER"
+	(cd "$PRODUCER" && bash "$SCRIPT" --generate) || return 1
+	_make_consumer "$CONSUMER" "$PRODUCER"
+	printf 'echo DRIFTED\n' >"$CONSUMER/.claude/hooks/foo.sh"
+	run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_lacks "&& scripts/refresh-from-source.sh" || return 1
+	assert_output_contains "supplied $CONSUMER/plugin-cache/.claude/.source-hashes.json"
+}
+
+@test "--verify (#2664): a baseline plugin.json that does not parse exits 2, not 'version unknown'" {
+	PRODUCER="$TEST_TMP/producer"
+	CONSUMER="$TEST_TMP/consumer"
+	mkdir -p "$PRODUCER" "$CONSUMER"
+	_make_producer "$PRODUCER"
+	(cd "$PRODUCER" && bash "$SCRIPT" --generate) || return 1
+	_make_consumer "$CONSUMER" "$PRODUCER"
+	mkdir -p "$CONSUMER/plugin-cache/.claude-plugin"
+	printf '{broken' >"$CONSUMER/plugin-cache/.claude-plugin/plugin.json"
+	run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "does not parse"
+}
+
+@test "--gate (#2664): at pre-push an override that exists only in the checkout does not exempt pushed content" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	local base
+	base=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_git_commit_all "$TEST_TMP/consumer" "drift a mirror" || return 1
+	_override .claude/hooks/foo.sh
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): at commit an override the commit does not stage does not exempt the staged mirror" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	_override .claude/hooks/foo.sh
+	_hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): a push is checked against the release ITS commit pins, not the checkout's" {
+	# The checkout pins 0.34.108, so 0.34.108's script runs; the pushed branch
+	# is a refresh to 0.34.307, correct against 0.34.307 alone.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_install_newer_cache || return 1
+	local range
+	range=$(_upgrade_branch) || return 1
+	PRE_COMMIT_FROM_REF=${range% *} PRE_COMMIT_TO_REF=${range#* } _hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "drifted"
+}
+
+@test "--gate (#2664): refs a commit inherits that name a range pinned to another release exit 2" {
+	# The commit's own baseline (0.34.108) and the range's (0.34.307) differ;
+	# neither may judge the other's content.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_install_newer_cache || return 1
+	local range
+	range=$(_upgrade_branch) || return 1
+	GIT_INDEX_FILE=.git/index PRE_COMMIT_FROM_REF=${range% *} PRE_COMMIT_TO_REF=${range#* } _hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "PRE_COMMIT_FROM_REF"
+}
+
+@test "--verify (#2664): a frozen commit-SHA pin is matched by the clone that IS that commit" {
+	# `pre-commit autoupdate --freeze` pins a commit, not a version. The clone
+	# pre-commit made of it is the exact release, whatever plugin.json says;
+	# only a newer installed cache exists besides.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_git_commit_all "$TEST_TMP/rel108" "release 0.34.108" || return 1
+	local sha
+	sha=$(git -C "$TEST_TMP/rel108" rev-parse HEAD) || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	/usr/bin/sed -i.bak "s|rev: v0.34.108|rev: $sha  # frozen: v0.34.108|" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+	_install_newer_cache || return 1
+	_hd --verify
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "comparing against installed" || return 1
+	# A hook's GIT_DIR names the consumer; the lookup into the clone ignores it.
+	GIT_DIR="$TEST_TMP/consumer/.git" _hd --verify
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "comparing against installed"
 }

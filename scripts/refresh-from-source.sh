@@ -309,7 +309,10 @@ _plugin_pin_write() {
 # whose change is not committed yet. The BLOCKED message below tells the
 # operator to fix the tests and re-run; that re-run replaces nothing, so a gate
 # fed only this run's replacements verified nothing and exited 0 over the same
-# red suite. Prints nothing unless $1 is the top of a git work tree with a HEAD.
+# red suite. Prints nothing when $1 is not the top of a git work tree or has no
+# commit yet — then nothing is "uncommitted since HEAD". Once it has both, a
+# list git cannot produce is rc 2 (diagnostic printed): read as "none pending",
+# the re-run verified nothing and passed.
 _pending_mirror_sh() {
 	local cpath=$1 top real changed p
 	shift
@@ -320,8 +323,8 @@ _pending_mirror_sh() {
 	git -C "$cpath" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || return 0
 	if ! changed=$(git -C "$cpath" diff --name-only HEAD -- "$@" &&
 		git -C "$cpath" ls-files --others --exclude-standard -- "$@"); then
-		echo "  [drift-gate] WARN: git could not list the uncommitted mirror changes in $cpath — verifying only this run's replacements" >&2
-		return 0
+		echo "  [drift-gate] REFUSING: git could not list the uncommitted mirror changes in $cpath — the mirrors a re-run must verify are unknown" >&2
+		return 2
 	fi
 	while IFS= read -r p; do
 		if [ -n "$p" ] && [ -f "$cpath/$p" ]; then
@@ -633,23 +636,51 @@ _refresh_one_consumer() {
 		return 1
 	}
 
+	# Map producer-relative path $1 → consumer location, in $consumer_rel.
+	# hooks/ and _lib/ mirror under .claude/; .github/ files (and any other
+	# repo-root path) map VERBATIM. Mirrors hash-drift.sh --verify (#232) so a
+	# .github SSOT file lands at <consumer>/.github/..., not
+	# <consumer>/.claude/.github/...
+	local consumer_rel
+	_map_rel() {
+		case "$1" in
+		hooks/* | _lib/* | skills/*) consumer_rel=".claude/$1" ;;
+		*) consumer_rel="$1" ;;
+		esac
+	}
+	# 0 when local-overrides.yml skips relpath $1, mapped by _map_rel first:
+	# BOTH the mapped form and the bare relpath are checked, so either may
+	# appear there.
+	_overridden() {
+		echo "$overrides" | grep -Fxq "$consumer_rel" || echo "$overrides" | grep -Fxq "$1"
+	}
+
+	# (#2664) Every selected, non-overridden source must exist BEFORE the
+	# first copy. One skipped as missing still let the pin move to a release
+	# whose files this run did not all copy. An incomplete plugin checkout is
+	# a precondition failure: nothing is copied and the pin stays.
+	local _missing=""
+	while IFS= read -r relpath; do
+		[ -n "$relpath" ] || continue
+		_is_in_filter "$relpath" || continue
+		_map_rel "$relpath"
+		if _overridden "$relpath"; then continue; fi
+		[ -f "$PLUGIN_ROOT/$relpath" ] || _missing="$_missing    - $relpath"$'\n'
+	done <<<"$ssot_paths"
+	if [ -n "$_missing" ]; then
+		{
+			echo "refresh-from-source: $PLUGIN_ROOT lacks source file(s) its .source-hashes.json lists — refusing to copy from an incomplete checkout (the pin is not moved):"
+			printf '%s' "$_missing"
+		} >&2
+		return 2
+	fi
+
 	while IFS= read -r relpath; do
 		[ -n "$relpath" ] || continue
 		_is_in_filter "$relpath" || continue
 
-		# Map producer-relative path → consumer location. hooks/ and _lib/
-		# mirror under .claude/; .github/ files (and any other repo-root
-		# path) map VERBATIM. Mirrors hash-drift.sh --verify (#232) so a
-		# .github SSOT file lands at <consumer>/.github/..., not
-		# <consumer>/.claude/.github/... The override-skip below checks BOTH
-		# the mapped form and the bare relpath, so either may appear in
-		# local-overrides.yml.
-		local consumer_rel
-		case "$relpath" in
-		hooks/* | _lib/* | skills/*) consumer_rel=".claude/${relpath}" ;;
-		*) consumer_rel="$relpath" ;;
-		esac
-		if echo "$overrides" | grep -Fxq "$consumer_rel" || echo "$overrides" | grep -Fxq "$relpath"; then
+		_map_rel "$relpath"
+		if _overridden "$relpath"; then
 			n_overridden=$((n_overridden + 1))
 			echo "  [OVERRIDE] $relpath"
 			continue
@@ -659,7 +690,9 @@ _refresh_one_consumer() {
 		local dst="$cpath/$consumer_rel"
 
 		if [ ! -f "$src" ]; then
-			echo "  [SKIP] $relpath (source missing in plugin)"
+			# Present when checked above: it vanished mid-run.
+			echo "  [FAIL] $relpath (source vanished from the plugin checkout)" >&2
+			n_failed=$((n_failed + 1))
 			continue
 		fi
 		# A mirror shell file: the drift gate's subject. Matched ONCE here
@@ -811,7 +844,7 @@ _refresh_one_consumer() {
 	# BLOCKED message asks for verifies again instead of passing on nothing.
 	local _gate_sh=() _seen=$'\n' _p _pending=""
 	if [ "$DRY_RUN" -eq 0 ] && [ "${#_managed_sh[@]}" -gt 0 ]; then
-		_pending=$(_pending_mirror_sh "$cpath" "${_managed_sh[@]}")
+		_pending=$(_pending_mirror_sh "$cpath" "${_managed_sh[@]}") || return 2
 	fi
 	while IFS= read -r _p; do
 		[ -n "$_p" ] || continue

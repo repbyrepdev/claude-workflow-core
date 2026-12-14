@@ -363,8 +363,24 @@ EOF
 @test "gate (#2664): refresh output never echoes the script's own source" {
 	_write_test testhook old
 	_refresh_via_shebang --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	assert_output_contains "BLOCKED" || return 1
 	assert_output_lacks "bad substitution" || return 1
 	_assert_no_source_echo
+}
+
+@test "gate (#2664): a re-run that cannot list the uncommitted mirrors exits 2, never passes unverified" {
+	# The re-run replaces nothing, so git's list of mirrors still differing
+	# from HEAD is all that brings the red suite back. A corrupt index makes
+	# that list impossible to produce.
+	_write_test testhook old
+	_commit_consumer || return 1
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	printf 'garbage' >"$CONSUMER/.git/index"
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not list"
 }
 
 @test "gate (#2664): a re-run after a BLOCKED refresh re-verifies the uncommitted mirrors" {

@@ -359,8 +359,39 @@ YAML
 	cd "$TEST_TMP/plugin" || return 1
 	run scripts/refresh-from-source.sh --consumer alpha
 	[ "$status" -eq 2 ] || return 1
-	assert_output_contains "rev:" || return 1
+	assert_output_contains "could not be located" || return 1
 	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ]
+}
+
+@test "a selected source the plugin checkout lacks refuses BEFORE copying, and the pin stays (#2664)" {
+	# The manifest lists _lib/file-c.sh; this checkout has no such file. A
+	# refresh that skipped it would still move the pin to a release whose
+	# files it did not all copy.
+	_write_pinned_config v0.34.108
+	local ha hb
+	ha=$(shasum -a 256 "$TEST_TMP/plugin/_lib/file-a.sh" | awk '{print $1}')
+	hb=$(shasum -a 256 "$TEST_TMP/plugin/_lib/file-b.sh" | awk '{print $1}')
+	jq -n --arg a "$ha" --arg b "$hb" \
+		'{algorithm: "sha256", files: {"_lib/file-a.sh": $a, "_lib/file-b.sh": $b, "_lib/file-c.sh": $a}}' \
+		>"$TEST_TMP/plugin/.claude/.source-hashes.json"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "_lib/file-c.sh" || return 1
+	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ] || return 1
+	# A source the consumer overrides is not needed, so it may be absent.
+	cat >"$TEST_TMP/consumer/.claude/local-overrides.yml" <<'YAML'
+schema_version: 1
+overrides:
+  - path: .claude/_lib/file-c.sh
+    category: domain-extension
+    reason: "consumer keeps its own"
+    added: "2026-12-14"
+YAML
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_pinned_rev)" = "v9.9.9" ]
 }
 
 @test "--files (a partial refresh) leaves the pin and says the two are out of step (#2664)" {

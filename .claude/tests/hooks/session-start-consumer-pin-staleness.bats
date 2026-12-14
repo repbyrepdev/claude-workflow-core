@@ -66,8 +66,15 @@ _make_cache() {
 	chmod +x "$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh"
 	run bash "$SCRIPT"
 	[ "$status" -eq 0 ] || return 1
-	[[ $output == *"$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh --consumer-path '$TEST_TMP'"* ]] || return 1
+	[[ $output == *"'$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh' --consumer-path '$TEST_TMP'"* ]] || return 1
 	[[ $output != *"then bump"* ]] || return 1
+	# Both paths are shell-quoted, so the command pastes as printed even
+	# from a directory whose name holds a quote.
+	mkdir -p "$TEST_TMP/it's here"
+	_write_config_pinning "v0.34.40" "$TEST_TMP/it's here/.pre-commit-config.yaml"
+	SESSION_START_CONSUMER_PIN_CONFIG="$TEST_TMP/it's here/.pre-commit-config.yaml" run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "--consumer-path '$TEST_TMP/it'\\''s here'"
 }
 
 @test "up-to-date (rev == cache max) → silent + exit 0 (#2280)" {

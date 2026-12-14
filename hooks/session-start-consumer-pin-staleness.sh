@@ -110,9 +110,12 @@ if [ "$higher" = "$CACHE_MAX" ]; then
 	# refresh-from-source.sh moves the .pre-commit-config rev together with the
 	# files (#2664), so the advice is that one command, from the newest release
 	# when its copy is runnable (an absolute path: the consumer ships none).
+	# Both paths are single-quoted, as scripts/hash-drift.sh quotes its
+	# refresh command, so it pastes as printed whatever the paths hold.
+	_shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 	_rfs="$CACHE_DIR/$CACHE_MAX/scripts/refresh-from-source.sh"
 	if [ -x "$_rfs" ]; then
-		_how="run $_rfs --consumer-path '$(dirname "$CONFIG")'"
+		_how="run $(_shq "$_rfs") --consumer-path $(_shq "$(dirname "$CONFIG")")"
 	else
 		_how="run refresh-from-source.sh from the v$CACHE_MAX plugin"
 	fi
