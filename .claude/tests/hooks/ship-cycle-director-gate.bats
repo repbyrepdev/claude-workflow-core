@@ -141,6 +141,8 @@ _refused() {
 		"git push origin fix/v0.0.1/1-x"$'\n'"SHIP_CYCLE_GATE_SKIP=1" \
 		'FOO="x SHIP_CYCLE_GATE_SKIP=1" git push origin fix/v0.0.1/1-x' \
 		'A=x"Y SHIP_CYCLE_GATE_SKIP=1 B=" git push origin fix/v0.0.1/1-x' \
+		"FOO=1;SHIP_CYCLE_GATE_SKIP=1 git push origin fix/v0.0.1/1-x" \
+		"SHIP_CYCLE_GATE_SKIP=10 git push origin fix/v0.0.1/1-x" \
 		'gh pr merge 5 --squash --body="SHIP_CYCLE_GATE_SKIP=1"'; do
 		_gate "$c"
 		_refused "$status" "$output" || {
@@ -160,6 +162,27 @@ _refused() {
 	_refused "$status" "$output" || return 1
 	_gate 'SHIP_CYCLE_GATE_SKIP="unclosed git push'
 	_refused "$status" "$output"
+}
+
+@test "an approved skip whose word ends at a shell operator is honoured (#2659)" {
+	# SKIP_RE asks approval for `X_SKIP=1;git push` and `X_SKIP="1"; git push`
+	# (its token need not be followed by whitespace). Refusing them would spend
+	# that approval and still block the push.
+	_gate_repo
+	local c
+	for c in \
+		"SHIP_CYCLE_GATE_SKIP=1;git push origin fix/v0.0.1/1-x" \
+		'SHIP_CYCLE_GATE_SKIP="1"; git push origin fix/v0.0.1/1-x' \
+		"SHIP_CYCLE_GATE_SKIP='1'&&git push origin fix/v0.0.1/1-x"; do
+		_gate "$c"
+		[ "$status" -eq 0 ] || {
+			echo "an approved skip was refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+	done
+	run jq -s 'length' "$G/.claude/logs/ship-cycle-gate-skip.jsonl"
+	[ "$output" = "3" ]
 }
 
 @test "a skip after nothing but assignments and a ; or newline is honoured (#2659)" {

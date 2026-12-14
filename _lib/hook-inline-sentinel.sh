@@ -48,23 +48,36 @@ hook_inline_sentinel_check() {
 	# a newline, and one inside a quoted value, and looped forever on an
 	# unclosed quote: a hook that times out does not block the call. Each match
 	# consumes at least `X= `, so this walk always ends.
+	#
+	# The skip itself is read the way SKIP_RE reads its token, which need not
+	# be followed by whitespace: at the start of a leading word, <prefix>=
+	# then 1, "1" or '1', the word ending at whitespace, the end, or a shell
+	# operator. So an approved `X_SKIP=1;git push` or `X_SKIP="1"; git push` is
+	# honoured, not spent and then refused. Only the skip word may end at an
+	# operator: the walk never splits a word there, so in
+	# `A=1;X_SKIP=1 git push`, which SKIP_RE does not ask about, the token
+	# stays inside A's value and counts for nothing.
+	[[ $prefix =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
 	local assign_re='^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]"'\'']*)[[:space:]]+'
+	local skip_re="^${prefix}=(1|\"1\"|'1')([[:space:];&|<>()]|\$)"
 	local found=0 reason="" rest ident value
 	rest="${cmd#"${cmd%%[![:space:]]*}"}"
 	if [[ $rest =~ ^export[[:space:]]+ ]]; then
 		rest=${rest:${#BASH_REMATCH[0]}}
 	fi
-	while [[ $rest =~ $assign_re ]]; do
+	while :; do
+		if [[ $rest =~ $skip_re ]]; then
+			found=1
+		fi
+		[[ $rest =~ $assign_re ]] || break
 		ident=${BASH_REMATCH[1]}
 		value=${BASH_REMATCH[2]}
 		rest=${rest:${#BASH_REMATCH[0]}}
-		case "$value" in
-		\"*\" | \'*\') value=${value:1:${#value}-2} ;;
-		*) value=${value%;} ;; # `X=1; cmd` still assigns 1
-		esac
-		if [ "$ident" = "$prefix" ] && [ "$value" = "1" ]; then
-			found=1
-		elif [ "$ident" = "${prefix}_REASON" ]; then
+		if [ "$ident" = "${prefix}_REASON" ]; then
+			case "$value" in
+			\"*\" | \'*\') value=${value:1:${#value}-2} ;;
+			*) value=${value%;} ;;
+			esac
 			reason=$value
 		fi
 	done

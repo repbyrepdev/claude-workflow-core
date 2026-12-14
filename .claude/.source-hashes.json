@@ -36,7 +36,7 @@
     "_lib/git-hooks-dir.sh": "fdfcd3c922550a2491d73d5d95c2ac859e5a5dd78b52619c986b474baf659098",
     "_lib/hook-ack.sh": "0fc80b94bf3322171a9b2d8ccb842ee070887a0ffb3ffe75016fa6601e82e52c",
     "_lib/hook-deny.sh": "94b8bc9233e3e664c5148400137889c9b8387303248928d2513f9bdefa9c20b6",
-    "_lib/hook-inline-sentinel.sh": "e46e4aa907747ce007facb82244bf7d84c6617b2f82f57cc0a3388a680fe283a",
+    "_lib/hook-inline-sentinel.sh": "e999dff71d82a4c42fab17fc5f7e1b84c8e4d3ccc6856a61ae56580ec7f00244",
     "_lib/issue-trailers.sh": "78a9ade1e47f253999f0438f1eecf9c2d9262e7148dbb25be379819b23492268",
     "_lib/lint-gate-core.sh": "0bcc9bbf892d995e80dc4974cd710a545a25c3baead5e05a05646bf8aacf7086",
     "_lib/lint-log.sh": "23060525ef8e5445803b46fc0933ee1211b3bde5895d8a6fc1ea3f6bbceca7b9",
