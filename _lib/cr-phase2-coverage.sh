@@ -13,7 +13,9 @@ set -u
 # so the round-cap never advances to a push the gate will refuse, and the two
 # never drift. Extracted verbatim from the gate's former `_cr_cli_clean_for_sha`
 # (which was "local to this script") + made silent (callers emit their own
-# messages) so it composes.
+# messages) so it composes. hooks/phase1-scaler.sh sources it as well, for
+# CR_ROW_COMPLETE_JQ alone: the tier reads the same rows and must agree on
+# which of them finished.
 #
 # cr_phase2_clean_for_sha <sha>
 #   rc 0 = clean: latest CR-CLI run for the sha has findings=0, OR every finding
@@ -23,6 +25,33 @@ set -u
 # Fail-CLOSED: missing run-log, missing jq, non-numeric/absent findings, or
 # missing audit log → rc 1 (never whitewash). REPO_ROOT honored if exported
 # (tests pre-set it); else derived from git.
+
+# (#2665) Graduation's branch scope comes from review-base.sh beside this lib,
+# loaded the way _lib/prove-yourself-scope.sh loads it. Optional: without it
+# _cr_phase2_branch_graduation warns and scopes from the local base ref.
+_cr_phase2_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _cr_phase2_lib_dir=""
+if [ -n "$_cr_phase2_lib_dir" ] && [ -r "$_cr_phase2_lib_dir/review-base.sh" ]; then
+	# shellcheck source=./review-base.sh
+	. "$_cr_phase2_lib_dir/review-base.sh"
+fi
+unset _cr_phase2_lib_dir
+
+# THE completeness rule for one cr-local-review.jsonl row (#2544), as jq defs,
+# and the only copy of it: cr_phase2_clean_for_sha, the graduation below and
+# hooks/phase1-scaler.sh all judge rows with it, so "did this review finish?"
+# cannot get three answers. Why the rule has this shape (complete:true is
+# required, a partial or timeout flag rejects even beside it, an explicit
+# null is not an absent flag) is told inside cr_phase2_clean_for_sha.
+#   cr_row_claims_complete  the writer stated complete:true
+#   cr_row_flagged          a partial or timeout flag that is present and not false
+#   cr_row_complete         the first and not the second
+# Total over any JSON value: a row that is not an object is never complete.
+CR_ROW_COMPLETE_JQ='
+  def cr_row_claims_complete: type == "object" and .complete == true;
+  def cr_row_flagged: type == "object"
+    and ((has("partial") and .partial != false) or (has("timeout") and .timeout != false));
+  def cr_row_complete: cr_row_claims_complete and (cr_row_flagged | not);
+'
 
 # jq defs shared by both coverage sums: a record pays a review's findings only
 # if it was WRITTEN AFTER that review ran.
@@ -49,12 +78,13 @@ set -u
 # the newer review ran. No writer-side stamp could either — "the review
 # current at write time" is the same inference — so that case is what
 # record-fix's --covered-sha (re-file against the older commit) is for.
-_cr_phase2_ts_jq() {
-	cat <<'JQ'
+#
+# A variable, not a function that cats a heredoc: the repo's form for shared jq
+# fragments (TASK_QUEUE_NORMALISE_JQ, CR_THREAD_*_JQ), and no fork per use.
+CR_PHASE2_TS_JQ='
   def canon_ts: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
   def after_review($rts): ($rts == "") or ((.ts | canon_ts) and .ts > $rts);
-JQ
-}
+'
 
 _cr_phase2_branch_graduation() {
 	# #2545 (operator-flagged design bug): a fix commit necessarily orphans
@@ -65,7 +95,7 @@ _cr_phase2_branch_graduation() {
 	# normal terminal state (final in-budget round found trivia → you fixed
 	# it) into a routine emergency override. GRADUATION closes that: HEAD
 	# with NO row of its own is clean when the NEWEST branch review row
-	# (BASE_BRANCH..HEAD — the same per-branch scope the round cap counts,
+	# (<review base>..HEAD — the same per-branch scope the round caps count,
 	# #2354) ITSELF satisfies the completeness rules AND its findings are
 	# covered by branch-scoped prove-yourself records. Deliberately no
 	# search backward for an older completed row (phase2 r3 pinned the
@@ -84,24 +114,31 @@ _cr_phase2_branch_graduation() {
 	# ancestor-graduated push is a trust signal the operator should see).
 	local cr_log="$1" repo_root="$2"
 	local base="${BASE_BRANCH:-main}"
+	# (#2665) The branch starts at the merge-base with the freshest ref for
+	# $base (_lib/review-base.sh), as ship-pr-cycle's round caps count it
+	# (_review_base). From the LOCAL ref, a stale main put an already-merged
+	# PR's commits in range, and their reviews graduated this branch.
+	if [ "$(type -t review_base_rev 2>/dev/null)" = "function" ]; then
+		base=$(review_base_rev "$base" "$repo_root")
+	else
+		echo "cr_phase2_clean_for_sha: WARN: _lib/review-base.sh not loaded — graduation scopes this branch from the local $base, which a stale $base widens" >&2
+	fi
 	local branch_shas
 	branch_shas=$(git -C "$repo_root" rev-list "$base..HEAD" 2>/dev/null) || return 1
 	[ -n "$branch_shas" ] || return 1
 	local row
-	row=$(jq -rs --arg shas "$branch_shas" "$(_cr_phase2_ts_jq)"'
+	row=$(jq -rs --arg shas "$branch_shas" "$CR_PHASE2_TS_JQ$CR_ROW_COMPLETE_JQ"'
 		($shas | split("\n") | map(select(length > 0))) as $bs
 		| [.[] | select((.sha // "") as $s | ($s | length > 0) and ($bs | any(startswith($s))))]
 		| if length == 0 then empty else
 		    (last as $l
-		     | if ($l.complete // false) != true then empty
-		       elif (($l | has("partial")) and ($l.partial != false))
-		         or (($l | has("timeout")) and ($l.timeout != false)) then empty
+		     | if ($l | cr_row_complete | not) then empty
 		       elif ($l.findings | type) != "number" then empty
 		       elif $l.findings < 0 then empty
 		       else "\($l.sha)\t\($l.findings)\t\(if ($l.ts | canon_ts) then $l.ts else "" end)" end)
 		  end' "$cr_log" 2>/dev/null) || return 1
 	[ -n "$row" ] || return 1
-	# sha <TAB> findings <TAB> ts — the ts may be empty (see _cr_phase2_ts_jq).
+	# sha <TAB> findings <TAB> ts — the ts may be empty (see CR_PHASE2_TS_JQ).
 	local anc_sha="${row%%$'\t'*}" anc_rest="${row#*$'\t'}"
 	local anc_findings="${anc_rest%%$'\t'*}" anc_ts="${anc_rest#*$'\t'}"
 	case "$anc_findings" in
@@ -129,7 +166,7 @@ _cr_phase2_branch_graduation() {
 		index($0, anc) == 1 { exit }')
 	[ -n "$eligible_shas" ] || return 1
 	local covered
-	covered=$(jq -rs --arg shas "$eligible_shas" --arg rts "$anc_ts" "$(_cr_phase2_ts_jq)"'
+	covered=$(jq -rs --arg shas "$eligible_shas" --arg rts "$anc_ts" "$CR_PHASE2_TS_JQ"'
 		($shas | split("\n") | map(select(length > 0))) as $bs
 		| [.[] | select(.source == "cr")
 		       | select((.covered_sha // "") as $c | ($c | length > 0) and ($bs | any(startswith($c))))
@@ -164,7 +201,7 @@ cr_phase2_clean_for_sha() {
 	command -v jq >/dev/null 2>&1 || return 1
 	local short_sha
 	short_sha=$(printf '%s' "$sha" | cut -c1-7)
-	local latest_findings jq_err
+	local latest_row latest_findings review_ts jq_err
 	# `-t <template>` not bare `mktemp`: the bare form is a GNU coreutils
 	# convenience and BSD/macOS mktemp wants a template. The bats suite for this
 	# very file already uses the portable form; this lib did not, so a consumer
@@ -192,6 +229,7 @@ cr_phase2_clean_for_sha() {
 	# operator was told the signal was clean.
 	#
 	# THE RULE: `complete:true` is REQUIRED. Everything else is defence in depth.
+	# Its one copy is CR_ROW_COMPLETE_JQ at the top of this file.
 	#
 	# The first attempt at this fix enumerated the ways a review can fail —
 	# `partial`, `timeout` — and rejected those. That approach is unfixable in
@@ -206,7 +244,8 @@ cr_phase2_clean_for_sha() {
 	# So the test is inverted: absence of positive evidence is refusal. A writer
 	# that forgets the field, an older writer that predates it, a truncated
 	# line, a schema change — every one of them fails CLOSED. That is the whole
-	# point, and it is why `// false` (not `// true`) is the default here.
+	# point, and it is why cr_row_claims_complete tests `.complete == true`: an
+	# absent field reads as not complete, never as a default of true.
 	#
 	# The remaining arms are belt-and-braces for a writer that sets
 	# `complete:true` wrongly:
@@ -227,17 +266,21 @@ cr_phase2_clean_for_sha() {
 	# count: covering the handful of findings CR emitted before it died says
 	# nothing about the rest of the diff it never read. Only a subsequent
 	# COMPLETE run for the same SHA clears it (see the non-sticky note below).
-	latest_findings=$(jq -rs --arg s "$short_sha" \
-		'[.[] | select(.sha==$s)]
+	#
+	# A countable row comes out as `<findings>\t<ts>`, the ts that of the SAME
+	# row ("" when absent or not canonical — see CR_PHASE2_TS_JQ); a refusal is
+	# a bare "-1 <reason>" with no tab. One read: a second jq for the ts was a
+	# second failure branch, and could see a different newest row.
+	latest_row=$(jq -rs --arg s "$short_sha" "$CR_PHASE2_TS_JQ$CR_ROW_COMPLETE_JQ"'
+		[.[] | select(.sha==$s)]
 		 | if length > 0 then
 		     (last as $l
-		      | if ($l.complete // false) != true then "-1 the newest ledger entry is missing complete:true — the review was killed, crashed, hit auth/rate-limit, or never ran"
-		        elif (($l | has("partial")) and ($l.partial != false))
-		          or (($l | has("timeout")) and ($l.timeout != false))
+		      | if ($l | cr_row_claims_complete | not) then "-1 the newest ledger entry is missing complete:true — the review was killed, crashed, hit auth/rate-limit, or never ran"
+		        elif ($l | cr_row_flagged)
 		        then "-1 the newest ledger entry is flagged partial/timeout — an incomplete run cannot be coverage-cleared"
 		        elif ($l.findings | type) != "number" then "-1 .findings is not a JSON number — writer bug or schema drift"
 		        elif $l.findings < 0 then "-1 .findings is negative — the unparseable-count sentinel, not a real count"
-		        else ($l.findings | tostring) end)
+		        else "\($l.findings)\t\(if ($l.ts | canon_ts) then $l.ts else "" end)" end)
 		   else "-1 no ledger entry exists for this SHA — no review has ever run" end' \
 		"$cr_log" 2>"$jq_err") || {
 		# A jq failure here is NOT a verdict — it means the ledger is
@@ -255,6 +298,9 @@ cr_phase2_clean_for_sha() {
 		return 1
 	}
 	rm -f "$jq_err"
+	latest_findings=${latest_row%%$'\t'*}
+	review_ts=""
+	case "$latest_row" in *$'\t'*) review_ts=${latest_row#*$'\t'} ;; esac
 	# NON-STICKY, deliberately: `last` keys on the newest entry for the SHA
 	# only. A partial run followed by a complete one reads CLEAN off the
 	# complete entry. Making the rejection sticky would strand a branch whose
@@ -307,18 +353,10 @@ cr_phase2_clean_for_sha() {
 	# once their fix commit (this sha) landed, are scoped to this sha too.
 	local audit_log="$repo_root/.claude/audit/prove-yourself.jsonl"
 	[ -f "$audit_log" ] || return 1
-	# The same newest row whose findings are being covered. A jq failure here
-	# is a broken input, not a verdict, so it refuses LOUDLY (the read above
-	# just succeeded — a torn concurrent append is the likely cause).
-	local review_ts
-	review_ts=$(jq -rs --arg s "$short_sha" "$(_cr_phase2_ts_jq)"'
-		[.[] | select(.sha==$s)] | last | .ts | if canon_ts then . else "" end
-	' "$cr_log" 2>/dev/null) || {
-		echo "cr_phase2_clean_for_sha: jq failed re-reading $cr_log for the review's timestamp — refusing (not a clean verdict)" >&2
-		return 1
-	}
+	# review_ts dates the same newest row whose findings are being covered: it
+	# was read with them, above.
 	local cr_covered
-	cr_covered=$(jq -rs --arg s "$short_sha" --arg rts "$review_ts" "$(_cr_phase2_ts_jq)"'
+	cr_covered=$(jq -rs --arg s "$short_sha" --arg rts "$review_ts" "$CR_PHASE2_TS_JQ"'
 		[.[] | select(.source == "cr") | select((.covered_sha // "") | startswith($s))
 		     | select(after_review($rts))] |
 		map(.covers_count // 1) | add // 0

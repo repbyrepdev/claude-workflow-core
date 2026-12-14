@@ -75,6 +75,26 @@ _prompt() { # $1 = session id, $2 = cwd
 	assert_output_contains "v0.34.200"
 }
 
+@test "a quoted, commented repo: URL counts as a consumer — the shared pin reader decides (#2664)" {
+	mkdir -p "$TEST_TMP/consumer"
+	(cd "$TEST_TMP/consumer" && git init -q) || return 1
+	printf 'repos:\n  - repo: "https://github.com/repbyrepdev/claude-workflow-core"  # plugin\n    rev: v0.34.108\n' \
+		>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "pins claude-workflow-core v0.34.108 but v0.34.307 is installed"
+}
+
+@test "a plugin entry whose rev: cannot be located is reported on the first prompt, not skipped (#2664)" {
+	mkdir -p "$TEST_TMP/consumer"
+	(cd "$TEST_TMP/consumer" && git init -q) || return 1
+	printf 'repos:\n  - {repo: git@github.com:repbyrepdev/claude-workflow-core.git, rev: v0.34.108}\n' \
+		>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "rev: line could not be located"
+}
+
 @test "silent and stateless in a repo that does not pin the plugin" {
 	_make_repo "$TEST_TMP/other" "" || return 1
 	_prompt s1 "$TEST_TMP/other"

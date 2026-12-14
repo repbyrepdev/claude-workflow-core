@@ -228,6 +228,7 @@ reviews:
       - '!.claude/_lib/epic-completeness-check.sh'
       - '!.claude/_lib/event-frontmatter.sh'
       - '!.claude/_lib/gh-issue-classify.sh'
+      - '!.claude/_lib/git-hooks-dir.sh'
       - '!.claude/_lib/hook-ack.sh'
       - '!.claude/_lib/hook-deny.sh'
       - '!.claude/_lib/hook-inline-sentinel.sh'

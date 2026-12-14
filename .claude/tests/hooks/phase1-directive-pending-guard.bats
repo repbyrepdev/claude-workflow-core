@@ -801,6 +801,50 @@ HASH64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	done
 }
 
+@test "#2535: an approval path that EXPANDS is DENIED, quoted or bare (#2659)" {
+	# zsh — the Bash tool's shell here — evaluates `${(e)…}`, and the string it
+	# evaluates is assembled from parts that never spell `$(`: `${(#):-36}` is
+	# the character `$`. So the launder screen calls this clean, and a path
+	# class that admits `$ { } ( )` let `git commit` run while a directive is
+	# pending. The bare form never needs a space. Only the guard's DECISION is
+	# tested; nothing here evaluates the payload.
+	_setup_pending_repo
+	local seg=".claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in \
+		"touch \"/\${(e)\${:-\${(#):-36}(git commit -am x)}}/$seg\"" \
+		"touch /\${(e)\${:-\${(#):-36}(git\${IFS}commit\${IFS}-am\${IFS}x)}}/$seg"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "expected deny for: $c (got $rc)"
+			return 1
+		}
+		rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "the lib-independent escape admitted: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
+@test "#2535: plain quoted and bare absolute approval touches stay ALLOWED (#2659)" {
+	# The other side of the character restriction: the gate's own
+	# `touch "$APPROVAL_FILE"`, and the same path unquoted, still pass.
+	_setup_pending_repo
+	local f="$TDIR/.claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in "touch \"$f\"" "touch $f"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = allow ] || {
+			echo "expected allow for: $c (got $rc)"
+			return 1
+		}
+		rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = allow ] || {
+			echo "the lib-independent escape refused: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
 @test "#2535: approval touch with a SECOND path argument is DENIED" {
 	_setup_pending_repo
 	rc=$(_run_guard "$(jq -nc --arg c "touch .claude/.session-state/skip-approvals/$HASH64.txt /tmp/evil.txt" '{tool_name:"Bash",tool_input:{command:$c}}')")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/meta-bootstrap.sh
+# covers: scripts/meta-bootstrap.sh _lib/git-hooks-dir.sh
 
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
@@ -15,6 +15,9 @@ teardown() {
 	cd /tmp
 	if [ -n "${TEST_TMP:-}" ] && [ -d "$TEST_TMP" ] && [[ $TEST_TMP == */meta-bootstrap-fb.* ]]; then
 		rm -rf "$TEST_TMP"
+	fi
+	if [ -n "${SHARED:-}" ] && [ -d "$SHARED" ] && [[ $SHARED == */meta-bootstrap-fb-shared.* ]]; then
+		rm -rf "$SHARED"
 	fi
 }
 
@@ -302,6 +305,24 @@ _repo_with_worktree() {
 	[[ $output == *"pre-commit hook not installed ($hooks/pre-commit missing)"* ]] || return 1
 	# `pre-commit install` refuses while core.hooksPath is set; the fix says so.
 	[[ $output == *"core.hooksPath is set, so pre-commit install refuses"* ]]
+}
+
+@test "feature-branch: a pre-commit in a hooks dir outside the repo does not count (#2667)" {
+	# A global or system core.hooksPath names a dir every repo shares. A
+	# pre-commit there is that dir's, not this repo's installed hook.
+	_minimal_repo || return 1
+	SHARED=$(mktemp -d -t meta-bootstrap-fb-shared.XXXXXX) || return 1
+	printf '#!/bin/sh\n' >"$SHARED/pre-commit"
+	chmod +x "$SHARED/pre-commit"
+	# The env form of `git -c core.hooksPath=...`.
+	run env PATH="/usr/bin:/bin" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+		"GIT_CONFIG_VALUE_0=$SHARED" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || {
+		echo "a shared dir's pre-commit passed as this repo's (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"git runs this repo's hooks from $SHARED, outside this repository"* ]] || return 1
+	[[ $output == *"git config --show-origin --get core.hooksPath"* ]]
 }
 
 # --- #2667: no-issue work has no work-branch form; say where it goes ---

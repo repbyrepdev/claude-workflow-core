@@ -360,6 +360,29 @@ _state_json() { # $1 = session id
 	}
 }
 
+@test "track: an explicitly EMPTY TodoWrite list clears the snapshot" {
+	# TodoWrite sends {"todos":[]} when the queue is cleared. That is a whole
+	# list that happens to be empty, not a call with no list in it — read as
+	# the latter, the snapshot is left alone and the cleared item stays a
+	# staleness candidate.
+	_track TodoWrite "$(jq -nc '{todos:[{content:"a",status:"in_progress"}]}')"
+	_track TodoWrite '{"todos":[]}'
+	[ "$status" -eq 0 ] || return 1
+	local s
+	s=$(_state_json) || {
+		echo "no state written"
+		return 1
+	}
+	[ "$(printf '%s' "$s" | jq -c '.items')" = "[]" ] || {
+		echo "an empty list did not clear the snapshot: $s"
+		return 1
+	}
+	[ -z "$(task_queue_state_stale_candidate "$s")" ] || {
+		echo "a cleared item is still a staleness candidate: $s"
+		return 1
+	}
+}
+
 @test "track: NO state is created before a queue has ever been seen" {
 	# A counter with no queue behind it would make the first todo call look
 	# instantly stale.
@@ -489,6 +512,21 @@ _item_status() { # $1 = state JSON, $2 = content → that item's status
 	}
 }
 
+@test "track: the SAME TaskCreate delivered twice is one task, in its first place" {
+	# Upsert by id, in place: array order is operator intent, so a repeated
+	# delivery of task 1 must not list it twice nor move it behind task 2.
+	_track_task TaskCreate '{"subject":"first","description":"x"}' '{"task":{"id":"1","subject":"first"}}'
+	_track_task TaskCreate '{"subject":"second","description":"x"}' '{"task":{"id":"2","subject":"second"}}'
+	_track_task TaskCreate '{"subject":"first","description":"x"}' '{"task":{"id":"1","subject":"first"}}'
+	[ "$status" -eq 0 ] || return 1
+	local s
+	s=$(_state_json) || return 1
+	[ "$(printf '%s' "$s" | jq -c '[.items[] | [.id, .content]]')" = '[["1","first"],["2","second"]]' ] || {
+		echo "a repeated create was listed twice or moved: $s"
+		return 1
+	}
+}
+
 @test "track: an incremental call that names no task, or FAILED, leaves the snapshot ALONE" {
 	# Each of these used to replace the queue with []. A failed call's
 	# tool_response is its error text, not the documented object, and an
@@ -508,7 +546,8 @@ _item_status() { # $1 = state JSON, $2 = content → that item's status
 		echo "an inapplicable incremental call rewrote the state: $(_state_json)"
 		return 1
 	}
-	# A successful update for a task the snapshot never saw changes no item.
+	# A successful update that CLOSES a task the snapshot never saw changes no
+	# item: no consumer reads a closed task.
 	_track_task TaskUpdate '{"taskId":"99","status":"completed"}' '{"success":true,"taskId":"99","updatedFields":["status"]}'
 	[ "$(_state_json | jq -c '.items')" = "$(printf '%s' "$before" | jq -c '.items')" ] || {
 		echo "an update for an unknown task changed the items: $(_state_json)"
@@ -552,6 +591,46 @@ _item_status() { # $1 = state JSON, $2 = content → that item's status
 		return 1
 	}
 	rmdir "$p.lockdir"
+}
+
+@test "track: a TaskCreate SKIPPED on a busy lock is recovered by the task's next update" {
+	# A skipped tick costs little, but a skipped TaskCreate was lost for good:
+	# every later TaskUpdate named an id the snapshot had never seen, and such
+	# an update changed nothing. An update that leaves the task OPEN now puts
+	# it back, under its subject when the update names one.
+	local p s
+	_track_task TaskCreate '{"subject":"seen","description":"x"}' '{"task":{"id":"1","subject":"seen"}}'
+	p=$(TASK_QUEUE_STATE_DIR="$STATE_DIR" task_queue_state_path "sess-1")
+	mkdir "$p.lockdir" || return 1
+	_track_task TaskCreate '{"subject":"dropped","description":"x"}' '{"task":{"id":"2","subject":"dropped"}}'
+	rmdir "$p.lockdir" || return 1
+	[ "$(_state_json | jq -c '[.items[].id]')" = '["1"]' ] || {
+		echo "the create was not skipped, so this proves nothing: $(_state_json)"
+		return 1
+	}
+	_track_task TaskUpdate '{"taskId":"2","status":"in_progress"}' '{"success":true,"taskId":"2","updatedFields":["status"]}'
+	# Id 3 stands for a second create the snapshot never saw.
+	_track_task TaskUpdate '{"taskId":"3","status":"pending","subject":"renamed"}' '{"success":true,"taskId":"3","updatedFields":["status","subject"]}'
+	[ "$status" -eq 0 ] || return 1
+	s=$(_state_json) || return 1
+	[ "$(printf '%s' "$s" | jq -c '[.items[] | [.id, .status, .content]]')" = '[["1","pending","seen"],["2","in_progress","task #2 (subject not recorded)"],["3","pending","renamed"]]' ] || {
+		echo "a task the snapshot never saw was not recovered by its update: $s"
+		return 1
+	}
+	# Visible again exactly where the loss hurt.
+	[ "$(task_queue_state_stale_candidate "$s")" = "task #2 (subject not recorded)" ] || {
+		echo "the recovered in_progress task is invisible to the staleness check: $s"
+		return 1
+	}
+	# An update that leaves an unseen task closed, or names no status,
+	# invents no open work.
+	_track_task TaskUpdate '{"taskId":"4","status":"completed"}' '{"success":true,"taskId":"4","updatedFields":["status"]}'
+	_track_task TaskUpdate '{"taskId":"5","status":"deleted"}' '{"success":true,"taskId":"5","updatedFields":["status"]}'
+	_track_task TaskUpdate '{"taskId":"6","subject":"no status"}' '{"success":true,"taskId":"6","updatedFields":["subject"]}'
+	[ "$(_state_json | jq -c '[.items[].id]')" = '["1","2","3"]' ] || {
+		echo "an update that leaves an unseen task closed or unknown added it: $(_state_json)"
+		return 1
+	}
 }
 
 @test "task-queue: stale session state is PRUNED, live state is not" {

@@ -95,8 +95,13 @@ source "$_TQ_LIB" 2>/dev/null || exit 0
 # NOT ACQUIRED → SKIP THIS UPDATE. Still fail-open for the tool call, but it
 # used to proceed unlocked, and an unlocked read-modify-write is the very race
 # above: it can write back an ids_at_last_commit read before the reconciler's
-# write landed. Skipping costs one tick (or, on a todo call, that one snapshot
-# change); the reconciler's baseline is the whole of what that hook does.
+# write landed, and the reconciler's baseline is the whole of what that hook
+# does. What a skip costs: one tick; or, on a todo call, that call's change to
+# the snapshot. A skipped TodoWrite is made whole by the next one (each carries
+# the whole list); a skipped TaskUpdate's field stays stale until a later
+# update to that task sets it again; and a skipped TaskCreate's task is
+# missing until an update leaves it open, which task_queue_items_after_call
+# treats as recovering an id the snapshot never saw.
 trap 'task_queue_state_unlock "$SESSION_ID"' EXIT
 task_queue_state_lock "$SESSION_ID" \
 	"task-queue-track is skipping this update rather than writing unlocked (it could drop task-issue-reconcile's ids_at_last_commit)" ||

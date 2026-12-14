@@ -70,18 +70,6 @@ _scope_self=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || _scope_self=""
 # $PATH would satisfy this guard and then BE the scope predicate — an
 # external program deciding what the gate enforces. Requiring a shell
 # function means only the sourced library can satisfy it.
-# An auto-run suite runs INSIDE `git commit`, where git exports GIT_DIR,
-# GIT_INDEX_FILE and friends. A suite that builds a scratch repo (`git init`,
-# `git config` in a temp dir) then acts on THIS repository instead: on
-# 2026-12-14 that re-initialised a consumer repo and this one as bare and
-# rewrote a repo's user identity. So a suite runs with them cleared; the gate
-# keeps them for its own reads of the staged content.
-_run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
-	(
-		unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-		scripts/test.sh "$1"
-	)
-}
 if ! [ "$(type -t bats_in_scope 2>/dev/null)" = "function" ]; then
 	echo "bats-gate: ERROR: _lib/bats-scope.sh did not load — refusing to run with an unknown scope (an empty scope would pass every commit silently). Fix the plugin install." >&2
 	exit 2
@@ -96,6 +84,31 @@ fi
 _bats_gate_ack() {
 	command -v hook_ack_append >/dev/null 2>&1 &&
 		hook_ack_append "bats-gate" "$1" "$2"
+}
+
+# An auto-run suite runs INSIDE `git commit`, where git exports GIT_DIR,
+# GIT_INDEX_FILE and friends. A suite that builds a scratch repo (`git init`,
+# `git config` in a temp dir) then acts on THIS repository instead: on
+# 2026-12-14 that re-initialised a consumer repo and this one as bare and
+# rewrote a repo's user identity. So a suite runs with them cleared; the gate
+# keeps them for its own reads of the staged content.
+#
+# Cleared from git's OWN list, not a hand-written one: `git rev-parse
+# --local-env-vars` names every repo-local variable (15 on git 2.50: among
+# them GIT_CONFIG_PARAMETERS, which carries `-c` config into each child git,
+# and GIT_CONFIG_COUNT) and answers outside a repository too. A list that
+# cannot be read is a refusal, not a suite run with the commit's env intact.
+_run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
+	(
+		if ! _git_env=$(git rev-parse --local-env-vars) || [ -z "$_git_env" ]; then
+			echo "bats-gate: ERROR: \`git rev-parse --local-env-vars\` gave no list — refusing to auto-run $1 with the commit's git environment still exported" >&2
+			exit 2
+		fi
+		while IFS= read -r _v; do
+			[ -z "$_v" ] || unset "$_v"
+		done <<<"$_git_env"
+		scripts/test.sh "$1"
+	)
 }
 
 # Full-bypass path — log + allow.

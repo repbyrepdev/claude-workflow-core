@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/install-plugin-git-hooks.sh
+# covers: scripts/install-plugin-git-hooks.sh _lib/git-hooks-dir.sh
 
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
@@ -26,6 +26,9 @@ STUB
 		chmod +x hooks/post-merge-release-fire.sh
 		cp "$SCRIPT" scripts/install-plugin-git-hooks.sh
 		chmod +x scripts/install-plugin-git-hooks.sh
+		# The hooks-dir SSOT it sources from ../_lib, as in the plugin tree.
+		mkdir -p _lib
+		cp "$REPO_ROOT/_lib/git-hooks-dir.sh" _lib/git-hooks-dir.sh
 	) || {
 		echo "FATAL: fixture init failed" >&2
 		return 1
@@ -37,6 +40,9 @@ teardown() {
 	cd /tmp 2>/dev/null || cd "${BATS_TEST_DIRNAME:-/}" 2>/dev/null || true
 	if [ -n "${TEST_TMP:-}" ] && [ -d "$TEST_TMP" ] && [[ $TEST_TMP == */plugin-git-hooks.* ]]; then
 		rm -rf "$TEST_TMP"
+	fi
+	if [ -n "${SHARED:-}" ] && [ -d "$SHARED" ] && [[ $SHARED == */plugin-git-hooks-shared.* ]]; then
+		rm -rf "$SHARED"
 	fi
 }
 
@@ -220,4 +226,51 @@ FAIL
 	[ ! -e .git/hooks/post-merge ] || return 1
 	run scripts/install-plugin-git-hooks.sh --check
 	[ "$status" -eq 0 ]
+}
+
+# --- #2667: never a hooks dir outside this repo -----------------------------
+# `--git-path hooks` also returns a global or system core.hooksPath. A
+# wrapper written there replaces that dir's post-merge for EVERY repo, and
+# runs hooks/post-merge-release-fire.sh from whichever repo is pulled.
+
+# _shared_hooks: a hooks dir outside the fixture repo, holding the post-merge
+# every repo that uses it already runs. Sets SHARED (teardown removes it).
+_shared_hooks() {
+	SHARED=$(mktemp -d -t plugin-git-hooks-shared.XXXXXX) || return 1
+	printf '#!/bin/sh\necho shared\n' >"$SHARED/post-merge"
+}
+
+@test "install refuses a core.hooksPath outside the repo, writes nothing there, and says why (#2667)" {
+	cd "$TEST_TMP" || return 1
+	_shared_hooks || return 1
+	# The env form of `git -c core.hooksPath=...`.
+	run env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$SHARED" \
+		scripts/install-plugin-git-hooks.sh
+	[ "$status" -eq 2 ] || {
+		echo "the installer wrote into a shared hooks dir (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"$SHARED, outside this repository"* ]] || return 1
+	[[ $output == *"git config --show-origin --get core.hooksPath"* ]] || return 1
+	# The shared post-merge is untouched, and nothing was added beside it.
+	[ "$(cat "$SHARED/post-merge")" = "$(printf '#!/bin/sh\necho shared')" ] || return 1
+	[ "$(ls -A "$SHARED")" = "post-merge" ] || return 1
+	# Nor did it fall back to .git/hooks, where git would not run it.
+	[ ! -e .git/hooks/post-merge ]
+}
+
+@test "--check and --uninstall refuse a core.hooksPath outside the repo too (#2667)" {
+	cd "$TEST_TMP" || return 1
+	_shared_hooks || return 1
+	local mode
+	for mode in --check --uninstall; do
+		run env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$SHARED" \
+			scripts/install-plugin-git-hooks.sh "$mode"
+		[ "$status" -eq 2 ] || {
+			echo "$mode did not refuse the shared dir (rc $status): $output"
+			return 1
+		}
+	done
+	# --uninstall would have deleted the shared dir's own post-merge.
+	[ -f "$SHARED/post-merge" ]
 }

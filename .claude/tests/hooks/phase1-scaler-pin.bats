@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: hooks/phase1-scaler.sh
+# covers: hooks/phase1-scaler.sh _lib/cr-phase2-coverage.sh
 #
 # (#2544) The round cap chased its own tail. The tier tables in phase1-scaler
 # are a pure function of the CURRENT finding count, recomputed on every call,
@@ -58,7 +58,7 @@ teardown() {
 _mk_fixture() {
 	mkdir -p "$WORK/.claude/logs" || return 1
 	# No copy of _lib/pipeline-skip.sh in the scratch repo. The repin path finds
-	# its audit writer BESIDE THE SCRIPT (#1199), so it reaches the real lib
+	# its audit writer BESIDE THE SCRIPT (plex_arr_media_stack#1199), so it reaches the real lib
 	# from $REPO_ROOT/hooks exactly as a consumer's .claude/hooks reaches
 	# .claude/_lib. This fixture used to copy the lib into $WORK/_lib, because
 	# the script looked in <repo>/_lib — a path only the plugin's own repo has,
@@ -82,7 +82,7 @@ _mk_fixture() {
 # Feeds the CR-findings signal the tier tables read, in the CURRENT writer's
 # shape (scripts/cr/local-review.sh via scm_log): the short HEAD sha and
 # complete:true. Only a COMPLETE row on this branch's lineage counts as CR
-# having reported (#1199); the sha-less row this helper used to write is
+# having reported (plex_arr_media_stack#1199); the sha-less row this helper used to write is
 # unattributable, which floors the count but can no longer anchor a pin.
 # Appends are safe: each test gets a fresh TEST_TMP from setup().
 _log_cr() { # $1 = findings count for the latest CR entry
@@ -619,7 +619,7 @@ _scaler_pin() { # $1 = extra env words
 	# re-pin anyway — "it still re-pins, refusing would strand the operator" —
 	# which is an unlogged cap change, the one thing that promise rules out.
 	# Every other audited escape in this repo refuses its override when the
-	# row cannot be written (see _lib/pipeline-skip.sh); so does this (#1199).
+	# row cannot be written (see _lib/pipeline-skip.sh); so does this (plex_arr_media_stack#1199).
 	_log_cr 10
 	_scaler_pin
 	[[ $output == *"ROUNDS=3"* ]] || return 1
@@ -1075,7 +1075,7 @@ _log_p05() { # $1 = findings count for a single ok agent row
 
 @test "scaler pin: the repin row comes from the SHARED writer, not the fallback" {
 	# Proves the fixture actually reaches the code path that ships. The
-	# fallback now writes the lib's exact row shape (#1199) — `gate` included —
+	# fallback now writes the lib's exact row shape (plex_arr_media_stack#1199) — `gate` included —
 	# so the row alone cannot tell the two writers apart; the fallback's own
 	# warning can. If this ever flips, the audit tests above silently go back
 	# to certifying the fallback.
@@ -1191,7 +1191,7 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	}
 }
 
-# --- #1199: CodeRabbit findings against v0.34.307 ----------------------------
+# --- plex_arr_media_stack#1199: CodeRabbit findings against v0.34.307 ----------------------------
 #
 # Reported by a consumer repo. Each test below failed against v0.34.307 except
 # the one marked as a guard; the failure it reproduced is named in its opening
@@ -1488,6 +1488,8 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	mkdir -p "$WORK/.claude/hooks" "$WORK/.claude/_lib" "$WORK/sub"
 	cp "$REPO_ROOT/hooks/phase1-scaler.sh" "$WORK/.claude/hooks/" || return 1
 	cp "$REPO_ROOT/_lib/pipeline-skip.sh" "$WORK/.claude/_lib/" || return 1
+	# ...and the CR-row rule the scaler judges rows with, vendored beside it.
+	cp "$REPO_ROOT/_lib/cr-phase2-coverage.sh" "$WORK/.claude/_lib/" || return 1
 	_log_cr 10
 	_scaler_pin
 	[[ $output == *"ROUNDS=3"* ]] || return 1
@@ -1514,8 +1516,11 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	# The fallback is for a broken install. Its row must still be attributable:
 	# session-start-report.sh groups pipeline-skip rows by `gate` and files a
 	# row without one under pre-push.
-	mkdir -p "$WORK/.claude/hooks"
+	mkdir -p "$WORK/.claude/hooks" "$WORK/.claude/_lib"
 	cp "$REPO_ROOT/hooks/phase1-scaler.sh" "$WORK/.claude/hooks/" || return 1
+	# Only the AUDIT lib is missing: the CR-row rule is installed, or no row
+	# would count as a complete review and the repin would be refused.
+	cp "$REPO_ROOT/_lib/cr-phase2-coverage.sh" "$WORK/.claude/_lib/" || return 1
 	_log_cr 10
 	_scaler_pin
 	[[ $output == *"ROUNDS=3"* ]] || return 1
@@ -1613,6 +1618,129 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	}
 	[ ! -f "$TEST_TMP/pins/some_dead_branch-987654321.json.ignored-tracked" ] || {
 		echo "the prune no longer deletes a stale .ignored-tracked pin"
+		return 1
+	}
+}
+
+# --- the CR-row rule: one copy, and total over any JSON value -----------------
+
+@test "scaler pin: a NON-OBJECT row does not discard the CR window" {
+	# A line that parses as JSON but is not an object: a bare string or
+	# number from a torn or foreign write. The row jq read .sha and .findings
+	# BEFORE its own `type == "object"` test, so such a row failed jq
+	# ("Cannot index number with sha", rc 5 when it is the last line) and
+	# the whole 50-row window was thrown away: cr forced to 1, cr_ran=0, the
+	# pin deferred, and --repin refused as "CR has not reported" right after
+	# a complete review of this branch.
+	_log_cr 4
+	_log_cr_row '"stray"'
+	_log_cr_row '7'
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output != *"jq failed"* ]] || {
+		echo "a non-object row still fails the CR jq: $output"
+		return 1
+	}
+	[[ $output == *"cr=4"* ]] || {
+		echo "the complete review beside the stray rows was not read: $output"
+		return 1
+	}
+	[[ $output != *"deferred-no-signal"* ]] || {
+		echo "the stray rows hid this branch's complete review from the pin: $output"
+		return 1
+	}
+	run bash -c "cd '$WORK' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' PHASE1_REPIN_REASON='stray rows' bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main --repin"
+	[ "$status" -eq 0 ]
+	[[ $output == *"repinned=1"* ]] || {
+		echo "--repin was refused although CR had reported: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: a non-object row beside a clean review floors it like any malformed row" {
+	# The guard must not over-correct into vouching: a row nothing can be
+	# read from is MALFORMED, and a malformed row floors a 0 count at the
+	# minimal tier. What it no longer does is hide the clean review itself,
+	# so the pin is taken.
+	_log_p05 0
+	_log_cr 0
+	_log_cr_row '"stray"'
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"malformed row alongside a 0-finding one"* ]] || {
+		echo "the non-object row was not judged malformed: $output"
+		return 1
+	}
+	[[ $output == *"cr=1"* ]] || {
+		echo "a non-object row let a 0 count vouch all-clean: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=2"* ]] || return 1
+	[[ $output != *"deferred-no-signal"* ]] || {
+		echo "the clean review was hidden from the pin: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: an UNATTRIBUTABLE incomplete run floors a clean review, and nothing supersedes it" {
+	# Every other incomplete fixture carries HEAD's sha, so the floor for an
+	# incomplete row with no usable sha (_cr_unattr_inc) could be deleted
+	# with the suite green. Such a run may be any branch's: no complete
+	# review of THIS branch can be shown to cover what it saw, so its
+	# "0 seen" must not let that review vouch all-clean. It is written
+	# FIRST, so a rule that let a later complete review supersede it (as it
+	# does this branch's own incomplete runs) fails here too. Sha-less, and
+	# a sha git cannot resolve: the two unattributable shapes.
+	local row
+	for row in '{"findings":0,"complete":false}' '{"sha":"0badc0de","findings":0,"complete":false}'; do
+		rm -rf "${TEST_TMP:?}/pins"
+		rm -f "$WORK/.claude/logs/cr-local-review.jsonl" "$WORK/.claude/logs/phase0.5-run.jsonl"
+		_log_p05 0
+		_log_cr_row "$row"
+		_log_cr 0
+		_scaler_pin
+		[ "$status" -eq 0 ]
+		[[ $output == *"INCOMPLETE CR run"* ]] || {
+			echo "no warning for the unattributable incomplete run $row: $output"
+			return 1
+		}
+		[[ $output == *"cr=1"* ]] || {
+			echo "an unattributable incomplete run $row let a clean review vouch 0: $output"
+			return 1
+		}
+		[[ $output == *"ROUNDS=2"* ]] || {
+			echo "an unattributable incomplete run $row did not floor the tier: $output"
+			return 1
+		}
+	done
+}
+
+@test "scaler pin: without the CR-row rule installed, nothing reads complete and REASON says why" {
+	# The rule is read from _lib/cr-phase2-coverage.sh beside the script. A
+	# broken install without it must fail toward MORE review — no row can be
+	# shown complete, so a clean 0 floors and the pin is not taken — and name
+	# the cause where consumers that discard stderr still look: a bare
+	# deferred-no-signal would claim CR had not reported.
+	mkdir -p "$WORK/.claude/hooks"
+	cp "$REPO_ROOT/hooks/phase1-scaler.sh" "$WORK/.claude/hooks/" || return 1
+	_log_p05 0
+	_log_cr 0
+	run bash -c "cd '$WORK' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash .claude/hooks/phase1-scaler.sh --explain --base main"
+	[ "$status" -eq 0 ]
+	[[ $output == *"completeness rule"*"did not load"* ]] || {
+		echo "a missing CR-row rule went unreported: $output"
+		return 1
+	}
+	[[ $output == *"cr=1"* ]] || {
+		echo "a row was read as complete with no rule to judge it: $output"
+		return 1
+	}
+	[[ $output == *"pin=no-cr-rule"* ]] || {
+		echo "the parsed REASON line does not name the missing rule: $output"
+		return 1
+	}
+	[ -z "$(find "$TEST_TMP/pins" -name '*.json' -type f 2>/dev/null)" ] || {
+		echo "a pin was taken with no rule to tell a complete review"
 		return 1
 	}
 }

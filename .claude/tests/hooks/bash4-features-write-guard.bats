@@ -34,7 +34,7 @@ _run_edit() {
 # (#2631 — a bare [[ ]] cannot fail on bash 3.2).
 load ../assert
 
-@test "trailing newline in new_string survives reconstruction: no comment glue (#1199)" {
+@test "trailing newline in new_string survives reconstruction: no comment glue (plex_arr_media_stack#1199)" {
 	# `$(jq -r ...)` stripped the trailing newline, so the reconstruction
 	# glued `# enabled below` onto the next line, the comment-strip then
 	# deleted the joined line, and the live mapfile below was never seen.
@@ -45,7 +45,7 @@ load ../assert
 	assert_output_contains '"permissionDecision":"deny"'
 }
 
-@test "old_string ending at the file's final newline still matches (#1199)" {
+@test "old_string ending at the file's final newline still matches (plex_arr_media_stack#1199)" {
 	# The disk read must be byte-exact too: with old_string kept exact but
 	# the disk copy still newline-stripped, `PLACEHOLDER\n` no longer
 	# occurs, the edit is skipped, and the clean disk copy is scanned.
@@ -56,7 +56,7 @@ load ../assert
 	assert_output_contains '"permissionDecision":"deny"'
 }
 
-@test "edit that folds a feature line INTO a comment is allowed (#1199)" {
+@test "edit that folds a feature line INTO a comment is allowed (plex_arr_media_stack#1199)" {
 	# The same stripping in the other direction: old_string's newline was
 	# dropped, so `# off: ` + the next line was reconstructed as two lines
 	# and the now-commented mapfile read as live code — a false deny.
@@ -65,6 +65,27 @@ load ../assert
 	_run_edit "$target" $'TOGGLE\n' '# off: '
 	[ "$status" -eq 0 ] || return 1
 	assert_output_lacks '"permissionDecision":"deny"'
+}
+
+@test "a feature at the START of new_string is denied with the hook run as itself (plex_arr_media_stack#1199)" {
+	# The launcher execs the hook through its own `#!/bin/bash`, which is bash
+	# 3.2 on macOS. There a double-quoted `"${v/"$a"/"$b"}"` keeps the inner
+	# quotes as literal `"` characters, so new_string was spliced in wrapped
+	# in quotes and a feature at its start lost its command boundary. The
+	# cases above pipe to `bash "$HOOK"`, PATH bash 4+, where the quoted and
+	# unquoted forms agree, so re-quoting either assignment stayed green.
+	local target="$TEST_TMP/start.sh" all payload
+	for all in false true; do
+		printf '#!/bin/bash\nset -u\nPLACEHOLDER\n' >"$target"
+		payload=$(jq -cn --arg fp "$target" --argjson all "$all" \
+			'{tool_name: "Edit", tool_input: {file_path: $fp, old_string: "PLACEHOLDER", new_string: "mapfile -t arr <x", replace_all: $all}}')
+		run bash -c 'printf %s "$1" | "$2"' _ "$payload" "$HOOK"
+		[ "$status" -eq 0 ] || return 1
+		assert_output_contains '"permissionDecision":"deny"' || {
+			echo "replace_all=$all: the edit was allowed with the hook run via $(head -1 "$HOOK")"
+			return 1
+		}
+	done
 }
 
 @test "Edit that swaps a clean line for a bash-4 feature in a bin-bash file DENIES (#2645)" {

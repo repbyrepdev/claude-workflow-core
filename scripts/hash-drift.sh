@@ -46,10 +46,13 @@ set -euo pipefail
 #   blocks (exit 1) only on drift in a plugin-managed path the change touches
 #   — a staged path at pre-commit, a path in PRE_COMMIT_FROM_REF...
 #   PRE_COMMIT_TO_REF at pre-push — checking the staged (or pushed) content.
-#   A change to the plugin `rev:` or to .claude/local-overrides.yml
+#   During a commit (git exports GIT_INDEX_FILE) the staged paths are always
+#   checked: inherited PRE_COMMIT_*_REF values only add their range. A
+#   change to the plugin `rev:` or to .claude/local-overrides.yml
 #   re-baselines every managed path, so then all of them are checked. Drift
 #   in untouched paths is printed as an advisory with the refresh command and
 #   exits 0: an unrelated commit is never blocked by mirrors it did not touch.
+#   A change git cannot list or read exits 2.
 #
 # Override list: .claude/local-overrides.yml at consumer repo root.
 # STRUCTURED schema (v0.34.29 #2224) — canonical shape in
@@ -119,12 +122,13 @@ command -v jq >/dev/null 2>&1 || {
 	exit 2
 }
 
-# Portable SHA256: prefer sha256sum (Linux/coreutils); fall back to
-# shasum (macOS). CR PR #90 r1 HIGH: capture rc + assert non-empty so
-# I/O failures don't silently produce empty hashes (would emit phantom
-# drift on the consumer side).
+# Portable SHA256 of file $1 (`-` = stdin): prefer sha256sum (Linux/
+# coreutils); fall back to shasum (macOS). CR PR #90 r1 HIGH: capture rc so
+# I/O failures don't silently produce empty hashes (would emit phantom drift
+# on the consumer side), and refuse anything but 64-char lowercase hex — a
+# broken hasher must not ship a bad manifest or read as drift.
 _hash_file() {
-	local f=$1 out
+	local f=$1 out hex
 	if command -v sha256sum >/dev/null 2>&1; then
 		out=$(sha256sum "$f" 2>&1) || {
 			echo "hash-drift: sha256sum failed on $f: $out" >&2
@@ -136,10 +140,9 @@ _hash_file() {
 			return 2
 		}
 	fi
-	local hex
 	hex=$(printf '%s\n' "$out" | awk '{print $1}')
-	[ -n "$hex" ] || {
-		echo "hash-drift: hash extraction empty for $f" >&2
+	[[ $hex =~ ^[0-9a-f]{64}$ ]] || {
+		echo "hash-drift: invalid hash for $f: '$hex' (expected 64-char lowercase sha256 hex)" >&2
 		return 2
 	}
 	printf '%s\n' "$hex"
@@ -158,13 +161,6 @@ _emit_hashed_entry() {
 		rm -f "$tmp" "$entries_tmp"
 		exit 2
 	}
-	# Hash-format validation: refuse anything that's not 64-char lowercase
-	# hex (sha256). Catches silently-broken _hash_file output before ship.
-	if ! [[ $hash =~ ^[0-9a-f]{64}$ ]]; then
-		echo "hash-drift: invalid hash for $f: '$hash' (expected 64-char lowercase sha256 hex)" >&2
-		rm -f "$tmp" "$entries_tmp"
-		exit 2
-	fi
 	if [ "$first" -eq 1 ]; then first=0; else printf ',\n'; fi
 	printf '  %s: %s' \
 		"$(jq -Rn --arg p "$f" '$p')" \
@@ -347,15 +343,22 @@ CONSUMER_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 cd "$CONSUMER_ROOT"
 
-CONSUMER_ROOT_REAL=$(pwd -P)
-
-# The `repo:` a consumer pins this plugin's pre-commit hooks under.
-PLUGIN_REPO_URL="https://github.com/repbyrepdev/claude-workflow-core"
-
 # (#2664) This script's own plugin root. Run by pre-commit, it is pre-commit's
 # clone of the consumer's pinned `rev:` — immutable release data, carrying the
 # manifest of exactly the release the consumer synced.
 SELF_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd) || SELF_ROOT=""
+
+# (#2664) The plugin pin is read by _lib/resolve-plugin-pin.sh's
+# plugin_pin_locate — the reader refresh-from-source.sh rewrites the pin
+# with and the staleness hooks check it with — never by a parser of this
+# script's own, so a pin one of them understands is never invisible here.
+PIN_LIB="$SELF_ROOT/_lib/resolve-plugin-pin.sh"
+if [ -z "$SELF_ROOT" ] || [ ! -r "$PIN_LIB" ]; then
+	echo "hash-drift: $PIN_LIB missing — this plugin install is incomplete (reinstall it)" >&2
+	exit 2
+fi
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
 
 # The version a plugin root's plugin.json records; empty when it has none.
 _plugin_version() {
@@ -374,26 +377,20 @@ if [ -z "$PLUGIN_CACHE" ]; then
 	# than the one pinned reports false "drift" (version skew). Fall back
 	# to the highest-semver cache only when the pinned release is available
 	# nowhere — and say so, so the NOTE isn't mistaken for real drift.
-	if [ -f .pre-commit-config.yaml ] && command -v yq >/dev/null 2>&1; then
-		# Fail closed on a GENUINE yq error (malformed config / yq bug) —
-		# mirrors the repo convention (override-parse read below,
-		# list-phase1-agents.sh). A VALID config that simply has no
-		# claude-workflow-core entry yields empty output with rc 0, which
-		# falls through to the highest-semver fallback (the correct,
-		# pre-#2331 behavior) — only a real parse failure exits 2.
-		_pin_err=$(mktemp) || {
-			echo "hash-drift: mktemp failed for pin parse" >&2
-			exit 2
-		}
-		if ! pinned=$(yq -r ".repos[] | select(.repo == \"$PLUGIN_REPO_URL\") | .rev" .pre-commit-config.yaml 2>"$_pin_err"); then
-			echo "hash-drift: yq failed parsing .pre-commit-config.yaml for the plugin pin:" >&2
-			cat "$_pin_err" >&2
-			rm -f "$_pin_err"
-			exit 2
-		fi
-		rm -f "$_pin_err"
-		pinned=$(printf '%s\n' "$pinned" | head -1)
-		pinned=${pinned#v}
+	if [ -f .pre-commit-config.yaml ]; then
+		_pin_rc=0
+		_pin_loc=$(plugin_pin_locate .pre-commit-config.yaml) || _pin_rc=$?
+		case "$_pin_rc" in
+		0)
+			pinned=${_pin_loc#*$'\t'}
+			pinned=${pinned#v}
+			;;
+		1) ;; # the config does not pin the plugin
+		3)
+			echo "hash-drift: NOTE .pre-commit-config.yaml names the plugin but its rev: could not be read (give that entry block-style repo:/rev: lines) — comparing against the newest installed release" >&2
+			;;
+		*) exit 2 ;; # unreadable; plugin_pin_locate said why
+		esac
 	fi
 	# A candidate counts only when it carries a manifest: a half-populated
 	# cache dir would otherwise reach the "predates #90" no-op exit below.
@@ -513,91 +510,121 @@ _is_overridden() {
 }
 
 # sha256 of a git blob ($1 = object spec, ":path" or "<rev>:path") — what is
-# being committed or pushed, rather than the working copy.
+# being committed or pushed, rather than the working copy. pipefail makes a
+# failed read fail the pipeline, whatever the hasher made of the empty input.
 _hash_blob() {
-	local out
-	if command -v sha256sum >/dev/null 2>&1; then
-		out=$(git cat-file blob "$1" | sha256sum) || {
-			echo "hash-drift: could not hash $1" >&2
-			return 2
-		}
-	else
-		out=$(git cat-file blob "$1" | shasum -a 256) || {
-			echo "hash-drift: could not hash $1" >&2
-			return 2
-		}
-	fi
-	out=${out%% *}
-	[[ $out =~ ^[0-9a-f]{64}$ ]] || {
-		echo "hash-drift: hash extraction empty for $1" >&2
+	git cat-file blob "$1" | _hash_file - || {
+		echo "hash-drift: could not hash $1" >&2
 		return 2
 	}
-	printf '%s\n' "$out"
 }
 
 # The plugin rev one version of .pre-commit-config.yaml pins ($1 = git object
-# spec of it); nothing when that version does not exist. Without yq the pin
-# cannot be read, so it prints a value unique to the spec and the caller
-# treats the pin as moved — the safe reading.
+# spec of it): nothing when that version does not exist or pins no plugin.
+# When it names the plugin but its rev: cannot be read, a value unique to the
+# spec, so the caller treats the pin as moved — the safe reading.
 _pin_in() {
-	command -v yq >/dev/null 2>&1 || {
-		printf 'unreadable:%s' "$1"
-		return 0
-	}
 	git cat-file -e "$1" 2>/dev/null || return 0
-	git cat-file blob "$1" 2>/dev/null |
-		yq -r ".repos[] | select(.repo == \"$PLUGIN_REPO_URL\") | .rev" - 2>/dev/null | head -1 || true
+	local loc rc=0
+	loc=$(git cat-file blob "$1" | plugin_pin_locate -) || rc=$?
+	case "$rc" in
+	0) printf '%s' "${loc#*$'\t'}" ;;
+	1) ;;
+	*) printf 'unreadable:%s' "$1" ;;
+	esac
 }
 
-# (#2664) --gate scope: which managed paths can BLOCK. Taken from git's record
-# of the change itself — the index at pre-commit (pre-commit has stashed any
-# unstaged edits), the pushed range at pre-push (pre-commit exports
-# PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF to pre-push hooks) — and a touched
-# path is checked in the content being committed or pushed (GATE_REV: "" =
-# the index), so restoring the working copy cannot hide a staged edit.
-GATE_ALL=0
-GATE_CHANGED=$'\n'
-GATE_REV=""
-GATE_WHAT="this commit"
-if [ "$GATE" -eq 1 ]; then
-	_gate_old=""
-	_names=""
-	if [ -n "${PRE_COMMIT_FROM_REF:-}" ] && [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
-		GATE_REV=$PRE_COMMIT_TO_REF
-		GATE_WHAT="this push"
-		# FROM...TO: the range pre-commit itself hands to pre-push hooks.
-		_gate_old=$(git merge-base "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF" 2>/dev/null) || _gate_old=$PRE_COMMIT_FROM_REF
-		_names=$(git diff --name-only --no-renames -z "$_gate_old" "$PRE_COMMIT_TO_REF" | tr '\0' '\n') || GATE_ALL=1
-	else
-		_gate_old=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || _gate_old=""
-		_names=$(git diff --cached --name-only --no-renames -z | tr '\0' '\n') || GATE_ALL=1
-	fi
-	if [ "$GATE_ALL" -eq 1 ]; then
-		echo "hash-drift: NOTE could not list the paths $GATE_WHAT changes — checking every managed path" >&2
-	fi
-	GATE_CHANGED="$GATE_CHANGED$_names"$'\n'
-	# Sync metadata. A changed override list or a moved plugin pin changes
-	# what every managed path is compared with, so all of them are checked —
-	# that is how a pin bumped without refreshing the mirrors is caught. An
-	# edit to .pre-commit-config.yaml that leaves the plugin rev alone is not.
-	case "$GATE_CHANGED" in
-	*$'\n'.claude/local-overrides.yml$'\n'*) GATE_ALL=1 ;;
-	esac
-	case "$GATE_CHANGED" in
-	*$'\n'.pre-commit-config.yaml$'\n'*)
-		_old_pin=""
-		[ -z "$_gate_old" ] || _old_pin=$(_pin_in "$_gate_old:.pre-commit-config.yaml")
-		[ "$_old_pin" = "$(_pin_in "$GATE_REV:.pre-commit-config.yaml")" ] || GATE_ALL=1
-		;;
-	esac
-fi
-
-_touched() { # $1 = consumer path
-	[ "$GATE_ALL" -eq 1 ] && return 0
-	case "$GATE_CHANGED" in
-	*$'\n'"$1"$'\n'*) return 0 ;;
+_in() { # $1 = newline-framed list, $2 = path
+	case "$1" in
+	*$'\n'"$2"$'\n'*) return 0 ;;
 	esac
 	return 1
+}
+
+# 0 when a change whose paths are list $1 re-checks every managed path: it
+# edits the override list, or moves the plugin pin from what $2's
+# .pre-commit-config.yaml says ($2 = "" for none) to what $3's says ($3 = ""
+# for the index). Either changes what every mirror is compared with — that
+# is how a pin bumped without refreshing the mirrors is caught. An edit to
+# the config that leaves the plugin rev alone does not.
+_rebaselines() {
+	_in "$1" .claude/local-overrides.yml && return 0
+	_in "$1" .pre-commit-config.yaml || return 1
+	local old=""
+	[ -z "$2" ] || old=$(_pin_in "$2:.pre-commit-config.yaml")
+	[ "$old" != "$(_pin_in "$3:.pre-commit-config.yaml")" ]
+}
+
+# The commit pre-commit names in variable $1 (value $2), as a full object
+# name. `--end-of-options`: a value is never read as an option; rc 2 when it
+# names no commit.
+_gate_commit() {
+	git rev-parse --verify --quiet --end-of-options "$2^{commit}" 2>/dev/null || {
+		echo "hash-drift: $1='$2' does not name a commit here — refusing to guess what is being pushed" >&2
+		return 2
+	}
+}
+
+# (#2664) --gate scope: which managed paths can BLOCK, and in what content.
+# Both sources are git's own record of a change:
+#   the index  what `git commit` records (pre-commit has stashed unstaged
+#              edits). Checked at commit time — whenever git exported
+#              GIT_INDEX_FILE, which it does for every commit hook and a
+#              commit cannot clear — and on a manual run with no push range.
+#   the push   PRE_COMMIT_FROM_REF...PRE_COMMIT_TO_REF, which pre-commit
+#              exports to pre-push hooks, checked in the pushed commit.
+# pre-commit sets those two only at pre-push and never clears inherited
+# values, so during a commit they only ADD a range to what is checked: they
+# cannot take a staged path out of the gate (that was an unaudited bypass).
+# A touched path is checked in that content, not the working copy, so
+# restoring the working copy cannot hide a staged edit.
+GATE_IDX=0
+GATE_PUSH=0
+GATE_WHAT="this commit"
+IDX_ALL=0
+IDX_CHANGED=$'\n'
+PUSH_ALL=0
+PUSH_CHANGED=$'\n'
+PUSH_REV=""
+if [ "$GATE" -eq 1 ]; then
+	if [ -n "${PRE_COMMIT_FROM_REF:-}" ] && [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
+		GATE_PUSH=1
+		GATE_WHAT="this push"
+		_from=$(_gate_commit PRE_COMMIT_FROM_REF "$PRE_COMMIT_FROM_REF") || exit 2
+		PUSH_REV=$(_gate_commit PRE_COMMIT_TO_REF "$PRE_COMMIT_TO_REF") || exit 2
+		# FROM...TO: the range pre-commit itself hands to pre-push hooks.
+		_push_old=$(git merge-base "$_from" "$PUSH_REV" 2>/dev/null) || _push_old=$_from
+		if _names=$(git diff --name-only --no-renames -z "$_push_old" "$PUSH_REV" | tr '\0' '\n'); then
+			PUSH_CHANGED="$PUSH_CHANGED$_names"$'\n'
+		else
+			echo "hash-drift: NOTE could not list the paths this push changes — checking every managed path" >&2
+			PUSH_ALL=1
+		fi
+		if _rebaselines "$PUSH_CHANGED" "$_push_old" "$PUSH_REV"; then PUSH_ALL=1; fi
+	fi
+	if [ "$GATE_PUSH" -eq 0 ] || [ -n "${GIT_INDEX_FILE:-}" ]; then
+		if [ "$GATE_PUSH" -eq 1 ]; then
+			echo "hash-drift: NOTE PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF are set during a commit (pre-commit sets them only at pre-push) — checking the staged paths as well as that range" >&2
+		fi
+		GATE_IDX=1
+		GATE_WHAT="this commit"
+		_idx_old=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || _idx_old=""
+		if _names=$(git diff --cached --name-only --no-renames -z | tr '\0' '\n'); then
+			IDX_CHANGED="$IDX_CHANGED$_names"$'\n'
+		else
+			echo "hash-drift: NOTE could not list the paths this commit changes — checking every managed path" >&2
+			IDX_ALL=1
+		fi
+		if _rebaselines "$IDX_CHANGED" "$_idx_old" ""; then IDX_ALL=1; fi
+	fi
+fi
+
+# 0 when source $1 (idx | push) checks consumer path $2.
+_gate_touches() {
+	case "$1" in
+	idx) [ "$GATE_IDX" -eq 1 ] && { [ "$IDX_ALL" -eq 1 ] || _in "$IDX_CHANGED" "$2"; } ;;
+	*) [ "$GATE_PUSH" -eq 1 ] && { [ "$PUSH_ALL" -eq 1 ] || _in "$PUSH_CHANGED" "$2"; } ;;
+	esac
 }
 
 # Producer-relative manifest path $1 → consumer location, in $consumer_path.
@@ -613,42 +640,64 @@ _map_consumer_path() {
 	esac
 }
 
-# (#2664) For the touched managed paths, two git calls up front say which
-# exist in what is committed/pushed (GATE_PRESENT) and which differ in the
-# working copy from it (GATE_DIRTY). A touched path that is present and not
+# (#2664) For the touched managed paths, two git calls per source say which
+# exist in what is committed/pushed (*_PRESENT) and which differ in the
+# working copy from it (*_DIRTY). A touched path that is present and not
 # dirty is hashed from the working copy, which git reports identical to it
 # (under pre-commit, which stashes unstaged edits, that is every staged
-# path); only a dirty one is read out of git. Per-path git reads cost two
-# processes per file, ~10s when a moved pin makes all ~150 paths touched;
-# they remain the fallback if either listing fails (GATE_BULK=0).
-GATE_BULK=0
-GATE_PRESENT=$'\n'
-GATE_DIRTY=$'\n'
+# path); only a dirty one is read out of git. A listing git cannot produce
+# exits 2: reading each path from the same index or commit fails the same
+# way, and an unread path must never count as "not installed".
+IDX_PRESENT=$'\n'
+IDX_DIRTY=$'\n'
+PUSH_PRESENT=$'\n'
+PUSH_DIRTY=$'\n'
 if [ "$GATE" -eq 1 ]; then
-	_gate_paths=()
+	_idx_paths=()
+	_push_paths=()
 	while IFS=$'\t' read -r src_path _src_hash; do
 		[ -n "$src_path" ] || continue
 		_map_consumer_path "$src_path"
-		if ! _is_overridden "$consumer_path" && _touched "$consumer_path"; then
-			_gate_paths+=("$consumer_path")
-		fi
+		if _is_overridden "$consumer_path"; then continue; fi
+		if _gate_touches idx "$consumer_path"; then _idx_paths+=("$consumer_path"); fi
+		if _gate_touches push "$consumer_path"; then _push_paths+=("$consumer_path"); fi
 	done < <(jq -r "$HASHES_QUERY" "$SOURCE_HASHES")
-	if [ "${#_gate_paths[@]}" -gt 0 ]; then
-		if [ -n "$GATE_REV" ]; then
-			_present=$(git --literal-pathspecs ls-tree -r --name-only -z "$GATE_REV" -- "${_gate_paths[@]}" | tr '\0' '\n') &&
-				_dirty=$(git --literal-pathspecs diff --name-only --no-renames -z "$GATE_REV" -- "${_gate_paths[@]}" | tr '\0' '\n') &&
-				GATE_BULK=1
-		else
-			_present=$(git --literal-pathspecs ls-files -z -- "${_gate_paths[@]}" | tr '\0' '\n') &&
-				_dirty=$(git --literal-pathspecs diff --name-only --no-renames -z -- "${_gate_paths[@]}" | tr '\0' '\n') &&
-				GATE_BULK=1
+	if [ "${#_idx_paths[@]}" -gt 0 ]; then
+		if ! _present=$(git --literal-pathspecs ls-files -z -- "${_idx_paths[@]}" | tr '\0' '\n') ||
+			! _dirty=$(git --literal-pathspecs diff --name-only --no-renames -z -- "${_idx_paths[@]}" | tr '\0' '\n'); then
+			echo "hash-drift: git could not read the index for the plugin-managed paths this commit touches — refusing to pass them unchecked" >&2
+			exit 2
 		fi
-		if [ "$GATE_BULK" -eq 1 ]; then
-			GATE_PRESENT="$GATE_PRESENT$_present"$'\n'
-			GATE_DIRTY="$GATE_DIRTY$_dirty"$'\n'
+		IDX_PRESENT="$IDX_PRESENT$_present"$'\n'
+		IDX_DIRTY="$IDX_DIRTY$_dirty"$'\n'
+	fi
+	if [ "${#_push_paths[@]}" -gt 0 ]; then
+		if ! _present=$(git --literal-pathspecs ls-tree -r --name-only -z "$PUSH_REV" -- "${_push_paths[@]}" | tr '\0' '\n') ||
+			! _dirty=$(git --literal-pathspecs diff --name-only --no-renames -z "$PUSH_REV" -- "${_push_paths[@]}" | tr '\0' '\n'); then
+			echo "hash-drift: git could not read $PUSH_REV for the plugin-managed paths this push touches — refusing to pass them unchecked" >&2
+			exit 2
 		fi
+		PUSH_PRESENT="$PUSH_PRESENT$_present"$'\n'
+		PUSH_DIRTY="$PUSH_DIRTY$_dirty"$'\n'
 	fi
 fi
+
+# Consumer path $1 as source $2 (idx | push) holds it, hashed into
+# $gate_hash; rc 1 when that content does not have the path (a deletion).
+_gate_hash() {
+	local present dirty spec
+	if [ "$2" = idx ]; then
+		present=$IDX_PRESENT dirty=$IDX_DIRTY spec=":$1"
+	else
+		present=$PUSH_PRESENT dirty=$PUSH_DIRTY spec="$PUSH_REV:$1"
+	fi
+	_in "$present" "$1" || return 1
+	if _in "$dirty" "$1"; then
+		gate_hash=$(_hash_blob "$spec") || exit 2
+	else
+		gate_hash=$(_hash_file "$1") || exit 2
+	fi
+}
 
 # Single-quote $1 for a copy-pasteable command line.
 _shq() {
@@ -656,50 +705,23 @@ _shq() {
 }
 
 # (#2664) The exact command that resyncs this checkout's mirrors with the
-# baseline release. refresh-from-source.sh copies the files of the checkout it
-# runs from, so it is run from the baseline's own root. The consumer is named
-# when its registry entry's local_path IS this checkout; any other checkout (a
-# linked worktree, say) gets --consumer-path, because --consumer <name> would
-# refresh the registered path instead.
+# baseline release. refresh-from-source.sh copies the files of the checkout
+# it runs from, so it is run from the baseline's own root, and it is pointed
+# at this checkout by path: --consumer <name> only resolves a registered
+# local_path, which is this checkout or a different one (a linked worktree).
 _refresh_command() {
-	local root="" r reg="" n lp name="" target
+	local root=""
 	if [ -x "$PLUGIN_CACHE/scripts/refresh-from-source.sh" ]; then
 		root=$PLUGIN_CACHE
 	elif [ -n "$SELF_ROOT" ] && [ -x "$SELF_ROOT/scripts/refresh-from-source.sh" ] &&
 		{ [ -z "$BASELINE_VER" ] || [ "$(_plugin_version "$SELF_ROOT")" = "$BASELINE_VER" ]; }; then
 		root=$SELF_ROOT
 	fi
-	for r in "$root" "$SELF_ROOT"; do
-		if [ -n "$r" ] && [ -f "$r/.github/consumers.yml" ]; then
-			reg="$r/.github/consumers.yml"
-			break
-		fi
-	done
-	if [ -n "$reg" ] && command -v yq >/dev/null 2>&1; then
-		while IFS=$'\t' read -r n lp; do
-			# shellcheck disable=SC2088 # a literal "~/" from the YAML, expanded by hand
-			case "$lp" in
-			"~/"*) lp="$HOME/${lp#"~/"}" ;;
-			"~") lp=$HOME ;;
-			esac
-			if [ -n "$n" ] && [ -n "$lp" ] && [ -d "$lp" ] &&
-				[ "$(cd "$lp" && pwd -P)" = "$CONSUMER_ROOT_REAL" ]; then
-				name=$n
-				break
-			fi
-		done <<<"$(yq -o=json '.consumers // []' "$reg" 2>/dev/null |
-			jq -r '.[] | [.name // "", .local_path // ""] | @tsv' 2>/dev/null)"
-	fi
-	if [ -n "$name" ]; then
-		target="--consumer $name"
-	else
-		target="--consumer-path $(_shq "$CONSUMER_ROOT")"
-	fi
 	if [ -n "$root" ]; then
-		printf 'cd %s && scripts/refresh-from-source.sh %s' "$(_shq "$root")" "$target"
+		printf 'cd %s && scripts/refresh-from-source.sh --consumer-path %s' "$(_shq "$root")" "$(_shq "$CONSUMER_ROOT")"
 	else
-		printf 'scripts/refresh-from-source.sh %s  (from a claude-workflow-core checkout at v%s)' \
-			"$target" "${BASELINE_VER:-<the pinned version>}"
+		printf 'scripts/refresh-from-source.sh --consumer-path %s  (from a claude-workflow-core checkout at v%s)' \
+			"$(_shq "$CONSUMER_ROOT")" "${BASELINE_VER:-<the pinned version>}"
 	fi
 }
 
@@ -728,29 +750,27 @@ while IFS=$'\t' read -r src_path src_hash; do
 		overridden_count=$((overridden_count + 1))
 		continue
 	fi
-	# Plain --verify: every drift blocks. --gate: only a path the change
-	# touches, read from the content being committed/pushed; drift anywhere
-	# else is reported as an advisory.
+	# Plain --verify: every drift blocks. --gate: a path the change touches
+	# is read from each content the gate checks (above) and blocks on drift
+	# in any of them; drift anywhere else is reported as an advisory.
 	blocking=1
-	if [ "$GATE" -eq 1 ] && _touched "$consumer_path"; then
-		if [ "$GATE_BULK" -eq 1 ]; then
-			case "$GATE_PRESENT" in
-			*$'\n'"$consumer_path"$'\n'*) ;;
-			*)
-				# Not in what is committed/pushed (e.g. deleted) — not drift.
-				missing_count=$((missing_count + 1))
-				continue
-				;;
-			esac
-			case "$GATE_DIRTY" in
-			*$'\n'"$consumer_path"$'\n'*) local_hash=$(_hash_blob "$GATE_REV:$consumer_path") ;;
-			*) local_hash=$(_hash_file "$consumer_path") ;;
-			esac
-		elif [ "$(git cat-file -t "$GATE_REV:$consumer_path" 2>/dev/null)" != "blob" ]; then
+	local_hash=""
+	_gated=0
+	if [ "$GATE" -eq 1 ]; then
+		for _src in idx push; do
+			_gate_touches "$_src" "$consumer_path" || continue
+			_gated=1
+			_gate_hash "$consumer_path" "$_src" || continue
+			if [ -z "$local_hash" ] || [ "$gate_hash" != "$src_hash" ]; then
+				local_hash=$gate_hash
+			fi
+		done
+	fi
+	if [ "$_gated" -eq 1 ]; then
+		if [ -z "$local_hash" ]; then
+			# Not in what is committed/pushed (e.g. deleted) — not drift.
 			missing_count=$((missing_count + 1))
 			continue
-		else
-			local_hash=$(_hash_blob "$GATE_REV:$consumer_path")
 		fi
 	else
 		if [ ! -f "$consumer_path" ]; then

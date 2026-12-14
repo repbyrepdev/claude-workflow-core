@@ -139,26 +139,23 @@ On round N>1 the launcher's agent line becomes `[RESUME] SendMessage to=<agentId
 - Install a shim via `scripts/bootstrap-repo.sh` (current shim coverage is partial — Sub 13 #151 expands the bootstrap to install this dispatcher).
 - Or symlink / copy the plugin's `hooks/post-commit-ship-cycle.sh` to `.claude/hooks/post-commit-ship-cycle.sh` manually.
 
-Once that's in place, wire the git post-commit hook one-time per clone:
+Once that's in place, wire the git post-commit hook one-time per clone with the installer:
 
 ```bash
-# Ask git where hooks live: in a linked worktree .git is a file and hooks are
-# in the common dir; core.hooksPath moves them (#2667).
-HOOKS_DIR=$(git rev-parse --git-path hooks)
-mkdir -p "$HOOKS_DIR"
-# If the post-commit hook is new, write the file with shebang first.
-# (When appending to an existing hook, skip this — `cat >>` keeps the
-# existing shebang.)
-[ -e "$HOOKS_DIR/post-commit" ] || printf '#!/bin/bash\n' > "$HOOKS_DIR/post-commit"
-cat >> "$HOOKS_DIR/post-commit" <<'EOF'
-REPO_ROOT=$(git rev-parse --show-toplevel)
-[ -x "$REPO_ROOT/.claude/hooks/post-commit-ship-cycle.sh" ] && \
-  "$REPO_ROOT/.claude/hooks/post-commit-ship-cycle.sh" || true
-EOF
-chmod +x "$HOOKS_DIR/post-commit"
+.claude/skills/ship-pr-cycle/run.sh install-hook
 ```
 
-The `[ -x ... ] && ... || true` guard intentionally no-ops when the dispatcher is absent — so the git post-commit hook is safe to install even before the dispatcher shim lands. Once the shim is in place, every `git commit` fires `ship-pr-cycle.sh resume` detached. Logs to `.claude/logs/ship-cycle-resume.jsonl` + `.claude/logs/ship-cycle-resume-<sha-prefix-8>.log` (SHA truncated to 8 chars via `head -c 8` in post-commit-ship-cycle.sh — chosen for log-filename brevity, not the `--short` default of 7).
+It asks git where this clone's hooks live (`_lib/git-hooks-dir.sh`: a linked worktree's are in the common dir, and `core.hooksPath` moves them, #2667) and REFUSES a directory outside the repository. A global or system `core.hooksPath` is one: every repo on the machine runs its hooks from there, so a hook written into it would fire `.claude/hooks/post-commit-ship-cycle.sh` in whichever repo commits. The installer is idempotent and keeps an existing hook: the wiring is appended (before the hook's `exit 0` when it has one), and a symlinked hook is wrapped so its target still runs. A hook with more than one `exit 0` is refused rather than guessed at; add this block to that file by hand, ahead of the `exit 0` that should end it:
+
+```bash
+# ship-pr-cycle: post-commit-ship-cycle.sh wiring (#735)
+SHIP_CYCLE_HOOK="$(git rev-parse --show-toplevel)/.claude/hooks/post-commit-ship-cycle.sh"
+[ -x "$SHIP_CYCLE_HOOK" ] && "$SHIP_CYCLE_HOOK" || true
+```
+
+Keep the marker comment and the `"$SHIP_CYCLE_HOOK"` call: they are what `install-hook` checks, so a later run never adds a second copy.
+
+Either way the wiring no-ops when the dispatcher is absent — so the git post-commit hook is safe to install even before the dispatcher shim lands. Once the shim is in place, every `git commit` fires `ship-pr-cycle.sh resume` detached. Logs to `.claude/logs/ship-cycle-resume.jsonl` + `.claude/logs/ship-cycle-resume-<sha-prefix-8>.log` (SHA truncated to 8 chars via `head -c 8` in post-commit-ship-cycle.sh — chosen for log-filename brevity, not the `--short` default of 7).
 
 ## Convergence cap
 
@@ -168,7 +165,12 @@ The `[ -x ... ] && ... || true` guard intentionally no-ops when the dispatcher i
 
 The pin is **CR-anchored**: taken on the first resolve that has heard from CR, and deferred before that. CR is the dominant signal — Phase 0.5 is a prefilter — and `cr-local-review.jsonl` is written only from the `phase2` stage, while `_scaler_rounds` is also called from the `phase1` handler, which runs earlier. Pinning there froze the whole budget (both phases read the same pin) from prefilter data alone: a clean prefilter pinned `all-clean rounds=1`, and CR returning 13 findings afterwards found the Phase-2 cap already spent. A genuine 0-finding CR round **is** informed and does pin.
 
-- `--repin` — deliberately re-resolve a pinned branch. Audit-logged to `.claude/logs/pipeline-skip.jsonl` alongside the other audited escapes; set `PHASE1_REPIN_REASON="..."` to record why. If the existing pin cannot be removed, the cap is left UNCHANGED and nothing is logged — an audit row for a change that did not happen is worse than none.
+- `--repin` — deliberately re-resolve a pinned branch from the current signals. Audit-logged to `.claude/logs/pipeline-skip.jsonl` (gate `phase1-scaler-repin`) alongside the other audited escapes; set `PHASE1_REPIN_REASON="..."` to record why. Nothing is removed up front: the replacement pin is STAGED in a temp file beside the old one, the audit row is appended, and only then does one rename SWAP it in. Each outcome shows on the REASON line:
+  - **CR has not reported** for this branch (`cr_ran=0`: no complete review of a branch commit in the last 50 rows of `cr-local-review.jsonl`, which a busy shared log can roll a branch out of) — refused, `pin=repin-deferred-no-cr`. The pin is untouched and nothing is logged.
+  - **The replacement cannot be staged** (pin dir unwritable) — `pin=repin-failed`. The pin is untouched and nothing is logged.
+  - **The audit row cannot be appended** — refused, `pin=repin-audit-failed`: an unlogged cap change is what audit-logging rules out. The staged pin is discarded; the cap is unchanged.
+  - **The rename fails after the row was appended** (e.g. a shared `PHASE1_SCALER_PIN_DIR` where another user owns the old pin) — `pin=repin-failed`. The cap is UNCHANGED, but the logged row overstates: it records a re-pin that did not happen. This is the one window left; swapping before logging would trade it for an unlogged change instead.
+  - **Success** — `repinned=1`, and the new pin is what every later call reads.
 - `PHASE1_REPIN_REASON` — the rationale recorded by `--repin` (defaults to `unstated`).
 - `PHASE1_SCALER_PIN_DIR` — relocate pin state (shared checkout, read-only tree). Defaults to `.claude/.session-state/phase1-scaler/`.
 - `PHASE1_ROUNDS` still overrides everything; `PHASE1_MIN_ROUNDS` and the sensitive-path floor still apply **upward** over a pin — it bounds growth, it does not grant permission to review less.

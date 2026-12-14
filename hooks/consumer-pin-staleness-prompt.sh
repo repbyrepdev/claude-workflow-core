@@ -47,11 +47,21 @@ fi
 
 top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -n "$top" ] || exit 0
-# Only a consumer, i.e. a repo that pins the plugin, is checked — and only a
-# consumer gets the state below. The repo-line shape is the check's own; it
-# decides whether the pin is stale.
-grep -qE '^[[:space:]]*-?[[:space:]]*repo:[[:space:]]*.*repbyrepdev/claude-workflow-core(\.git)?[[:space:]]*$' \
-	"$top/.pre-commit-config.yaml" 2>/dev/null || exit 0
+[ -f "$top/.pre-commit-config.yaml" ] || exit 0
+# Only a consumer, i.e. a repo whose config names the plugin, is checked — and
+# only a consumer gets the state below. Named is decided by the shared pin
+# reader the check itself uses (_lib/resolve-plugin-pin.sh): an entry whose
+# rev: cannot be located still counts, so the check can report it.
+pin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/resolve-plugin-pin.sh"
+[ -r "$pin_lib" ] || exit 0
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$pin_lib" 2>/dev/null || exit 0
+loc_rc=0
+plugin_pin_locate "$top/.pre-commit-config.yaml" >/dev/null 2>&1 || loc_rc=$?
+case "$loc_rc" in
+0 | 3) ;;
+*) exit 0 ;;
+esac
 
 # Session ids come from the payload: slugged so one cannot leave the state
 # dir, plus a checksum because the slug is many-to-one.

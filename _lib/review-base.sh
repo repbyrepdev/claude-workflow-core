@@ -4,19 +4,31 @@
 #
 # (#2665) SSOT for "where does this branch's review scope start?"
 #
-# WHY THIS EXISTS. Every reader of "this branch's changes" — the Phase 1
-# launcher and agent prompt, the Phase 0.5 prefilters, the ship-cycle round
-# counters, the lint gate, test-touched, the prove-yourself commit gate —
-# computed it against the LOCAL base ref: `git diff main..HEAD`,
-# `git rev-list main..HEAD`. After a squash merge and a rebase onto
-# origin/main, local main is stale. It predates the squash commit the
-# branch now sits on, so `main..HEAD` pulled already-merged files into the
-# review scope, and the agents reviewed someone else's finished PR.
+# WHY THIS EXISTS. Every reader of "this branch's changes" computed it
+# against the LOCAL base ref: `git diff main..HEAD`, `git rev-list
+# main..HEAD`. After a squash merge and a rebase onto origin/main, local main
+# is stale. It predates the squash commit the branch now sits on, so
+# `main..HEAD` pulled already-merged files into the review scope, and the
+# agents reviewed someone else's finished PR.
 #
 # Two-dot diffs had a second defect of the same kind: `git diff A..B` is
 # `git diff A B`, a tree compare. When A moved on after the fork point, the
 # diff also carried the inverse of every commit A gained. The merge-base is
 # the only point that means "where this branch started".
+#
+# READERS, each resolving its base here:
+#   hooks/phase1-launcher.sh, _lib/phase1-agent-prompt.sh  the Phase 1 scope and prompt
+#   hooks/list-phase1-agents.sh, hooks/list-agent-files.sh which agents, on which files
+#   hooks/_phase1-collect-logs.sh                          this branch's review rounds
+#   hooks/phase0.5-{copilot,codex,gemini}-prefilter.sh     the prefilter diff
+#   hooks/phase1-scaler.sh                                 the sensitive-path floor
+#   scripts/ship-pr-cycle.sh (_review_base)                the phase-1 and phase-2 round
+#                                                          counts, the branch-ready count
+#   _lib/cr-phase2-coverage.sh                             the phase-2 graduation scope
+#   hooks/pre-push-pipeline-gate.sh                        the pushed diff (size tier, bats)
+#   hooks/lint-gate-bash.sh                                the files that must lint clean
+#   scripts/test-touched.sh                                the suites that route
+#   _lib/prove-yourself-scope.sh                           the records that count
 #
 # RESOLUTION. The scope starts at merge-base(<head>, R), where R is the
 # freshest ref available for the base name:
@@ -34,7 +46,6 @@
 # that `git pull` updates through the same fetch.
 #
 # API (each takes an optional repo dir, default the cwd):
-#   review_base_ref <base> [dir]         echoes R; rc 1 when nothing resolves
 #   review_base_sha <base> [dir] [head]  echoes merge-base(<head>, R) as a
 #                                        full sha; rc 1 when R or the
 #                                        merge-base cannot be resolved
@@ -49,10 +60,16 @@
 #                                        <base> unchanged, so the caller's
 #                                        own validation and error text still
 #                                        apply.
-# review_base_ref/_sha print nothing on rc 1, so
+# review_base_sha prints nothing on rc 1, so
 # `x=$(review_base_sha main) || x=main` keeps a caller's old behaviour.
+#
+# R itself is PRIVATE: _review_base_ref below. R is the remote-tracking TIP,
+# not a point to diff from — `git diff "$(_review_base_ref main)"..HEAD` is
+# the two-dot tree compare described above — and the public name it used to
+# have sat one letter from review_base_rev.
 
-review_base_ref() {
+# Echoes R; rc 1, printing nothing, when nothing resolves.
+_review_base_ref() {
 	local base="${1:-main}" dir="${2:-.}" up=""
 	# show-ref --verify takes an exact ref name and no rev syntax.
 	if git -C "$dir" show-ref --verify --quiet "refs/remotes/origin/$base" 2>/dev/null; then
@@ -75,7 +92,7 @@ review_base_ref() {
 
 review_base_sha() {
 	local base="${1:-main}" dir="${2:-.}" head="${3:-HEAD}" ref="" mb=""
-	ref=$(review_base_ref "$base" "$dir") || return 1
+	ref=$(_review_base_ref "$base" "$dir") || return 1
 	mb=$(git -C "$dir" merge-base "$head" "$ref" 2>/dev/null) || return 1
 	[ -n "$mb" ] || return 1
 	printf '%s\n' "$mb"

@@ -23,9 +23,12 @@ setup() {
 		echo "FATAL: mktemp failed" >&2
 		return 1
 	}
+	# `-b main`: with no main, scoping takes its ancestry fallback (and
+	# WARNs), so a bare `git init` would make the scope arm under test
+	# depend on the host's init.defaultBranch.
 	(
 		cd "$TEST_TMP" || exit 1
-		git init -q
+		git init -q -b main
 		git config user.email t@t.t
 		git config user.name t
 		git commit -q --allow-empty -m seed
@@ -228,6 +231,76 @@ _run_gate() {
 		return 1
 	}
 	[[ $output == *graduated* ]]
+}
+
+# ---- #2665: "could not tell" refuses ---------------------------------------
+# When scope cannot be determined the gate must refuse. Counting zero, or
+# counting everything, would each answer a question nobody could answer.
+
+@test "#2665: an unreadable ledger refuses the commit rather than counting (exit 1)" {
+	# check-commit (stubbed) passes, so this is the gate's OWN scope call.
+	# A record that would cover the round if it were counted.
+	_seed_round 1
+	_seed_cover 1
+	# A directory where the tracked ledger should be: jq cannot read it.
+	mkdir -p "$TEST_TMP/.claude/audit/prove-yourself.jsonl"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "an unreadable ledger did not refuse (rc $status): $output"
+		return 1
+	}
+	# The refusal, not a coverage gap. A `|| true` on the scope call would
+	# count zero records and block with the coverage message instead.
+	[[ $output == *"could not determine which records belong to this branch"* ]] || {
+		echo "blocked, but not by the scope refusal: $output"
+		return 1
+	}
+	[ -z "$(find "$TEST_TMP/.claude/.session-state/phase-graduation" -name '*.json' 2>/dev/null)" ]
+}
+
+@test "#2665: a missing scope lib refuses the commit (exit 1)" {
+	# A copy of the gate with no _lib/ beside it.
+	mkdir -p "$TEST_TMP/plug/pre-commit-hooks"
+	cp "$SCRIPT" "$TEST_TMP/plug/pre-commit-hooks/prove-yourself-gate.sh"
+	_seed_round 1
+	_seed_cover 1
+	run bash -c "cd '$TEST_TMP' && PROVE_YOURSELF_SKILL='$STUB' bash '$TEST_TMP/plug/pre-commit-hooks/prove-yourself-gate.sh'"
+	[ "$status" -eq 1 ] || {
+		echo "a missing scope lib did not refuse (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"prove-yourself-scope.sh — this branch's coverage cannot be counted, refusing"* ]]
+}
+
+# ---- covers_count that is not an integer -----------------------------------
+# check-commit does not type-check covers_count. Without the integer guard,
+# `[ 1.5 -lt 1 ]` errors inside the `if`, skips the block, and the commit
+# graduates. An unreadable count is no coverage.
+
+@test "a fractional covers_count counts as no coverage (BLOCKED)" {
+	_seed_round 1
+	printf '{"source":"phase1","covers_count":1.5,"ts":"2020-01-02T00:00:00Z","branch":"%s"}\n' "$BRANCH" \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/fraction.json"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "a covers_count of 1.5 let the commit through (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"Prove-yourself records cover: 0"* ]] || return 1
+	[ -z "$(find "$TEST_TMP/.claude/.session-state/phase-graduation" -name '*.json' 2>/dev/null)" ]
+}
+
+@test "a string covers_count counts as no coverage (BLOCKED)" {
+	_seed_round 1
+	printf '{"source":"phase1","covers_count":"2","ts":"2020-01-02T00:00:00Z","branch":"%s"}\n' "$BRANCH" \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/string.json"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "a covers_count of \"2\" let the commit through (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"Prove-yourself records cover: 0"* ]] || return 1
+	[ -z "$(find "$TEST_TMP/.claude/.session-state/phase-graduation" -name '*.json' 2>/dev/null)" ]
 }
 
 @test "a round with zero findings passes without graduating" {

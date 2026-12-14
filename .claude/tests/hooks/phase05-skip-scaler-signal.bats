@@ -7,8 +7,9 @@
 # vouched for the diff); (3) codex/gemini hard-failed on absent CLI while
 # copilot skipped. The resolver roots itself at the tree containing _lib/,
 # so a scratch copy of the plugin tree controls every path without mocking.
-
-load ../review-base-fixture
+# The prefilters' diff base (#2665: the merge-base with origin/main, not a
+# stale local main) is tested with the other readers of that contract, in
+# review-scope-stale-main.bats.
 
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
@@ -308,83 +309,66 @@ _assert_emit_failure_leaves_no_skip_row() { # $1 = cli
 
 @test "#2665: the absent-CLI skip row is likewise written only after its [] is emitted" {
 	# _lib/phase05-dedupe.sh::phase05_emit_skip_and_exit, the shared
-	# absent-CLI exit. codex/gemini are absent from $BIN.
-	local cli log="$WORK/.claude/logs/phase0.5-run.jsonl"
-	for cli in codex gemini; do
+	# absent-CLI exit. codex/gemini are absent from $BIN. Copilot's own
+	# equivalent is its absent-helper exit (skipped-no-copilot-helper): no
+	# helper is installed until _arm_cli writes one.
+	local cli st reached log="$WORK/.claude/logs/phase0.5-run.jsonl"
+	for cli in codex gemini copilot; do
+		case "$cli" in
+		copilot)
+			st=skipped-no-copilot-helper
+			reached="helper absent"
+			;;
+		*)
+			st="skipped-no-$cli-cli"
+			reached="CLI absent"
+			;;
+		esac
 		rm -f "$log"
 		run bash -c "cd '$WORK' && PATH='$BIN:/usr/bin:/bin' bash '$TREE/hooks/phase0.5-$cli-prefilter.sh' >&-"
 		[ "$status" -ne 0 ] || {
 			echo "$cli: an absent-CLI skip whose [] could not be written exited 0"
 			return 1
 		}
-		if [ -f "$log" ] && grep -q "\"status\":\"skipped-no-$cli-cli\"" "$log"; then
-			echo "$cli: skipped-no-$cli-cli was logged although its [] was never emitted:"
+		# Reached THAT exit, not an earlier failure that also logs nothing.
+		case "$output" in *"$reached"*) ;; *)
+			echo "$cli: never reached its absent-CLI exit: $output"
+			return 1
+			;;
+		esac
+		if [ -f "$log" ] && grep -q "\"status\":\"$st\"" "$log"; then
+			echo "$cli: $st was logged although its [] was never emitted:"
 			cat "$log"
 			return 1
 		fi
 	done
 }
 
-@test "#2665: every prefilter diffs from the merge-base, not a stale local main" {
-	# After a squash merge + rebase onto origin/main, `main..HEAD` carried
-	# the merged PR's a.txt into the prompt alongside this branch's b.txt.
-	mkdir -p "$TEST_TMP/rb"
-	review_base_fixture "$TEST_TMP/rb" || return 1
-	local w="$RB_REPO"
-	mkdir -p "$w/.claude" "$w/.codex" "$w/.gemini" "$w/.claude/scripts/copilot"
-	cp "$REPO_ROOT/.claude/review-config.yml" "$w/.claude/review-config.yml"
-	printf '# stub codex config\n' >"$w/.codex/config.toml"
-	printf '# stub deny policy\n' >"$w/.gemini/policy.toml"
-	# Each CLI stub records the prompt it was handed, then answers [].
-	cat >"$BIN/codex" <<EOF
-#!/bin/sh
-out=""
-while [ "\$#" -gt 0 ]; do
-	case "\$1" in
-	--output-last-message) out="\$2"; shift 2 ;;
-	--) printf '%s' "\$2" >"$TEST_TMP/prompt-codex.txt"; shift 2 ;;
-	*) shift ;;
-	esac
-done
-[ -n "\$out" ] && echo "[]" >"\$out"
-exit 0
-EOF
-	cat >"$BIN/gemini" <<EOF
-#!/bin/sh
-printf '%s\n' "\$@" >"$TEST_TMP/prompt-gemini.txt"
-echo "[]"
-EOF
-	cat >"$w/.claude/scripts/copilot/try-free.sh" <<EOF
-#!/bin/bash
-printf '%s' "\$1" >"$TEST_TMP/prompt-copilot.txt"
-echo "[]"
-EOF
-	# macOS ships no `timeout`; drop the duration and exec the command.
-	printf '#!/bin/sh\nshift\nexec "$@"\n' >"$BIN/timeout"
-	chmod +x "$BIN/codex" "$BIN/gemini" "$BIN/timeout" "$w/.claude/scripts/copilot/try-free.sh"
-	printf '#!/bin/sh\necho code-reviewer\n' >"$TREE/hooks/list-phase1-agents.sh"
-	chmod +x "$TREE/hooks/list-phase1-agents.sh"
-	local cli prompt
+@test "#2665: the no-agents-matched skip row is likewise written only after its [] is emitted" {
+	# skipped-no-agents-matched-diff (list-phase1-agents.sh named no agent
+	# for this diff) is another run-level row phase0.5-before-{cr,phase1}.sh
+	# accept as proof of a run, written at its own exit in each prefilter.
+	local cli log="$WORK/.claude/logs/phase0.5-run.jsonl"
 	for cli in copilot codex gemini; do
-		run bash -c "cd '$w' && PATH='$BIN:/usr/bin:/bin' bash '$TREE/hooks/phase0.5-$cli-prefilter.sh'"
-		[ "$status" -eq 0 ] || {
-			echo "$cli prefilter failed: $output"
+		_arm_cli "$cli"
+		# No agent at all for this diff, in place of _arm_cli's list.
+		printf '#!/bin/sh\nexit 0\n' >"$TREE/hooks/list-phase1-agents.sh"
+		rm -f "$log"
+		run bash -c "cd '$WORK' && PATH='$BIN:/usr/bin:/bin' bash '$TREE/hooks/phase0.5-$cli-prefilter.sh' >&-"
+		[ "$status" -ne 0 ] || {
+			echo "$cli: a no-agents skip whose [] could not be written exited 0"
 			return 1
 		}
-		prompt=$(cat "$TEST_TMP/prompt-$cli.txt") || return 1
-		case "$prompt" in
-		*b.txt*) ;;
-		*)
-			echo "$cli: this branch's b.txt is missing from the prompt"
+		case "$output" in *"returned no agents for diff"*) ;; *)
+			echo "$cli: never reached its no-agents exit: $output"
 			return 1
 			;;
 		esac
-		case "$prompt" in
-		*a.txt*)
-			echo "$cli: a.txt, already squash-merged on origin/main, was sent for review"
+		if [ -f "$log" ] && grep -q '"status":"skipped-no-agents-matched-diff"' "$log"; then
+			echo "$cli: skipped-no-agents-matched-diff was logged although its [] was never emitted:"
+			cat "$log"
 			return 1
-			;;
-		esac
+		fi
 	done
 }
 
@@ -551,7 +535,7 @@ _log_cr() { # $1=findings count for the latest CR entry
 	# #2568: current-writer shape (complete stamped since #2544). The field is
 	# not load-bearing for the count asserted here — an incomplete row floors
 	# at the same value — but it is what lets the scaler treat a row as this
-	# branch's CR report (#1199), so the fixture models the writer that exists.
+	# branch's CR report (plex_arr_media_stack#1199), so the fixture models the writer that exists.
 	printf '{"sha":"%s","findings":4,"complete":true}\n' "$sha" >>"$WORK/.claude/logs/cr-local-review.jsonl"
 	_scaler
 	[ "$status" -eq 0 ]

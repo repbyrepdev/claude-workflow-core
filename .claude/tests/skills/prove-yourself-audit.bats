@@ -23,9 +23,12 @@ setup() {
 		echo "FATAL: mktemp failed" >&2
 		return 1
 	}
+	# `-b main`: with no main, check-commit's scoping takes its ancestry
+	# fallback (and WARNs), so a bare `git init` would make the scope arm
+	# under test depend on the host's init.defaultBranch.
 	(
 		cd "$TEST_TMP" || exit 1
-		git init -q
+		git init -q -b main
 		git config user.email t@t.t
 		git config user.name t
 		git commit -q --allow-empty -m seed
@@ -328,6 +331,58 @@ _legacy_fix() {
 		return 1
 	}
 	[[ $output == *"Not this branch's:   1"* ]]
+}
+
+# ---- #2665: "could not tell" refuses ---------------------------------------
+# Each fixture holds a VALID record of this branch. Were a scope failure read
+# as "no records in scope", check-commit would validate an empty set and pass.
+
+@test "#2665: an unreadable ledger refuses: audit rc 2, check-commit blocks" {
+	cd "$TEST_TMP" || return 1
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || return 1
+	# A directory where the tracked ledger should be: jq cannot read it.
+	rm -f .claude/audit/prove-yourself.jsonl
+	mkdir .claude/audit/prove-yourself.jsonl
+	run "$SKILL" audit
+	[ "$status" -eq 2 ] || {
+		echo "audit: expected rc 2 (could not tell), got $status: $output"
+		return 1
+	}
+	[[ $output == *"could not determine which prove-yourself records belong to this branch"* ]] || return 1
+	# check-commit maps every audit failure to its BLOCK rc, 1.
+	run "$SKILL" check-commit
+	[ "$status" -eq 1 ] || {
+		echo "check-commit did not refuse an unreadable ledger (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"could not determine which prove-yourself records belong to this branch"* ]]
+}
+
+@test "#2665/#2643: with no lib reachable, check-commit and record-fix refuse" {
+	cd "$TEST_TMP" || return 1
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || return 1
+	# A copy of the skill with no _lib/ beside it, run in a repo with none
+	# either, so every place _resolve_lib looks comes up empty.
+	local copy="$TEST_TMP/plug/skills/prove-yourself-audit/run.sh"
+	mkdir -p "$(dirname "$copy")"
+	cp "$SKILL" "$copy"
+	chmod +x "$copy"
+	run "$copy" check-commit
+	[ "$status" -eq 1 ] || {
+		echo "check-commit without the scope lib did not refuse (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"cannot read _lib/prove-yourself-scope.sh"* ]] || return 1
+	run "$copy" record-fix --finding-id t2 --finding-text "another finding" \
+		--fix-summary "s" --retest-cmd "true" --retest-rc 0 \
+		--source phase1 --confidence 5
+	[ "$status" -eq 2 ] || {
+		echo "record-fix without the stage-findings lib did not refuse (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"cannot read _lib/stage-findings.sh"* ]]
 }
 
 @test "audit passes a record written by the current recorder" {

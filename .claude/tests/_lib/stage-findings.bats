@@ -182,6 +182,102 @@ _load() {
 	}
 }
 
+@test "phase0.5: a jq failure on the skip-only status scan is 'unknown', not a skip-only 0" {
+	# The fallback's status read must keep jq's exit status. A dead jq that
+	# read as "no rows" or "only skips" would turn into a clean 0.
+	_load
+	printf '{"ts":"t","sha":"dddd888","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large"}\n' \
+		>"$WORK/.claude/logs/phase0.5-run.jsonl"
+	# The same sha with a working jq: a real skip-only 0, so the failure
+	# below is what changes the answer.
+	run _stage_findings_count "$WORK" phase0.5 dddd888
+	[ "$status" -eq 0 ] || {
+		echo "precondition: skip-only sha gave rc $status: $output"
+		return 1
+	}
+	[ "$output" = "0" ] || {
+		echo "precondition: expected 0, got '$output'"
+		return 1
+	}
+	# A jq that fails ONLY the status scan; every other call is the real jq.
+	local real_jq
+	real_jq=$(command -v jq) || return 1
+	mkdir -p "$WORK/shim"
+	cat >"$WORK/shim/jq" <<EOF
+#!/bin/bash
+for a in "\$@"; do
+	case "\$a" in
+	*'(.status // "?")'*)
+		: >'$WORK/shim-fired'
+		exit 5
+		;;
+	esac
+done
+exec '$real_jq' "\$@"
+EOF
+	chmod +x "$WORK/shim/jq"
+	run bash -c "PATH='$WORK/shim':\"\$PATH\"; . '$LIB'; _stage_findings_count '$WORK' phase0.5 dddd888"
+	[ -f "$WORK/shim-fired" ] || {
+		echo "the shim never saw the status scan, so this test exercised nothing (output: $output)"
+		return 1
+	}
+	[ "$output" = "unknown" ] || {
+		echo "a jq failure on the status scan read as '$output'"
+		return 1
+	}
+	[ "$status" -eq 2 ]
+}
+
+@test "phase0.5: an empty or newline-ended status is not a skip, even as the last row" {
+	# Neither is a run-level skip. Both used to print an empty line that the
+	# reader counted as a non-skip status. Read through a command
+	# substitution, a trailing empty line is stripped, so the row would
+	# vanish and the sha would read as skip-only 0.
+	_load
+	{
+		printf '{"ts":"t","sha":"dddd999","phase":"0.5","agent":"<all>","findings":0,"status":"skipped-diff-too-large"}\n'
+		printf '{"ts":"t","sha":"dddd999","phase":"0.5","agent":"code-reviewer","findings":3,"status":""}\n'
+		printf '{"ts":"t","sha":"ddddaaa","phase":"0.5","agent":"<all>","findings":0,"status":"skipped-diff-too-large"}\n'
+		printf '{"ts":"t","sha":"ddddaaa","phase":"0.5","agent":"<all>","findings":0,"status":"skipped-no-gemini-cli\\n"}\n'
+	} >"$WORK/.claude/logs/phase0.5-run.jsonl"
+	local s
+	for s in dddd999 ddddaaa; do
+		run _stage_findings_count "$WORK" phase0.5 "$s"
+		[ "$output" = "unknown" ] || {
+			echo "$s: expected unknown, got '$output'"
+			return 1
+		}
+		[ "$status" -eq 2 ] || {
+			echo "$s: expected rc 2, got $status"
+			return 1
+		}
+	done
+}
+
+@test "phase0.5: the skip-only fallback answers under 'set -euo pipefail'" {
+	# grep -c exits 1 when it counts nothing, which is the skip-only case.
+	# Under the caller's pipefail that status must not leak out as a failure.
+	{
+		printf '{"ts":"t","sha":"ddddbbb","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large"}\n'
+		printf '{"ts":"t","sha":"ddddccc","phase":"0.5","agent":"code-reviewer","findings":4,"status":"ok"}\n'
+	} >"$WORK/.claude/logs/phase0.5-run.jsonl"
+	run bash -c "set -euo pipefail; . '$LIB'; _stage_findings_count '$WORK' phase0.5 ddddbbb"
+	[ "$status" -eq 0 ] || {
+		echo "skip-only sha exited $status under pipefail: $output"
+		return 1
+	}
+	[ "$output" = "0" ] || {
+		echo "skip-only sha under pipefail: expected 0, got '$output'"
+		return 1
+	}
+	run bash -c "set -euo pipefail; . '$LIB'; _stage_findings_count '$WORK' phase0.5 ddddccc"
+	[ "$output" = "unknown" ] || {
+		echo "a crashed emit under pipefail read as '$output'"
+		return 1
+	}
+	[ "$status" -eq 2 ]
+}
+
 # ---- phase1: sum the latest round's per-agent rows ------------------------
 # Writer: hooks/review-log.sh, which emits
 # {ts,sha,phase,round,agent,findings,status,diff_hash} — NO finding_id.

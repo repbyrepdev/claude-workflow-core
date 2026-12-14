@@ -78,7 +78,7 @@ if ! git -C "$REPO_ROOT" rev-parse HEAD >/dev/null 2>&1; then
 fi
 
 # Track: files changed on branch + currently modified/staged.
-# Fallback to staged-only when no base resolves.
+# With no resolvable base, only the currently modified/staged files are tracked.
 #
 # (#2665) "Changed on branch" starts at the merge-base with the freshest
 # ref for main (origin/main once fetched), via _lib/review-base.sh. The

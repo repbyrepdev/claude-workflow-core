@@ -350,7 +350,7 @@ _assert_allowed() {
 	esac
 }
 
-@test "a QUOTED global-flag value does not slip the coderabbit guard (#1199)" {
+@test "a QUOTED global-flag value does not slip the coderabbit guard (plex_arr_media_stack#1199)" {
 	# The bare-value class between `coderabbit` and `review` excluded
 	# quotes, so the quoted spelling of the separated-argument case the
 	# #2548 test pins walked straight past the matcher.
@@ -361,7 +361,7 @@ _assert_allowed() {
 	_assert_denied 'coderabbit -c ~/cfg.yaml review'
 }
 
-@test "review GLUED to a separator is still a review: classifier and matcher (#1199)" {
+@test "review GLUED to a separator is still a review: classifier and matcher (plex_arr_media_stack#1199)" {
 	# `review;` failed both the SKILL_WRAPPER classifier and cr_pattern's
 	# space-or-EOL end, so `coderabbit review; :` ran unblocked — with or
 	# without the caller-settable marker. `coderabbit review` takes no
@@ -377,7 +377,7 @@ _assert_allowed() {
 	_assert_denied $'coderabbit review\n:'
 }
 
-@test "the widened coderabbit matcher stops at command boundaries: no new false blocks (#1199)" {
+@test "the widened coderabbit matcher stops at command boundaries: no new false blocks (plex_arr_media_stack#1199)" {
 	# The word run may cross quotes now, but never a control operator: a
 	# `review` that belongs to a DIFFERENT command stays free, as do
 	# subcommands that merely start with the letters.

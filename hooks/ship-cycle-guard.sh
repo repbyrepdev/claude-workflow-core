@@ -124,9 +124,22 @@ fi
 # judged the call against THAT pipeline. A release-gate PR's Phase 1 agents
 # were refused for want of a directive that only the main checkout's own,
 # unrelated feature branch could have emitted (#2659).
+#
+# Only a cwd on a pipeline branch counts as the call's own repo. A cwd on main,
+# a detached HEAD or outside any repo holds no pipeline, and the session can
+# `cd` anywhere, so such a cwd must not opt the call out: it is judged where
+# the session started, as it was before #2659.
+_scg_branch_is_pipeline() { # is HEAD of the repo at $PWD a pipeline branch?
+	case "$(git symbolic-ref --short HEAD 2>/dev/null || true)" in
+	feat/* | chore/* | fix/*) return 0 ;;
+	esac
+	return 1
+}
+_scg_start=$PWD
 _scg_cwd=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
 if [ -n "$_scg_cwd" ] && [ -d "$_scg_cwd" ]; then
 	cd "$_scg_cwd" || deny "cannot enter the payload cwd '$_scg_cwd' — failing closed"
+	_scg_branch_is_pipeline || cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
 fi
 
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
@@ -142,13 +155,9 @@ fi
 # v0.10.0 (#92): is_active_feature_branch + corrupt-state detection
 # unchanged from v0.9.5 — the threat model fix is below this guard.
 _is_active_feature_branch() {
-	local branch repo_root
+	local repo_root
 	repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
-	branch=$(git -C "$repo_root" symbolic-ref --short HEAD 2>/dev/null) || return 1
-	case "$branch" in
-	feat/* | chore/* | fix/*) ;;
-	*) return 1 ;;
-	esac
+	_scg_branch_is_pipeline || return 1
 	local sha state_dir state_file
 	sha=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null) || return 1
 	state_dir="$repo_root/.claude/.session-state/ship-cycle"

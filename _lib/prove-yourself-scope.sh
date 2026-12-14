@@ -57,8 +57,12 @@ unset _prove_scope_lib_dir
 #   rc 0 on success (empty output = no records in scope); rc 2 when an
 #   input cannot be read (jq missing, ledger unreadable, no temp file, git
 #   failing mid-walk). Callers fail closed on rc 2. A ledger LINE that does
-#   not parse is skipped (it can only remove attribution, which removes the
-#   record from coverage too — the safe direction).
+#   not parse is skipped, and so is a row whose covered_sha is not a string.
+#   The record then takes the previous row's covered_sha for its
+#   evidence_path, or no ledger attribution when there is none. That is not
+#   always the safe direction: an older row can name a commit of this
+#   branch where the skipped newest row did not, and bring a legacy record
+#   into scope.
 prove_scope_records() {
 	local root="${1:-}" sdir="${2:-}" head="" br="" mb="" range="" ledger="" lmap=""
 	local f rel info r_br r_sha tab
@@ -79,7 +83,13 @@ prove_scope_records() {
 	# the writers, so (a) simply does not apply there and (b) still does.
 	br=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null) || br=""
 	if [ "$(type -t review_base_sha 2>/dev/null)" = "function" ]; then
-		mb=$(review_base_sha "${BASE_BRANCH:-main}" "$root") || mb=""
+		# The same widening as the lib-missing branch below, so the same
+		# WARN. Silent, it put finished cycles' records back into
+		# check-commit's validation with no hint why (#2665).
+		if ! mb=$(review_base_sha "${BASE_BRANCH:-main}" "$root"); then
+			mb=""
+			echo "prove-yourself-scope: WARN: no merge-base with base branch '${BASE_BRANCH:-main}' (not found locally, shallow clone, or unrelated history) — scoping by ancestry of HEAD alone (wider than this branch). Set BASE_BRANCH if the default branch is not main." >&2
+		fi
 	else
 		echo "prove-yourself-scope: WARN: _lib/review-base.sh not loaded — scoping by ancestry of HEAD alone (wider than this branch)" >&2
 	fi
@@ -88,8 +98,9 @@ prove_scope_records() {
 		range=" $(printf '%s' "$range" | tr '\n' ' ') "
 	fi
 
-	# evidence_path -> covered_sha from the tracked ledger, newest row wins
-	# (a re-recorded finding overwrites its state file and appends a row).
+	# evidence_path -> covered_sha from the tracked ledger, newest usable row
+	# wins (a re-recorded finding overwrites its state file and appends a
+	# row; see the header for what "usable" skips).
 	# Kept in a file and read with --slurpfile: a long-lived ledger passed
 	# with --argjson on every per-record jq would grow toward ARG_MAX.
 	ledger="$root/.claude/audit/prove-yourself.jsonl"

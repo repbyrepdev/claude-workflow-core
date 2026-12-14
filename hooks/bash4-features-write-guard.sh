@@ -89,7 +89,7 @@ bash4_features_exempt_path "$FILE_PATH" && exit 0
 # anyway, and scanning disk-as-is stays fail-safe. Unreadable file or
 # un-enumerable edits = deny (r1 fail-closed standard).
 #
-# Every value spliced into the reconstruction is read BYTE-EXACT (#1199).
+# Every value spliced into the reconstruction is read BYTE-EXACT (plex_arr_media_stack#1199).
 # `$(...)` strips ALL trailing newlines, so a new_string ending in "\n" lost
 # it and glued the next disk line on: `# enabled below\n` in front of a live
 # `mapfile` became the single COMMENT line `# enabled belowmapfile ...`,
@@ -125,7 +125,7 @@ if [ -f "$FILE_PATH" ] && [ "$TOOL" != "Write" ]; then
 			hook_deny "bash4-features-write-guard" "jq failed extracting replace_all during reconstruction — failing closed"
 		fi
 		[ -n "$_old" ] || continue
-		# UNQUOTED right-hand side, deliberately (#1199): bash 3.2 — this
+		# UNQUOTED right-hand side, deliberately (plex_arr_media_stack#1199): bash 3.2 — this
 		# hook's own `#!/bin/bash` — keeps the inner quotes of a
 		# double-quoted `"${v/"$a"/"$b"}"` as literal `"` characters, so every
 		# new_string was spliced in wrapped in quotes and a feature at its

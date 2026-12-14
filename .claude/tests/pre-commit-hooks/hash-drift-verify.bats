@@ -59,10 +59,12 @@ EOF
 # while the Desktop plugin cache has auto-updated to v0.34.307 only.
 _make_clone() { # $1 = dir, $2 = version, $3 = hooks/foo.sh body
 	local root=$1
-	mkdir -p "$root/pre-commit-hooks" "$root/scripts" "$root/hooks" "$root/.claude-plugin" \
+	mkdir -p "$root/pre-commit-hooks" "$root/scripts" "$root/hooks" "$root/_lib" "$root/.claude-plugin" \
 		"$root/.github" "$root/skills/ship-pr-cycle"
 	cp "$SHIM" "$root/pre-commit-hooks/hash-drift-verify.sh"
 	cp "$REPO_ROOT/scripts/hash-drift.sh" "$root/scripts/hash-drift.sh"
+	# The plugin-pin reader hash-drift.sh shares with every pin check (#2664).
+	cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" "$REPO_ROOT/_lib/resolve-plugin-identity.sh" "$root/_lib/"
 	chmod +x "$root/pre-commit-hooks/hash-drift-verify.sh" "$root/scripts/hash-drift.sh"
 	printf '%s\n' "$3" >"$root/hooks/foo.sh"
 	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
@@ -91,6 +93,16 @@ _make_clone() { # $1 = dir, $2 = version, $3 = hooks/foo.sh body
 	run env HASH_DRIFT_PLUGIN_CACHE_BASE="$base" bash -c 'cd "$1" && "$2" 2>&1' _ "$c" "$clone/pre-commit-hooks/hash-drift-verify.sh"
 	[ "$status" -eq 0 ] || return 1
 	[[ $output != *"drifted"* ]] || return 1
+}
+
+@test "the manifest entry is verbose, so a PASSING run still shows the untouched-drift NOTE (#2664)" {
+	# --gate reports drift in untouched mirrors as a NOTE with the refresh
+	# command and exits 0. pre-commit discards the output of a hook that
+	# passes unless the hook sets `verbose: true` — without it that drift,
+	# which used to block, would go unseen.
+	run yq -r '.[] | select(.id == "hash-drift-verify") | .verbose' "$REPO_ROOT/.pre-commit-hooks.yaml"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "true" ]
 }
 
 @test "forwards exit 1 from hash-drift.sh --verify (drift)" {

@@ -35,7 +35,7 @@ _load() {
 @test "stale local main: the scope is the branch's own change, not the merged PR" {
 	review_base_fixture "$TEST_TMP"
 	_load
-	run review_base_ref main "$RB_REPO"
+	run _review_base_ref main "$RB_REPO"
 	[ "$status" -eq 0 ]
 	[ "$output" = "origin/main" ] || {
 		echo "expected origin/main, got '$output'"
@@ -59,7 +59,7 @@ _load() {
 	review_base_fixture "$TEST_TMP"
 	git -C "$RB_REPO" remote remove origin
 	_load
-	run review_base_ref main "$RB_REPO"
+	run _review_base_ref main "$RB_REPO"
 	[ "$status" -eq 0 ]
 	[ "$output" = "main" ]
 	run review_base_sha main "$RB_REPO"
@@ -72,7 +72,7 @@ _load() {
 	git -C "$RB_REPO" remote rename origin upstream
 	git -C "$RB_REPO" branch -q --set-upstream-to=upstream/main main
 	_load
-	run review_base_ref main "$RB_REPO"
+	run _review_base_ref main "$RB_REPO"
 	[ "$status" -eq 0 ]
 	[ "$output" = "upstream/main" ] || {
 		echo "expected the configured upstream, got '$output'"
@@ -88,12 +88,12 @@ _load() {
 	# into origin/HEAD~1, a different commit.
 	git -C "$RB_REPO" remote set-head origin main
 	_load
-	run review_base_ref 'HEAD~1' "$RB_REPO"
+	run _review_base_ref 'HEAD~1' "$RB_REPO"
 	[ "$status" -eq 0 ]
 	[ "$output" = "HEAD~1" ]
-	run review_base_ref "$RB_MB" "$RB_REPO"
+	run _review_base_ref "$RB_MB" "$RB_REPO"
 	[ "$output" = "$RB_MB" ]
-	run review_base_ref origin/main "$RB_REPO"
+	run _review_base_ref origin/main "$RB_REPO"
 	[ "$output" = "origin/main" ]
 }
 
@@ -110,7 +110,7 @@ _load() {
 @test "an unresolvable base is rc 1 with nothing printed" {
 	review_base_fixture "$TEST_TMP"
 	_load
-	run review_base_ref no-such-branch "$RB_REPO"
+	run _review_base_ref no-such-branch "$RB_REPO"
 	[ "$status" -eq 1 ]
 	[ -z "$output" ]
 	run review_base_sha no-such-branch "$RB_REPO"
@@ -162,6 +162,22 @@ _load() {
 	run review_base_rev no-such-branch "$RB_REPO"
 	[ "$status" -eq 0 ]
 	[ "$output" = "no-such-branch" ]
+}
+
+@test "the remote-tracking TIP is private: no public review_base_ref to diff against" {
+	# review_base_ref returned the remote-tracking tip (origin/main), one
+	# letter away from review_base_rev, the diff endpoint — and the natural
+	# misuse, `git diff "$(review_base_ref main)"..HEAD`, is the two-dot tree
+	# compare this lib exists to remove. Nothing outside the lib called it.
+	_load
+	! declare -F review_base_ref >/dev/null || {
+		echo "review_base_ref is still public API"
+		return 1
+	}
+	declare -F _review_base_ref >/dev/null || {
+		echo "the private resolver _review_base_ref is missing"
+		return 1
+	}
 }
 
 @test "usable from a caller running set -euo pipefail" {

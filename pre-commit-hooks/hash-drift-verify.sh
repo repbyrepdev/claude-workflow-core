@@ -22,11 +22,14 @@ set -euo pipefail
 #     manifest entry pinning consumers to vX.Y.Z).
 #   - Runs `--verify --gate` ONLY (#2664). Extra args rejected with exit 2 —
 #     contract is locked-down (use scripts/hash-drift.sh directly for custom
-#     args). --gate compares against the release this clone IS (the pinned
-#     `rev:`), not the auto-updating Desktop cache, and blocks only a commit
-#     or push that touches a drifted plugin-managed file (or moves the pin /
-#     the override list); other drift is printed as an advisory with the
-#     exact refresh-from-source.sh command.
+#     args). The baseline is hash-drift.sh's own choice, made for every
+#     --verify: the release this clone IS (the pinned `rev:`), else that
+#     version's installed cache — not the auto-updating Desktop cache's
+#     newest. --gate only narrows which drift BLOCKS: a commit or push that
+#     touches a drifted plugin-managed file (or moves the pin / the override
+#     list); other drift is printed as an advisory with the exact
+#     refresh-from-source.sh command (shown on a passing run because the
+#     .pre-commit-hooks.yaml entry is `verbose: true`).
 #   - Exit 0 = clean, or drift only outside the change. Exit 1 = drift in
 #     what is being committed/pushed. Exit 2 = shim itself failed (sibling
 #     missing, layout drift, etc.).

@@ -466,7 +466,7 @@ _run_skill() { # $1 = subcommand; PATH is the fixture bin ONLY, HOME is the fixt
 	[ "$output" = "wired" ]
 }
 
-@test "MCP probe: args:false is bad args, not a defaulted [] (#1199)" {
+@test "MCP probe: args:false is bad args, not a defaulted [] (plex_arr_media_stack#1199)" {
 	# `.args // []` treats `false` like an absent key — jq's `//` fires on
 	# false as well as null — so `false` became `[]` and read as wired,
 	# the opposite of the documented bad-args:<t>.
@@ -485,7 +485,7 @@ _run_skill() { # $1 = subcommand; PATH is the fixture bin ONLY, HOME is the fixt
 	[ "$output" = "wired" ]
 }
 
-@test "MCP probe: a NON-STRING .args element is bad args, never wired (#1199)" {
+@test "MCP probe: a NON-STRING .args element is bad args, never wired (plex_arr_media_stack#1199)" {
 	# An array passed the type check, the join then errored on the object
 	# element (rc 5), and `|| args=""` turned that error into "wired". A
 	# number joined cleanly and was never checked at all.
@@ -511,7 +511,7 @@ _run_skill() { # $1 = subcommand; PATH is the fixture bin ONLY, HOME is the fixt
 	assert_output_lacks "MCP:       wired"
 }
 
-@test "MCP probe: a jq failure while joining .args is not 'wired' (#1199)" {
+@test "MCP probe: a jq failure while joining .args is not 'wired' (plex_arr_media_stack#1199)" {
 	# The join's `|| args=""` fallback mapped ANY jq failure there to the
 	# empty string, i.e. the *) wired arm. A jq that fails only on the join
 	# program proves the failure now surfaces as a bad-args state.

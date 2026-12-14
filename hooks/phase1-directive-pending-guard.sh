@@ -464,16 +464,28 @@ fi
 # else is a real approval file); the path may be the canonical relative form or
 # an absolute path ENDING in that exact segment; `..` anywhere is rejected so the
 # segment cannot be reached via traversal; and _cmd_launders_mutation screens
-# separators/pipes/substitutions/redirects. Worst case this admits is creating
-# one empty hash.txt in a skip-approvals dir, and skip-env-approval-gate only
-# ever reads the one under $REPO_ROOT.
+# separators/pipes/substitutions/redirects.
+#
+# LITERAL-SAFE CHARACTERS ONLY in the directory prefix: [A-Za-z0-9._/-], plus
+# the space inside the quotes. The launder screen alone is not enough: it
+# matches the SPELLINGS `$(`, `<(`, backticks and redirects, but zsh (the Bash
+# tool's shell here) evaluates `${(e)…}`, whose argument can be assembled from
+# parts that never spell `$(` — `${(#):-36}` is the character `$`. The prefix
+# used to admit any character but the quote (and, bare, whitespace), so
+# `touch "/${(e)${:-${(#):-36}(git commit -am x)}}/<segment>"` passed every
+# check and ran its command while a directive was pending, and "the worst case
+# is one empty hash.txt" was false. With no `$ { } ( ) \ ~` and no glob
+# character, neither bash nor zsh expands anything in the path, so the worst
+# case really is creating one empty hash.txt in a skip-approvals dir — and
+# skip-env-approval-gate only ever reads the one under $REPO_ROOT. A repo path
+# with any other character takes the relative form, from the repo root.
 #
 # QUOTED or BARE, as two alternatives. The prefix class excluded spaces even
 # inside the quotes, so the gate's own `touch "$APPROVAL_FILE"` was denied for
 # any repo whose path contains a space while the relative form was admitted.
 # A space is legal only inside the quotes — bare, it splits the path into two
 # arguments — and the quotes must pair (the old `"?…"?` took either alone).
-if printf '%s' "$CMD" | grep -qE '^touch[[:space:]]+("(/[^"]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt"|(/[^"[:space:]]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt)[[:space:]]*$' &&
+if printf '%s' "$CMD" | grep -qE '^touch[[:space:]]+("(/[A-Za-z0-9._/ -]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt"|(/[A-Za-z0-9._/-]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt)[[:space:]]*$' &&
 	! printf '%s' "$CMD" | grep -qF '..' &&
 	! _cmd_launders_mutation "$CMD"; then
 	exit 0

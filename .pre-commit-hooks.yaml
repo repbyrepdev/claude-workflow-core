@@ -131,6 +131,10 @@
   entry: pre-commit-hooks/hash-drift-verify.sh
   language: script
   pass_filenames: false
+  # (#2664) A passing run can carry a NOTE: drift in mirrors the change does
+  # not touch, with the refresh command. pre-commit discards a passing hook's
+  # output unless this is set.
+  verbose: true
   stages: [pre-commit, pre-push]
 
 - id: stale-shadow-guard

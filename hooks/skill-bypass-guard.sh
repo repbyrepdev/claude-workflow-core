@@ -129,7 +129,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
 # (Pure function of CMD, so hoisting it changes nothing else.)
 WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" | head -1)
 
-# Where the word `review` ends (#1199): whitespace/EOL OR a control or
+# Where the word `review` ends (plex_arr_media_stack#1199): whitespace/EOL OR a control or
 # redirection character glued to it — `coderabbit review; :`, `review&&`,
 # `review|tee`, `(coderabbit review)`, `review>log`. The old space-or-EOL end
 # missed every glued form, in the classifier just below (so
@@ -391,7 +391,7 @@ fi
 # BLOCK with a stated override, not a false allow, which is the side a
 # fail-closed gate errs on.
 #
-# <value> is a whole shell WORD (#1199): quoted strings and unquoted runs,
+# <value> is a whole shell WORD (plex_arr_media_stack#1199): quoted strings and unquoted runs,
 # concatenated — `'cfg.yaml'`, `"my cfg.yaml"`, `"$HOME/x.yaml"`,
 # `~/cr.yaml`. It was the bare class `[A-Za-z0-9._/-]+`, which has no quote
 # (or `~`, `$`), so `coderabbit -c 'cfg.yaml' review` walked past. Unquoted

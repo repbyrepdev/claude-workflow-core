@@ -14,18 +14,21 @@ set -euo pipefail
 #   scripts/refresh-from-source.sh --files file1,file2        # subset
 #
 # Plugin pin (#2664): when the consumer's .pre-commit-config.yaml pins this
-# plugin (`- repo: https://github.com/repbyrepdev/claude-workflow-core` with
-# its own `rev:` line), a full real run moves that rev to v<plugin.json
-# version> together with the files. Left behind, pre-commit kept running the
-# old hook code and ship-pr-cycle looked for a driver at the old pin. --files
-# (a deliberate subset) leaves the pin and says so; --dry-run reports it.
+# plugin (a `repo:` naming the repository plugin.json records, in any URL
+# form — https, `.git`, SSH — with its own `rev:` line), a full real run moves
+# that rev to v<plugin.json version> together with the files. Left behind,
+# pre-commit kept running the old hook code and ship-pr-cycle looked for a
+# driver at the old pin. The entry is found by _lib/resolve-plugin-pin.sh's
+# plugin_pin_locate, the reader every pin check shares. --files (a
+# deliberate subset) leaves the pin and says so; --dry-run reports it.
 #
 # Exit codes:
 #   0 — refresh succeeded (or dry-run completed)
 #   2 — precondition error (missing yq/jq, consumer not found, bad args,
 #       parse failure on consumers.yml / local-overrides.yml /
 #       .source-hashes.json / .pre-commit-config.yaml, or a plugin pin
-#       whose `rev:` line cannot be located — refused BEFORE copying)
+#       whose `rev:` line cannot be located or safely rewritten — refused
+#       BEFORE copying)
 #   3 — partial failure (some file copies failed mid-cascade — audit log
 #       lists which — or the pin rewrite failed after the copy; consumer
 #       left in inconsistent state, manual recovery required). Takes
@@ -135,6 +138,16 @@ for cmd in yq jq shasum; do
 		exit 2
 	}
 done
+
+# (#2664) The plugin-pin reader every pin check shares; it reads this
+# plugin's repository from plugin.json (resolve-plugin-identity.sh).
+PIN_LIB="$PLUGIN_ROOT/_lib/resolve-plugin-pin.sh"
+[ -r "$PIN_LIB" ] || {
+	echo "refresh-from-source: $PIN_LIB missing — this plugin checkout is incomplete" >&2
+	exit 2
+}
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
 
 # r3 silent-failure-hunter MEDIUM: initialize _in_flight_new BEFORE
 # mktemp + trap registration. If mktemp fails (exit 2 below), the EXIT
@@ -251,68 +264,41 @@ _load_overrides_paths() {
 	fi
 }
 
-# (#2664) The `repo:` a consumer pins this plugin's pre-commit hooks under.
-# Matched exactly, as scripts/hash-drift.sh's pin lookup matches it.
-PLUGIN_REPO_URL="https://github.com/repbyrepdev/claude-workflow-core"
-
-# The plugin rev as the YAML parser reads it from config $1; empty when the
-# config does not pin the plugin. rc 2 (diagnostic printed) on a parse error.
-_plugin_pin_yq() {
-	local out
-	if ! out=$(yq -r ".repos[] | select(.repo == \"$PLUGIN_REPO_URL\") | .rev" "$1" 2>"$yq_err"); then
-		echo "refresh-from-source: yq failed parsing $1:" >&2
-		cat "$yq_err" >&2
-		return 2
-	fi
-	out=$(printf '%s\n' "$out" | head -1)
-	[ "$out" = "null" ] && out=""
-	printf '%s' "$out"
+# (#2664) Write config $1 to file $5 with the value on line $2 — the plugin's
+# rev: line, read as $3 — changed to $4, keeping its indentation, quotes and
+# trailing comment. Then check the result two ways: plugin_pin_locate must
+# read $4 on that same line, and the YAML parser must see exactly one entry
+# changed — its rev: $3 → $4, its repo: one plugin_pin_names accepts. The
+# locator reads lines, so a layout it could misread (a tagged value, a `rev:`
+# inside a block scalar) fails the parser's half and is refused, never
+# misedited. (No YAML line numbers: yq counts them from the end of a leading
+# comment.) rc 1 on any failure.
+_pin_rewrite_to() {
+	local cfg=$1 ln=$2 old=$3 rev=$4 out=$5 got pairs before after repo
+	pairs='[(.repos // [])[] | [((.repo // "") | tostring), ((.rev // "") | tostring)]]'
+	sed -E "${ln}s/^([[:space:]]*rev:[[:space:]]*[\"']?)[^\"'[:space:]#]+/\\1${rev}/" "$cfg" >"$out" || return 1
+	got=$(plugin_pin_locate "$out" 2>/dev/null) || return 1
+	[ "$got" = "$ln"$'\t'"$rev" ] || return 1
+	before=$(yq -o=json -I=0 "$pairs" "$cfg" 2>/dev/null) || return 1
+	after=$(yq -o=json -I=0 "$pairs" "$out" 2>/dev/null) || return 1
+	repo=$(jq -nr --argjson b "$before" --argjson a "$after" --arg o "$old" --arg n "$rev" '
+		[range($b | length) | select($b[.] != $a[.])] as $d
+		| if ($a | length) == ($b | length) and ($d | length) == 1
+			and $b[$d[0]][1] == $o and $a[$d[0]][1] == $n
+			and $b[$d[0]][0] == $a[$d[0]][0]
+		then $b[$d[0]][0] else empty end' 2>/dev/null) || return 1
+	[ -n "$repo" ] && plugin_pin_names "$repo"
 }
 
-# "<line number><TAB><value>" of the `rev:` line inside the plugin's `repo:`
-# block of config $1 (value without quotes or trailing comment); nothing when
-# no such line exists. Only a line-oriented locator: the caller accepts it
-# only when the value agrees with _plugin_pin_yq, so a layout this does not
-# understand (a flow mapping, rev: before repo:) is refused, never misedited.
-_plugin_pin_rev_line() {
-	awk -v url="$PLUGIN_REPO_URL" '
-		/^[[:space:]]*-?[[:space:]]*repo:/ {
-			v = $0
-			sub(/^[[:space:]]*-?[[:space:]]*repo:[[:space:]]*/, "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			gsub(/^["\047]|["\047]$/, "", v)
-			found = (v == url)
-			next
-		}
-		found && /^[[:space:]]*rev:/ {
-			v = $0
-			sub(/^[[:space:]]*rev:[[:space:]]*/, "", v)
-			sub(/[[:space:]]+#.*$/, "", v)
-			sub(/[[:space:]]+$/, "", v)
-			gsub(/^["\047]|["\047]$/, "", v)
-			print NR "\t" v
-			exit
-		}
-	' "$1"
-}
-
-# Rewrite only the value on line $2 of config $1 to rev $3, keeping its
-# indentation, quotes and trailing comment. The result must parse back to $3
-# before it is swapped in (atomic mv); on any failure the config is untouched
-# and rc is 1.
+# Rewrite the plugin pin of config $1 (rev: on line $2, now $3) to rev $4 as
+# _pin_rewrite_to checks it, swapped in atomically; on any failure the config
+# is untouched and rc is 1.
 _plugin_pin_write() {
-	local cfg=$1 ln=$2 rev=$3 tmp got
+	local cfg=$1 tmp
 	tmp=$(mktemp "$cfg.rfs.XXXXXX") || return 1
 	_in_flight_new+=("$tmp")
 	# cp -p first so the file swapped in keeps the config's permissions.
-	if ! cp -p "$cfg" "$tmp" ||
-		! sed -E "${ln}s/^([[:space:]]*rev:[[:space:]]*[\"']?)[^\"'[:space:]#]+/\\1${rev}/" "$cfg" >"$tmp"; then
-		rm -f "$tmp"
-		return 1
-	fi
-	got=$(_plugin_pin_yq "$tmp") || got=""
-	if [ "$got" != "$rev" ] || ! mv "$tmp" "$cfg"; then
+	if ! cp -p "$cfg" "$tmp" || ! _pin_rewrite_to "$cfg" "$2" "$3" "$4" "$tmp" || ! mv "$tmp" "$cfg"; then
 		rm -f "$tmp"
 		return 1
 	fi
@@ -588,24 +574,35 @@ _refresh_one_consumer() {
 	# (#2664) Locate the consumer's plugin pin BEFORE copying anything: the
 	# files and the pin must move together, so a pin that cannot be rewritten
 	# refuses the whole refresh rather than leaving the two out of step.
-	local cfg="$cpath/.pre-commit-config.yaml" pin_old="" pin_ln="" pin_new="v$plugin_version" _yq_pin _pin_line
+	local cfg="$cpath/.pre-commit-config.yaml" pin_old="" pin_ln="" pin_new="v$plugin_version" _loc _loc_rc=0 _probe
 	if [ -f "$cfg" ]; then
-		_yq_pin=$(_plugin_pin_yq "$cfg") || return 2
-		if [ -n "$_yq_pin" ]; then
-			_pin_line=$(_plugin_pin_rev_line "$cfg") || _pin_line=""
-			pin_ln=${_pin_line%%$'\t'*}
-			pin_old=${_pin_line#*$'\t'}
-			if [ -z "$_pin_line" ] || [ "$pin_old" != "$_yq_pin" ]; then
-				echo "refresh-from-source: $cfg pins claude-workflow-core at '$_yq_pin' but its rev: line could not be located for rewriting — refusing to copy files the pin would then disagree with." >&2
-				echo "  Give that entry its own '- repo: $PLUGIN_REPO_URL' and 'rev:' lines (block style), then re-run." >&2
-				return 2
-			fi
+		_loc=$(plugin_pin_locate "$cfg") || _loc_rc=$?
+		case "$_loc_rc" in
+		0)
+			pin_ln=${_loc%%$'\t'*}
+			pin_old=${_loc#*$'\t'}
 			# The version goes into a sed replacement and a git rev; accept
 			# only the characters a release tag can carry.
 			if ! [[ $plugin_version =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
 				echo "refresh-from-source: plugin.json .version '$plugin_version' cannot be written as a pre-commit rev" >&2
 				return 2
 			fi
+			# Try the rewrite on a scratch copy now: a pin it cannot move
+			# is refused before any file is copied.
+			if [ "$pin_old" != "$pin_new" ]; then
+				_probe=$(mktemp -t rfs-pin.XXXXXX) || return 2
+				_in_flight_new+=("$_probe")
+				_pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" || _loc_rc=3
+				rm -f "$_probe"
+			fi
+			;;
+		1 | 3) ;;      # no plugin entry; or one whose rev: is not locatable (below)
+		*) return 2 ;; # unreadable (plugin_pin_locate said why)
+		esac
+		if [ "$_loc_rc" -eq 3 ]; then
+			echo "refresh-from-source: $cfg names this plugin's repo, but its rev: line could not be located for rewriting — refusing to copy files the pin would then disagree with." >&2
+			echo "  Give that entry block-style '- repo:' and 'rev:' lines of its own, repo: first, then re-run." >&2
+			return 2
 		fi
 	fi
 
@@ -665,10 +662,15 @@ _refresh_one_consumer() {
 			echo "  [SKIP] $relpath (source missing in plugin)"
 			continue
 		fi
-		# In `case` globs `*` spans `/`, so `.claude/skills/*.sh` already
-		# covers a skill's run.sh at any nesting depth.
+		# A mirror shell file: the drift gate's subject. Matched ONCE here
+		# and tested below where a replacement is recorded, so the two lists
+		# cannot disagree about what counts. In `case` globs `*` spans `/`,
+		# so `.claude/skills/*.sh` already covers a skill's run.sh at any
+		# nesting depth.
+		local _mirror_sh=0
 		case "$consumer_rel" in
 		.claude/hooks/*.sh | .claude/_lib/*.sh | .claude/skills/*.sh)
+			_mirror_sh=1
 			_managed_sh+=("$consumer_rel")
 			;;
 		esac
@@ -727,11 +729,9 @@ _refresh_one_consumer() {
 		echo "  [REPLACED] $relpath (dst=${dst_hash:0:8} → src=${src_hash:0:8})"
 		n_replaced=$((n_replaced + 1))
 		# #2525: track replaced mirror shell files for the drift gate.
-		case "$consumer_rel" in
-		.claude/hooks/*.sh | .claude/_lib/*.sh | .claude/skills/*.sh)
+		if [ "$_mirror_sh" -eq 1 ]; then
 			_replaced_sh+=("$consumer_rel")
-			;;
-		esac
+		fi
 	done <<<"$ssot_paths"
 
 	# Audit log to consumer.
@@ -790,7 +790,7 @@ _refresh_one_consumer() {
 			echo "  [PIN] WARN: --files refreshed a subset from $pin_new, so .pre-commit-config.yaml stays at $pin_old — the pin and the refreshed files are out of step until a full refresh" >&2
 		elif [ "$DRY_RUN" -eq 1 ]; then
 			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new (would bump)$_pin_note"
-		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_new"; then
+		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_old" "$pin_new"; then
 			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new$_pin_note"
 		else
 			echo "refresh-from-source: the files are now at $pin_new but rewriting the rev: on line $pin_ln of $cfg failed — it still pins $pin_old. Set 'rev: $pin_new' there before committing." >&2

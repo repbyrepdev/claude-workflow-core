@@ -16,8 +16,10 @@ set -euo pipefail
 # checks the CONSUMER REPO's own .pre-commit-config plugin pin vs the cache.
 #
 # Behavior: pure ADVISORY (exit 0 always). Reads the repo-root .pre-commit-config.yaml,
-# extracts the rev pinned for repbyrepdev/claude-workflow-core, compares to the
-# highest plugin-cache version dir, warns on drift (both directions).
+# extracts the rev pinned for this plugin's repository (_lib/resolve-plugin-pin.sh),
+# compares to the highest plugin-cache version dir, warns on drift (both
+# directions), and warns when an entry names the plugin but its rev: line
+# cannot be located.
 #
 # Env vars:
 #   SESSION_START_CONSUMER_PIN_SKIP=1     — bypass entirely
@@ -52,17 +54,27 @@ CACHE_DIR="${SESSION_START_CONSUMER_PIN_CACHE_DIR:-$HOME/.claude/plugins/cache/c
 # No plugin cache → can't determine the latest installed release.
 [ -d "$CACHE_DIR" ] || exit 0
 
-# Extract the rev pinned for the claude-workflow-core repo block: find its
-# repo: line, then print the rev: line WITHIN that block. A non-matching
-# repo: line resets the search (found=0) so an UNPINNED claude-workflow-core
-# block cannot leak a later block's rev. The repo regex anchors the END of
-# the value (optional .git + trailing space) so a substring like
-# `repbyrepdev/claude-workflow-core-fork` does NOT false-match. Any host.
-PIN=$(awk '
-	/^[[:space:]]*-?[[:space:]]*repo:[[:space:]]*.*repbyrepdev\/claude-workflow-core(\.git)?[[:space:]]*$/ { found = 1; next }
-	/^[[:space:]]*-?[[:space:]]*repo:/ { found = 0 }
-	found && /^[[:space:]]*rev:/ { print; exit }
-' "$CONFIG" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || printf '')
+# (#2664) The pin, read by the shared plugin_pin_locate — the reader
+# refresh-from-source.sh moves it with — so this advice and that command agree
+# on which `repo:` is the plugin (the repository plugin.json names, in any URL
+# form: https, .git, SSH, quoted) and never take another entry's rev:.
+PIN_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/resolve-plugin-pin.sh"
+if [ ! -r "$PIN_LIB" ]; then
+	echo "session-start-consumer-pin-staleness: $PIN_LIB missing — cannot read the plugin pin (reinstall the plugin)" >&2
+	exit 0
+fi
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
+_loc_rc=0
+_loc=$(plugin_pin_locate "$CONFIG" 2>/dev/null) || _loc_rc=$?
+if [ "$_loc_rc" -eq 3 ]; then
+	# It names the plugin, but refresh-from-source.sh will refuse to move a
+	# pin it cannot locate — say so rather than read it as "not a consumer".
+	printf 'session-start-consumer-pin-staleness: ⚠ %s names claude-workflow-core, but its rev: line could not be located.\n  Give that entry block-style `- repo:` and `rev:` lines of its own (repo: first): refresh-from-source.sh cannot move the pin until then.\n' "$CONFIG" >&2
+	exit 0
+fi
+[ "$_loc_rc" -eq 0 ] || exit 0
+PIN=$(printf '%s\n' "${_loc#*$'\t'}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || printf '')
 
 # No claude-workflow-core pin → not a consumer of this plugin (or unpinned).
 [ -n "$PIN" ] || exit 0

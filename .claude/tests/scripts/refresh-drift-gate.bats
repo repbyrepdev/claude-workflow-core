@@ -59,6 +59,9 @@ _build_plugin() {
 		"$PLUGIN/.github" "$PLUGIN/.claude" "$PLUGIN/.claude-plugin"
 	cp "$REAL_SCRIPT" "$PLUGIN/scripts/refresh-from-source.sh"
 	chmod +x "$PLUGIN/scripts/refresh-from-source.sh"
+	# The plugin-pin reader the script requires (#2664); not in the SSOT list.
+	cp "$(dirname "$REAL_SCRIPT")/../_lib/resolve-plugin-pin.sh" \
+		"$(dirname "$REAL_SCRIPT")/../_lib/resolve-plugin-identity.sh" "$PLUGIN/_lib/"
 	printf '#!/usr/bin/env bash\necho new\n' >"$PLUGIN/hooks/testhook.sh"
 	printf '#!/usr/bin/env bash\necho other-new\n' >"$PLUGIN/hooks/other.sh"
 	printf '#!/usr/bin/env bash\n: lib\n' >"$PLUGIN/_lib/broken.sh"

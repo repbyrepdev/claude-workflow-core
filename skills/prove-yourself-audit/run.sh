@@ -1620,13 +1620,11 @@ cmd_record_fix() {
 	#       condition that makes (1) silent.
 	# Both name PROVE_SOURCE_CHECK_SKIP so a deliberate exception is
 	# audit-logged rather than invisible.
-	# Resolve from the script's own location first (works in the consumer
-	# .claude/ mirror too), then fall back to the repo root.
-	local _SF_LIB _SF_SELF
-	_SF_SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _SF_SELF=""
-	_SF_LIB="$_SF_SELF/../../_lib/stage-findings.sh"
-	[ -r "$_SF_LIB" ] || _SF_LIB="$REPO_ROOT/_lib/stage-findings.sh"
-	[ -r "$_SF_LIB" ] || _SF_LIB="$REPO_ROOT/.claude/_lib/stage-findings.sh"
+	# _resolve_lib looks next to this script first (works in the consumer
+	# .claude/ mirror too), then under the repo root. Empty when none is
+	# readable, which the `-r` test below refuses.
+	local _SF_LIB
+	_SF_LIB=$(_resolve_lib stage-findings.sh) || _SF_LIB=""
 	if [ "${PROVE_SOURCE_CHECK_SKIP:-0}" = "1" ]; then
 		# ACTUALLY LOG IT. Both operator messages call this bypass
 		# "audit-logged" and the first version only echoed to stderr —
@@ -2386,8 +2384,9 @@ cmd_record_fix() {
 
 # Echo the path of a sibling _lib/ file: next to this script first (the
 # plugin tree, or a consumer's .claude/ mirror), then under the repo root.
-# rc 1 when none is readable. Same search order as the stage-findings
-# lookup in cmd_record_fix.
+# rc 1 when none is readable. The one lookup for every lib this script
+# sources (cmd_record_fix, cmd_audit). Defined before the dispatch at the
+# bottom, so it exists whichever subcommand runs.
 _resolve_lib() {
 	local name="$1" self _rl
 	self=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || self=""

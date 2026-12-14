@@ -153,8 +153,17 @@ task_queue_from_tool_input() { # $1 = tool_input JSON object
 # error text rather than the documented object, and a TaskUpdate that could
 # not apply says success:false. A created task with no id in its response is
 # not recorded either — TaskUpdate names tasks only by id, so it could never
-# be moved again. And a TaskUpdate for an id the snapshot never saw changes
-# no item: a delta cannot rebuild a task this hook was not running to see.
+# be moved again.
+#
+# A TaskUpdate for an id the snapshot never saw RECOVERS the task when it
+# leaves it open (pending or in_progress). Its TaskCreate was skipped —
+# task-queue-track.sh drops a write it cannot lock — or came before tracking
+# began, and every later update then named an id nobody had seen, so the task
+# was lost for good rather than for one call. It is appended under the
+# update's subject, or `task #<id> (subject not recorded)` when it names
+# none. An unseen id that the update closes, or gives no status, changes
+# nothing: no consumer reads a closed task, and adding one whose state is
+# unknown could only invent open work.
 task_queue_items_after_call() { # $1 = items JSON array, $2 = tool name, $3 = tool_input JSON, $4 = tool_response JSON
 	local prev=${1:-} tool=${2:-} input=${3:-} resp=${4:-}
 	[ -n "$input" ] || return 1
@@ -191,15 +200,22 @@ task_queue_items_after_call() { # $1 = items JSON array, $2 = tool name, $3 = to
 	      elif $resp.success == false then empty
 	      else
 	          ($input.taskId | if . == null or . == "" then null else tostring end) as $tid
+	          | ($input.status | if type == "string" then ascii_downcase else null end) as $st
 	          | if $tid == null then empty
-	            else [ $prev[]
+	            elif any($prev[]; .id == $tid) then
+	                [ $prev[]
 	                   | if .id == $tid then
-	                         (if ($input.status | type) == "string"
-	                          then .status = ($input.status | ascii_downcase) else . end)
+	                         (if $st != null then .status = $st else . end)
 	                         | (if ($input.subject | type) == "string" and $input.subject != ""
 	                            then .content = $input.subject else . end)
 	                     else . end
 	                   | select(.id != $tid or .status != "deleted") ]
+	            # Never seen, left open: recovered (see the header above).
+	            elif $st == "pending" or $st == "in_progress" then
+	                $prev + [ [$input] | norm | .[0]
+	                          | if .content == "" then .content = "task #\($tid) (subject not recorded)" else . end
+	                          | . + {id: $tid} ]
+	            else $prev
 	            end
 	      end' 2>/dev/null) || rc=$?
 	[ "$rc" -eq 0 ] || return 1

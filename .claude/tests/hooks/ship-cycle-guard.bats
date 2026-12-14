@@ -553,6 +553,50 @@ _payload_agent_in() { # $1 = subagent, $2 = payload cwd
 	}
 }
 
+@test "a call from a cwd with no pipeline branch is judged where the session started" {
+	# The session can `cd` anywhere: a cwd on main, or outside any repo, must not
+	# opt an Agent call out of the start checkout's pipeline, which here is an
+	# active phase1 branch with no directive.
+	mkdir -p "$TEST_TMP/onmain"
+	(
+		cd "$TEST_TMP/onmain" || exit 1
+		git init -q -b main
+		git config user.email "t@x"
+		git config user.name "T"
+		git commit -q --allow-empty -m "init"
+	)
+	local d norepo="${BATS_TEST_TMPDIR:?}/norepo"
+	mkdir -p "$norepo"
+	for d in "$TEST_TMP/onmain" "$norepo"; do
+		run _run_guard "$(_payload_agent_in 'pr-review-toolkit:code-reviewer' "$d")"
+		[[ $output == *"permissionDecision\":\"deny"* ]] || {
+			echo "a cwd with no pipeline ($d) opted the call out: $output"
+			return 1
+		}
+	done
+}
+
+@test "a cwd on a pipeline branch with no state yet is still the call's own repo" {
+	# The fallback above is for cwds with no pipeline BRANCH only: a worktree on
+	# a fix/ branch whose HEAD has no ship-cycle state is judged there (#2659),
+	# not against the start checkout's directive-less phase1 state.
+	mkdir -p "$TEST_TMP/fresh"
+	(
+		cd "$TEST_TMP/fresh" || exit 1
+		git init -q
+		git config user.email "t@x"
+		git config user.name "T"
+		git checkout -q -b fix/v0.9.5/fresh-branch
+		git commit -q --allow-empty -m "init"
+	)
+	run _run_guard "$(_payload_agent_in 'pr-review-toolkit:code-reviewer' "$TEST_TMP/fresh")"
+	[ "$status" -eq 0 ]
+	[[ $output != *"permissionDecision\":\"deny"* ]] || {
+		echo "judged against the start checkout: $output"
+		return 1
+	}
+}
+
 @test "a valid directive in the hook process's checkout does not unlock another repo's call" {
 	nonce="11111111-2222-3333-4444-555555555555"
 	jq --arg n "$nonce" '. + {phase1_directive_nonce: $n, phase1_directive_protocol: 1}' \

@@ -11,6 +11,9 @@ setup() {
 		echo "FATAL: mktemp failed" >&2
 		return 1
 	}
+	# --gate reads GIT_INDEX_FILE as "a commit is being made" (git exports it
+	# to commit hooks). These cases set it themselves when they mean that.
+	unset GIT_INDEX_FILE
 }
 
 teardown() {
@@ -665,6 +668,86 @@ EOF
 	[[ $output == *"comparing against installed v0.34.52"* ]]
 }
 
+# Two installed releases for the pin-reading cases below: 0.34.50, which the
+# consumer's mirrors match, and a newer 0.34.52 they would drift against.
+_two_cached_releases() {
+	PRODUCER="$TEST_TMP/producer"
+	CONSUMER="$TEST_TMP/consumer"
+	mkdir -p "$PRODUCER" "$CONSUMER"
+	_make_producer "$PRODUCER"
+	(cd "$PRODUCER" && bash "$SCRIPT" --generate) || return 1
+	_make_consumer "$CONSUMER" "$PRODUCER"
+	BASE="$TEST_TMP/cachebase"
+	mkdir -p "$BASE/0.34.50/.claude" "$BASE/0.34.52/.claude"
+	cp "$PRODUCER/.claude/.source-hashes.json" "$BASE/0.34.50/.claude/"
+	printf 'echo HIGHER-VERSION\n' >"$PRODUCER/hooks/foo.sh"
+	(cd "$PRODUCER" && bash "$SCRIPT" --generate) || return 1
+	cp "$PRODUCER/.claude/.source-hashes.json" "$BASE/0.34.52/.claude/"
+}
+
+@test "--verify (#2664): a .git-suffixed or SSH-form pin is read too, so the PINNED cache is the baseline" {
+	_two_cached_releases || return 1
+	local url
+	for url in https://github.com/repbyrepdev/claude-workflow-core.git \
+		git@github.com:repbyrepdev/claude-workflow-core.git; do
+		printf 'repos:\n  - repo: %s\n    rev: v0.34.50\n    hooks:\n      - id: hash-drift-verify\n' "$url" \
+			>"$CONSUMER/.pre-commit-config.yaml"
+		run bash -c "cd '$CONSUMER' && HASH_DRIFT_PLUGIN_CACHE_BASE='$BASE' bash '$SCRIPT' --verify 2>&1"
+		[ "$status" -eq 0 ] || {
+			echo "pin not read for $url"
+			return 1
+		}
+		assert_output_lacks "comparing against installed" || return 1
+	done
+}
+
+@test "--verify (#2664): a plugin entry whose rev: the shared reader cannot locate is reported, not read as unpinned" {
+	_two_cached_releases || return 1
+	printf 'repos:\n  - {repo: https://github.com/repbyrepdev/claude-workflow-core, rev: v0.34.50}\n' \
+		>"$CONSUMER/.pre-commit-config.yaml"
+	run bash -c "cd '$CONSUMER' && HASH_DRIFT_PLUGIN_CACHE_BASE='$BASE' bash '$SCRIPT' --verify 2>&1"
+	assert_output_contains "rev: could not be read"
+}
+
+@test "--verify (#2664): a cache dir without a manifest is no candidate; the newest COMPLETE release is used" {
+	# The pinned 0.34.55 and the newer 0.34.60 are half-populated (no manifest).
+	# Either used to win and end in the "predates #90" no-op, verifying nothing.
+	_two_cached_releases || return 1
+	rm -rf "${BASE:?}/0.34.52"
+	mkdir -p "$BASE/0.34.55" "$BASE/0.34.60"
+	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v0.34.55\n' \
+		>"$CONSUMER/.pre-commit-config.yaml"
+	run bash -c "cd '$CONSUMER' && HASH_DRIFT_PLUGIN_CACHE_BASE='$BASE' bash '$SCRIPT' --verify 2>&1"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "comparing against installed v0.34.50" || return 1
+	assert_output_lacks "predates"
+}
+
+@test "--verify (#2664): no installed release with a manifest exits 2, not the 'predates #90' no-op" {
+	_two_cached_releases || return 1
+	rm -rf "${BASE:?}/0.34.50" "${BASE:?}/0.34.52"
+	mkdir -p "$BASE/0.34.55" "$BASE/0.34.60"
+	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v0.34.55\n' \
+		>"$CONSUMER/.pre-commit-config.yaml"
+	run bash -c "cd '$CONSUMER' && HASH_DRIFT_PLUGIN_CACHE_BASE='$BASE' bash '$SCRIPT' --verify 2>&1"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "no plugin cache found"
+}
+
+@test "--verify (#2664): a hasher that prints no sha256 exits 2 rather than reporting phantom drift" {
+	PRODUCER="$TEST_TMP/producer"
+	CONSUMER="$TEST_TMP/consumer"
+	mkdir -p "$PRODUCER" "$CONSUMER" "$TEST_TMP/fakebin"
+	_make_producer "$PRODUCER"
+	(cd "$PRODUCER" && bash "$SCRIPT" --generate) || return 1
+	_make_consumer "$CONSUMER" "$PRODUCER"
+	printf '#!/bin/sh\necho "not-a-hash  $1"\n' >"$TEST_TMP/fakebin/sha256sum"
+	chmod +x "$TEST_TMP/fakebin/sha256sum"
+	run env PATH="$TEST_TMP/fakebin:$PATH" bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "invalid hash"
+}
+
 @test "#2237 coupled-wrapper coverage-hole refusal is a positive contract (#2552, p1r1: moved here from the regen-gate suite for covers: routing)" {
 	# Until #2552 this refusal was only ever OBSERVED accidentally — as the
 	# mystery rc=2 that broke the regen-gate suite. Pin it deliberately: a
@@ -710,6 +793,9 @@ _make_release() {
 	printf 'echo lib1\n' >"$root/_lib/baz.sh"
 	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
 	cp "$SCRIPT" "$root/scripts/hash-drift.sh"
+	# The plugin-pin reader hash-drift.sh shares with every pin check (#2664).
+	cp "$(dirname "$SCRIPT")/../_lib/resolve-plugin-pin.sh" \
+		"$(dirname "$SCRIPT")/../_lib/resolve-plugin-identity.sh" "$root/_lib/"
 	printf '#!/bin/bash\nexit 0\n' >"$root/scripts/refresh-from-source.sh"
 	chmod +x "$root/scripts/hash-drift.sh" "$root/scripts/refresh-from-source.sh"
 	printf '{"name":"claude-workflow-core","version":"%s"}\n' "$ver" >"$root/.claude-plugin/plugin.json"
@@ -725,31 +811,35 @@ _git_commit_all() { # $1 = repo, $2 = message
 }
 
 # A committed consumer whose mirrors are copies of release $1, pinning
-# claude-workflow-core at v$2, plus one unrelated file.
+# claude-workflow-core at v$2 (under repo: URL $3, if given), plus one
+# unrelated file.
 _make_synced_consumer() {
 	local rel=$1 pin=$2 c="$TEST_TMP/consumer"
 	mkdir -p "$c/.claude/hooks" "$c/.claude/_lib" "$c/stacks"
 	cp "$rel/hooks/foo.sh" "$rel/hooks/bar.sh" "$c/.claude/hooks/"
-	cp "$rel/_lib/baz.sh" "$c/.claude/_lib/"
+	cp "$rel"/_lib/*.sh "$c/.claude/_lib/"
 	printf 'services: {}\n' >"$c/stacks/compose.yaml"
-	_write_pin "$pin"
+	_write_pin "$pin" "${3:-}"
 	(cd "$c" && git init -q) || return 1
 	_git_commit_all "$c" "consumer synced"
 }
 
-_write_pin() { # $1 = plugin version the consumer pins
+_write_pin() { # $1 = plugin version the consumer pins, [$2 = its repo: URL]
 	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<EOF
 repos:
   - repo: https://github.com/adrienverge/yamllint
     rev: v1.38.0
     hooks:
       - id: yamllint
-  - repo: https://github.com/repbyrepdev/claude-workflow-core
+  - repo: ${2:-https://github.com/repbyrepdev/claude-workflow-core}
     rev: v$1
     hooks:
       - id: hash-drift-verify
 EOF
 }
+
+# The consumer checkout as git names it (/var → /private/var on macOS).
+_consumer_real() { (cd "$TEST_TMP/consumer" && pwd -P); }
 
 # The Desktop cache after an auto-update: only a NEWER release is installed.
 _install_newer_cache() {
@@ -787,10 +877,14 @@ _hd() { # args → hash-drift.sh
 	[ "$status" -eq 0 ] || return 1
 	assert_output_contains ".claude/hooks/foo.sh" || return 1
 	assert_output_contains "not blocking" || return 1
-	assert_output_contains "scripts/refresh-from-source.sh --consumer alpha"
+	assert_output_contains "scripts/refresh-from-source.sh --consumer-path '$(_consumer_real)'"
 }
 
 @test "--gate (#2664): a staged drifted mirror blocks with the exact refresh command" {
+	# The registry names this very checkout `alpha`; the command still names
+	# it by path. --consumer <name> resolves to the same local_path, so the
+	# registry lookup bought nothing — and named some other checkout for a
+	# linked worktree.
 	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
 	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
 	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
@@ -798,7 +892,8 @@ _hd() { # args → hash-drift.sh
 	_hd --verify --gate
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains ".claude/hooks/foo.sh" || return 1
-	assert_output_contains "cd '$TEST_TMP/rel108' && scripts/refresh-from-source.sh --consumer alpha" || return 1
+	assert_output_contains "cd '$TEST_TMP/rel108' && scripts/refresh-from-source.sh --consumer-path '$(_consumer_real)'" || return 1
+	assert_output_lacks "--consumer alpha" || return 1
 	assert_output_contains "local-overrides.yml"
 }
 
@@ -900,18 +995,91 @@ EOF
 	assert_output_contains ".claude/hooks/foo.sh"
 }
 
-@test "--gate (#2664): another checkout of a registered consumer gets --consumer-path, not its name" {
-	# --consumer <name> refreshes the REGISTERED path, which for a linked
-	# worktree is a different checkout, so the command names this one.
+@test "--gate (#2664): staging ONLY the removal of an override re-checks the mirror it covered" {
+	# foo.sh drifted under a declared override, both committed. The commit
+	# drops the override and touches nothing else: foo.sh is now undeclared
+	# drift, so the changed override list must put it back in the gate.
 	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
-	printf 'schema_version: 1\nconsumers:\n  - name: alpha\n    local_path: %s\n' \
-		"$TEST_TMP/elsewhere" >"$TEST_TMP/rel108/.github/consumers.yml"
-	mkdir -p "$TEST_TMP/elsewhere"
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	cat >"$TEST_TMP/consumer/.claude/local-overrides.yml" <<'EOF'
+schema_version: 1
+overrides:
+  - path: .claude/hooks/foo.sh
+    category: domain-extension
+    reason: consumer-specific tweak
+    added: "2026-12-13"
+EOF
+	_git_commit_all "$TEST_TMP/consumer" "declared override" || return 1
+	printf 'schema_version: 1\noverrides: []\n' >"$TEST_TMP/consumer/.claude/local-overrides.yml"
+	git -C "$TEST_TMP/consumer" add .claude/local-overrides.yml
+	_hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): moving an SSH-form plugin pin re-checks EVERY managed path" {
+	# The shared pin reader sees the move in any URL form; an exact-URL match
+	# read both versions of this config as unpinned, so nothing re-baselined.
+	local ssh=git@github.com:repbyrepdev/claude-workflow-core.git
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 "$ssh" || return 1
+	_make_release "$TEST_TMP/rel307" 0.34.307 'echo v307' || return 1
+	_write_pin 0.34.307 "$ssh"
+	git -C "$TEST_TMP/consumer" add .pre-commit-config.yaml
+	mkdir -p "$TEST_TMP/nocache"
+	run env HASH_DRIFT_PLUGIN_CACHE_BASE="$TEST_TMP/nocache" bash -c 'cd "$1" && bash "$2" --verify --gate 2>&1' \
+		_ "$TEST_TMP/consumer" "$TEST_TMP/rel307/scripts/hash-drift.sh"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): git failing to read the index exits 2, never passes the change unchecked" {
+	# A corrupt index: the change cannot be listed or read. Reading each path
+	# from git one by one fails the same way, and used to count every touched
+	# path as "not installed" — a clean pass.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
 	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
 	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
 	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	printf 'garbage' >"$TEST_TMP/consumer/.git/index"
 	_hd --verify --gate
-	[ "$status" -eq 1 ] || return 1
-	assert_output_contains "scripts/refresh-from-source.sh --consumer-path '" || return 1
-	assert_output_lacks "--consumer alpha"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_lacks "clean"
+}
+
+@test "--gate (#2664): inherited PRE_COMMIT_FROM_REF/TO_REF cannot wave a staged drifted mirror through a commit" {
+	# pre-commit sets the two only at pre-push and never clears them at the
+	# commit stage. Set to HEAD for a real `git commit`, they used to turn the
+	# gate into "check this empty push": the staged drift passed as advisory,
+	# with no HASH_DRIFT_VERIFY_SKIP audit entry.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	mkdir -p "$TEST_TMP/hooks"
+	printf '#!/bin/sh\nexec bash "%s" --verify --gate\n' "$TEST_TMP/rel108/scripts/hash-drift.sh" \
+		>"$TEST_TMP/hooks/pre-commit"
+	chmod +x "$TEST_TMP/hooks/pre-commit"
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	run env PRE_COMMIT_FROM_REF=HEAD PRE_COMMIT_TO_REF=HEAD git -C "$TEST_TMP/consumer" \
+		-c core.hooksPath="$TEST_TMP/hooks" -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+		commit -qm "drift a mirror"
+	[ "$status" -ne 0 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh" || return 1
+	# Nothing was committed.
+	[ "$(git -C "$TEST_TMP/consumer" rev-list --count HEAD)" -eq 1 ] || return 1
+	# A real pre-push (git exports no GIT_INDEX_FILE there) still checks only
+	# the pushed range: the staged, unpushed edit is not what is being pushed.
+	PRE_COMMIT_FROM_REF=HEAD PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "not blocking"
+}
+
+@test "--gate (#2664): a pushed-range ref that names no commit exits 2 and never reaches git as an option" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	PRE_COMMIT_FROM_REF="--output=$TEST_TMP/injected" PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "PRE_COMMIT_FROM_REF" || return 1
+	[ ! -e "$TEST_TMP/injected" ]
 }

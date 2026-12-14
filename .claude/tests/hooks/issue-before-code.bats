@@ -349,12 +349,19 @@ _run_hook_in() { # $1 = command, $2 = payload cwd; the hook itself runs from $TE
 }
 
 @test "a quoted env prefix with spaces does not hide a branch creation" {
-	_run_hook 'FOO="two words" git checkout -b chore/labels/2289-x'
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a malformed branch slipped past behind a quoted prefix: $output"
-		return 1
-	}
+	# Both quote styles: the single-quoted alternative is spelled through
+	# `_q` in the pattern, so a slip there would skip the gate for it alone.
+	local cmd
+	for cmd in \
+		'FOO="two words" git checkout -b chore/labels/2289-x' \
+		"FOO='two words' git checkout -b chore/labels/2289-x"; do
+		_run_hook "$cmd"
+		[ "$status" -eq 0 ] || return 1
+		[[ $output == *'"permissionDecision":"deny"'* ]] || {
+			echo "a malformed branch slipped past behind a quoted prefix ($cmd): $output"
+			return 1
+		}
+	done
 }
 
 @test "the bypass is recognised (and logged) when its reason has spaces" {

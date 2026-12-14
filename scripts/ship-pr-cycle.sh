@@ -1270,7 +1270,7 @@ _phase2_branch_run_count() {
 		return 0
 	fi
 	local p2runs_err_file p2runs_rc=0 branch_shas branch_shas_rc=0
-	local branch_shas_err_file branch_shas_err=""
+	local branch_shas_err_file branch_shas_err="" base
 	# #2354: resolve the branch commit list fail-LOUD too (mirror the
 	# head_sha + jq fail-closed idiom). The cap counts CR-CLI runs whose
 	# recorded short .sha prefixes ANY branch commit, so a silently-swallowed
@@ -1278,15 +1278,19 @@ _phase2_branch_run_count() {
 	# EMPTY commit set → every run filtered out → p2runs=0, vacuously
 	# (mis)driving the cap. Capture rc AND stderr so the diagnostic surfaces
 	# git's own message.
+	# (#2665) From _review_base, as the phase-1 count is (_p1_branch_shas):
+	# with a stale local main, `$BASE_BRANCH..HEAD` held an already-merged
+	# PR's commits, and their CR-CLI runs were spent against this branch.
+	base=$(_review_base)
 	branch_shas_err_file=$(mktemp -t ship-cycle-p2-revshas-err.XXXXXX) ||
 		scm_fail "mktemp for phase2 round-cap rev-list stderr failed"
-	branch_shas=$(git rev-list "$BASE_BRANCH..HEAD" 2>"$branch_shas_err_file") || branch_shas_rc=$?
+	branch_shas=$(git rev-list "$base..HEAD" 2>"$branch_shas_err_file") || branch_shas_rc=$?
 	if [ -s "$branch_shas_err_file" ]; then
 		branch_shas_err=$(cat "$branch_shas_err_file")
 	fi
 	rm -f "$branch_shas_err_file"
 	if [ "$branch_shas_rc" -ne 0 ]; then
-		echo "ship-pr-cycle: ERROR: phase2 round-cap — git rev-list \"$BASE_BRANCH..HEAD\" failed (rc=$branch_shas_rc): ${branch_shas_err:-<no stderr>}; cannot count this-branch CR-CLI runs (is $BASE_BRANCH a local ref?)" >&2
+		echo "ship-pr-cycle: ERROR: phase2 round-cap — git rev-list \"$base..HEAD\" failed (rc=$branch_shas_rc): ${branch_shas_err:-<no stderr>}; cannot count this-branch CR-CLI runs (is $BASE_BRANCH a local ref?)" >&2
 		return 2
 	fi
 	p2runs_err_file=$(mktemp -t ship-cycle-p2runs-err.XXXXXX) ||
@@ -1529,7 +1533,14 @@ _phase05_findings_for_sha() {
 	local _any_err _any_rc=0
 	_any_err=$(mktemp -t ship-cycle-p05-any-err.XXXXXX) ||
 		scm_fail "mktemp for phase0.5 status-scan jq stderr failed"
-	_any=$(jq -r -R --arg s "$_sha" 'fromjson? | select(.sha == $s) | .status // "?"' \
+	# A status that is "" or ends in a newline prints an empty line, which
+	# the command substitution strips when that row comes last: as the only
+	# row the sha read as having no rows (0), after a skip as skip-only (0).
+	# Such a status becomes "?" like a missing one — the same mapping as
+	# _lib/stage-findings.sh's phase0.5 fallback.
+	_any=$(jq -r -R --arg s "$_sha" '
+		fromjson? | select(.sha == $s) | (.status // "?")
+		| if type == "string" and (. == "" or endswith("\n")) then "?" else . end' \
 		"$jsonl" 2>"$_any_err") || _any_rc=$?
 	if [ "$_any_rc" -ne 0 ]; then
 		echo "ship-pr-cycle: ERROR: phase0.5 round-cap — jq failed scanning statuses in $jsonl: $(head -c 300 "$_any_err"); refusing to score ${_sha:0:7}" >&2
@@ -3835,9 +3846,18 @@ cmd_install_hook() {
 	# temp file (no shell interpolation of untrusted symlink-target
 	# strings into shell code, mitigating SF-02/H1).
 	#
-	# Hook dir is resolved via `git rev-parse --git-path hooks` so
-	# worktrees + core.hooksPath users land in the right place (SF-11).
+	# Hook dir comes from _lib/git-hooks-dir.sh (`git rev-parse --git-path
+	# hooks`, made absolute) so worktrees + core.hooksPath users land in the
+	# right place (SF-11). It also reports a dir outside this repo, which a
+	# global or system core.hooksPath is: every repo uses that dir, and the
+	# wiring below runs .claude/hooks/post-commit-ship-cycle.sh from
+	# whichever repo commits. Refused, never written.
 	local hooks_dir hook_path marker wiring_marker_re wiring_call_re
+	local ghd_lib="$SCRIPT_DIR/../_lib/git-hooks-dir.sh"
+	[ -r "$ghd_lib" ] ||
+		scm_fail "cannot read $ghd_lib — refusing to install a hook without checking that it lands in this repo"
+	# shellcheck source=../_lib/git-hooks-dir.sh
+	. "$ghd_lib"
 	# Capture stderr separately so a real git error (corrupt HEAD,
 	# permission denied on .git, broken worktree gitlink, malformed
 	# core.hooksPath) surfaces in the diagnostic instead of being
@@ -3845,15 +3865,14 @@ cmd_install_hook() {
 	local hp_err hp_err_file hp_rc=0
 	hp_err_file=$(mktemp -t ship-cycle-rev-parse-err.XXXXXX) ||
 		scm_fail "mktemp for git rev-parse stderr capture failed"
-	hooks_dir=$(git -C "$REPO_ROOT" rev-parse --git-path hooks 2>"$hp_err_file") || hp_rc=$?
+	hooks_dir=$(git_hooks_dir "$REPO_ROOT" 2>"$hp_err_file") || hp_rc=$?
 	[ -s "$hp_err_file" ] && hp_err=$(cat "$hp_err_file")
 	rm -f "$hp_err_file"
-	if [ "$hp_rc" -ne 0 ]; then
-		scm_fail "git rev-parse --git-path hooks failed (rc=$hp_rc): ${hp_err:-<no stderr>}"
+	if [ "$hp_rc" -eq 2 ]; then
+		scm_fail "git runs this repo's hooks from $hooks_dir, outside this repository — refusing to write post-commit there. That dir is shared (a global or system core.hooksPath, or a hooks dir linked elsewhere): every repo using it would run .claude/hooks/post-commit-ship-cycle.sh from whichever repo commits. Find where it is set with 'git config --show-origin --get core.hooksPath' and unset it there (or, to keep it for other repos, set this repo's core.hooksPath to a dir inside the repo), then re-run install-hook."
+	elif [ "$hp_rc" -ne 0 ]; then
+		scm_fail "cannot resolve the git hooks dir (git rev-parse --git-path hooks): ${hp_err:-<no stderr>}"
 	fi
-	# rev-parse --git-path returns a path relative to cwd or absolute;
-	# normalize relative-to-cwd by prefixing with REPO_ROOT when relative.
-	[[ $hooks_dir == /* ]] || hooks_dir="$REPO_ROOT/$hooks_dir"
 	mkdir -p "$hooks_dir" || scm_fail "cannot create hooks dir $hooks_dir"
 	hook_path="$hooks_dir/post-commit"
 	marker="# ship-pr-cycle: post-commit-ship-cycle.sh wiring (#735)"
