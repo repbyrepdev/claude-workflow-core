@@ -46,13 +46,19 @@ set -uo pipefail
 #      consumer they are REAL directories holding vendored mirrors, and
 #      refusing those by name (v0.34.307) blocked every legitimate consumer
 #      edit. Paths are normalised first (`//`, `/./`, `..` resolved
-#      lexically), so `.claude//hooks` is `.claude/hooks`. A target with
+#      lexically), so `.claude//hooks` is `.claude/hooks` — except that every
+#      prefix a `..` climbs out of is checked first: `.claude/scripts/../x`
+#      climbs out of the symlink's TARGET, not out of `.claude`. A target with
 #      wildcards (an unexpandable `$var`/`$(...)` becomes `*`, plus real globs
 #      and braces) is checked through its static part, and a wildcard right
 #      after `.claude/` is tried as each protected dir it can match.
 #   B. A write landing in a PATH directory outside this repo — /usr/bin,
-#      /usr/local/bin, /opt/homebrew/bin — relative or absolute. Installing a
-#      tool is a job for a package manager, not a redirect.
+#      /usr/local/bin, /opt/homebrew/bin — relative or absolute, judged where
+#      the write LANDS: a repo path that is itself a symlink into /usr/bin
+#      counts. Installing a tool is a job for a package manager, not a
+#      redirect.
+#   A file-tool path containing a newline is refused outright: it cannot be
+#   checked as one path.
 #
 # Relative targets are checked against the payload cwd AND every directory
 # the command cd's/pushd's to (a chained `cd a && cd b` included). A cd the
@@ -132,6 +138,17 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // "" | if type == "st
 FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input.notebook_path // "" | if type == "string" then . else "" end')
 CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""')
 [ -n "$CWD" ] || CWD=$PWD
+
+# A newline would split the path into two unrelated lines of TARGETS below,
+# and neither is where the file tool writes: `.../a<LF>b/.claude/scripts/x`
+# went unchecked through a symlinked scripts dir. (Command targets get the
+# same treatment from the tokenizer's X record.)
+_nl=$'\n'
+case "$FILE_PATH" in
+*"$_nl"*)
+	hook_deny "symlink-write-guard" "REFUSED: the file path contains a newline ('${FILE_PATH//$_nl/\\n}'), so this hook cannot check where it lands. Rewrite the path."
+	;;
+esac
 
 # --- tokenize -----------------------------------------------------------------
 LEX_OUT=""
@@ -338,8 +355,8 @@ symlink points to ('$3'), so the change shows up in the diff.
 $_BYPASS_HINT"
 }
 
-_deny_path_dir() { # $1 = path written, $2 = the PATH dir it lands in
-	hook_deny "symlink-write-guard" "REFUSED a write to '$1' — '$2' is on \$PATH and outside this repo, so writing there replaces a binary other tools resolve.
+_deny_path_dir() { # $1 = path written, $2 = the PATH dir it lands in, [$3 = the symlink followed]
+	hook_deny "symlink-write-guard" "REFUSED a write to '$1' — ${3:+it is a symlink, and the write lands where it points: }'$2' is on \$PATH and outside this repo, so writing there replaces a binary other tools resolve.
 
 Install a tool with its package manager. A script you mean to run belongs
 inside the repo (or a temp dir), run by its path.
@@ -404,9 +421,32 @@ _check_rule_a() { # $1 = path as written, $2 = absolute normalised candidate
 	_deny_symlink "$1" "${hit%%	*}" "${hit#*	}"
 }
 
+# Where a write to a symlink lands: the chain followed, as open() follows it.
+# rc 1 on a loop (the write itself would fail with ELOOP).
+_leaf_dest() { # $1 = a path that is a symlink
+	local p=$1 l n=0
+	while [ -L "$p" ]; do
+		n=$((n + 1))
+		[ "$n" -le 40 ] || return 1
+		l=$(readlink "$p") || return 1
+		case "$l" in
+		/*) p=$l ;;
+		*) p="$(dirname "$p")/$l" ;;
+		esac
+	done
+	printf '%s' "$p"
+}
+
 _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
-	local t_dir t_real d d_real old_ifs
-	t_dir=$(dirname "$2")
+	local t_dir t_real d d_real old_ifs dest=$2 via=""
+	# A redirect follows a symlink AT the target too: `> /repo/tool`, with
+	# tool -> /usr/local/bin/tool, rewrites the binary while /repo itself is
+	# exempt. So the check is made where the write LANDS.
+	if [ -L "$dest" ]; then
+		dest=$(_leaf_dest "$dest") || return 0
+		via=$2
+	fi
+	t_dir=$(dirname "$dest")
 	# A missing directory cannot be written into by a redirect at all.
 	[ -d "$t_dir" ] || return 0
 	t_real=$(cd "$t_dir" 2>/dev/null && pwd -P) || return 0
@@ -425,7 +465,7 @@ _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
 		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
 		if [ "$d_real" = "$t_real" ]; then
 			IFS=$old_ifs
-			_deny_path_dir "$1" "$t_real"
+			_deny_path_dir "$1" "$t_real" "$via"
 		fi
 	done
 	IFS=$old_ifs
@@ -497,8 +537,43 @@ _pattern_candidates() { # $1 = absolute, normalised pattern
 	printf '%s\n' "$1"
 }
 
+# A `..` climbs out of where the kernel IS, not out of the path as written:
+# with .claude/scripts -> ../scripts, `.claude/scripts/../victim.sh` is the
+# repo's victim.sh, while the lexical form `.claude/victim.sh` names no
+# protected dir at all. So every prefix a `..` climbs out of is checked by
+# Rule A first; a protected symlink there means the write goes through it.
+_check_dotdot() { # $1 = path as written, $2 = absolute path, not normalised
+	local rest comp out=""
+	case "/$2/" in
+	*/../*) ;;
+	*) return 0 ;;
+	esac
+	rest=${2#/}
+	while [ -n "$rest" ]; do
+		case "$rest" in
+		*/*)
+			comp=${rest%%/*}
+			rest=${rest#*/}
+			;;
+		*)
+			comp=$rest
+			rest=""
+			;;
+		esac
+		case "$comp" in
+		"" | .) ;;
+		..)
+			_check_rule_a "$1" "${out:-/}"
+			out=${out%/*}
+			;;
+		*) out="$out/$comp" ;;
+		esac
+	done
+}
+
 _check_abs() { # $1 = path as written, $2 = absolute candidate, $3 = T or G
 	local cand c
+	_check_dotdot "$1" "$2"
 	cand=$(_norm "$2")
 	if [ "$3" = "T" ]; then
 		_check_rule_a "$1" "$cand"

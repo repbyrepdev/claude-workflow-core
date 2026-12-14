@@ -269,7 +269,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_denied
 	_tool "$PLUG" Write "$PLUG/scripts/cr/thread-reply.sh"
 	_allowed
-	_bash "$PLUG" "cat > $PLUG/.claude/hooks/some-hook.sh"
+	_bash "$PLUG" "cat > \"$PLUG/.claude/hooks/some-hook.sh\""
 	_denied
 	_bash "$PLUG" "cat > scripts/cr/thread-reply.sh"
 	_allowed
@@ -391,18 +391,18 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_bash "$CONS" 'printf x > "$PWD/.claude/scripts/deploy/x.sh"'
 	_allowed
 	# The bypass a reviewer found in round 1: cd first, then $PWD.
-	_bash "$CONS" "cd $PLUG && printf x > \"\$PWD/.claude/hooks/x.sh\""
+	_bash "$CONS" "cd \"$PLUG\" && printf x > \"\$PWD/.claude/hooks/x.sh\""
 	_denied
 }
 
 @test "cd chains, pushd, cd --, a cd after if/then, and a cd INTO the protected dir" {
-	_bash "$CONS" "cd $PLUG && cd .claude/hooks && cat > new.sh"
+	_bash "$CONS" "cd \"$PLUG\" && cd .claude/hooks && cat > new.sh"
 	_denied
-	_bash "$CONS" "pushd $PLUG && echo x > .claude/scripts/x.sh"
+	_bash "$CONS" "pushd \"$PLUG\" && echo x > .claude/scripts/x.sh"
 	_denied
-	_bash "$CONS" "cd -- $PLUG && echo x > .claude/scripts/x.sh"
+	_bash "$CONS" "cd -- \"$PLUG\" && echo x > .claude/scripts/x.sh"
 	_denied
-	_bash "$CONS" "if true; then cd $PLUG; fi; echo x > .claude/hooks/x.sh"
+	_bash "$CONS" "if true; then cd \"$PLUG\"; fi; echo x > .claude/hooks/x.sh"
 	_denied
 	_bash "$PLUG" "cd .claude/hooks && echo x > new.sh"
 	_denied
@@ -664,7 +664,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 
 @test "Rule B exempts a temp dir on PATH (where test stubs live)" {
 	mkdir -p "$TEST_TMP/stubbin"
-	_bash "$PLUG" "printf x > $TEST_TMP/stubbin/git" "PATH='$TEST_TMP/stubbin:$PATH'"
+	_bash "$PLUG" "printf x > \"$TEST_TMP/stubbin/git\"" "PATH='$TEST_TMP/stubbin:$PATH'"
 	_allowed
 }
 
@@ -735,4 +735,50 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	assert_output_contains "TEST_TMP"
 	assert_output_contains "real path"
 	assert_output_contains "SYMLINK_WRITE_GUARD_SKIP"
+}
+
+# --- CodeRabbit phase 2, round 2 -------------------------------------------------------
+
+@test "a file-tool path with a newline is refused, not split into two unchecked paths" {
+	# `a<LF>b` is ONE directory; split at the newline, neither half named
+	# the symlinked scripts dir the write goes through.
+	local d="$PLUG/fx/a"$'\n'"b"
+	mkdir -p "$d/.claude"
+	ln -s "$PLUG/scripts" "$d/.claude/scripts"
+	_tool "$PLUG" Write "$d/.claude/scripts/cr/thread-reply.sh"
+	_denied
+	assert_output_contains "contains a newline"
+}
+
+@test "a .. after a protected symlink climbs out of the symlink's TARGET, and is refused" {
+	# .claude/scripts -> ../scripts: the kernel resolves the symlink first, so
+	# this lands at $PLUG/victim.sh; lexically it looked like .claude/victim.sh.
+	_bash "$PLUG" "printf x > .claude/scripts/../victim.sh"
+	_denied
+	assert_output_contains "is a SYMLINK"
+	_tool "$PLUG" Write "$PLUG/.claude/hooks/../victim.sh"
+	_denied
+}
+
+@test "a .. inside REAL dirs is still allowed" {
+	_bash "$CONS" "printf x > .claude/scripts/../notes.txt"
+	_allowed
+	_tool "$CONS" Write "$CONS/.claude/hooks/../notes.txt"
+	_allowed
+}
+
+@test "a repo path that is a symlink into a PATH dir is refused where the write lands" {
+	ln -s /usr/bin/not-a-real-tool-xyz "$CONS/tool"
+	_bash "$CONS" "printf x > tool"
+	_denied
+	assert_output_contains "it is a symlink, and the write lands where it points: '/usr/bin' is on \$PATH and outside this repo"
+	_tool "$CONS" Write "$CONS/tool"
+	_denied
+}
+
+@test "a repo path that is a symlink inside the repo is still allowed" {
+	: >"$CONS/real-notes.txt"
+	ln -s real-notes.txt "$CONS/notes-link.txt"
+	_bash "$CONS" "printf x > notes-link.txt"
+	_allowed
 }

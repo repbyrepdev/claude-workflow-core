@@ -257,3 +257,67 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 		return 1
 	}
 }
+
+# --- CodeRabbit phase 2, round 2 -------------------------------------------------
+
+@test "an unquoted heredoc body runs its substitutions, whatever command reads it" {
+	_expect "$(printf 'cat > notes.txt <<EOF\n$(echo x > a/b)\nEOF')" "$(printf 'T | notes.txt\nT | a/b')"
+	_expect "$(printf 'cat <<EOF\n`echo y > c`\nEOF')" "T | c"
+	# A substitution spanning body lines is followed to its end.
+	_expect "$(printf 'cat <<EOF\n$(echo x\n > d)\nEOF')" "T | d"
+}
+
+@test "a quoted or escaped heredoc body stays inert" {
+	_expect "$(printf 'cat <<%sEOF%s\n$(echo x > a)\nEOF' "'" "'")" ""
+	_expect "$(printf 'cat <<"EOF"\n$(echo x > a)\nEOF')" ""
+	_expect "$(printf 'cat <<EOF\n\\$(echo x > a)\nEOF')" ""
+	# Plain prose in an unquoted body is still data.
+	_expect "$(printf 'cat <<EOF\nuse > to redirect, $HOME is home\nEOF')" ""
+}
+
+@test "a heredoc is a shell script only once the whole command shows the shell reads stdin" {
+	# The redirect before the shell word, and a pipe into a shell.
+	_expect "$(printf '<<EOF bash\necho x > a\nEOF')" "S | echo x > a<NL>"
+	_expect "$(printf 'cat <<EOF | bash\necho x > a\nEOF')" "S | echo x > a<NL>"
+	_expect "$(printf 'cat <<EOF | sudo sh\necho x > a\nEOF')" "S | echo x > a<NL>"
+	# -s and a bare -- still read stdin; a script file does not.
+	_expect "$(printf 'bash -s arg <<EOF\necho x > a\nEOF')" "S | echo x > a<NL>"
+	_expect "$(printf 'bash -- <<EOF\necho x > a\nEOF')" "S | echo x > a<NL>"
+	_expect "$(printf 'bash <<EOF ./s.sh\necho x > a\nEOF')" ""
+	# Piped into a shell running -c, the body is that command s stdin, data.
+	_expect "$(printf 'cat <<EOF | bash -c true\necho x > a\nEOF')" "S | true"
+}
+
+@test "a here-string is a shell script when fed to a shell, data otherwise" {
+	_expect "bash <<< 'echo x > a'" "S | echo x > a"
+	_expect "cat <<< 'echo x > a'" ""
+}
+
+@test "inside [[ ]] a comparison survives && || and parentheses" {
+	_expect '[[ x && a > b ]]' ""
+	_expect '[[ x || ( a > b ) ]] && echo > c' "T | c"
+}
+
+@test "a substitution inside arithmetic or a braced expansion still runs" {
+	_expect 'echo $(( $(echo > a) + 1 )) > f' "$(printf 'T | a\nT | f')"
+	_expect 'echo ${x:-$(echo > a)} > f' "$(printf 'S | x:-$(echo > a)\nT | f')"
+	# Without a substitution a braced expansion is just a value.
+	_expect 'echo ${x:-dflt} > f' "T | f"
+}
+
+@test "linear on large input: a 500 KB ANSI-C word and a 500 KB braced default lex in seconds" {
+	# Both buffers grew one character at a time (CodeRabbit, phase 2 r2):
+	# quadratic in macOS awk (measured: 4.9 s at 200 KB, 93 s at 800 KB for
+	# the ANSI-C word), and a timed-out hook does not block the call. Linear
+	# now: 7.7 s at 800 KB.
+	local big start
+	start=$SECONDS
+	big=$(awk 'BEGIN{printf "printf %%s $\047"; for (i = 0; i < 500000; i++) printf "a"; printf "\047 > /tmp/out\n"}')
+	_expect "$big" "T | /tmp/out"
+	big=$(awk 'BEGIN{printf "echo ${x:-"; for (i = 0; i < 500000; i++) printf "a"; printf "} > /tmp/out2\n"}')
+	_expect "$big" "T | /tmp/out2"
+	[ $((SECONDS - start)) -lt 30 ] || {
+		echo "took $((SECONDS - start))s"
+		return 1
+	}
+}
