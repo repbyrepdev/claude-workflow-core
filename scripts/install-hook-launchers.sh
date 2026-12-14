@@ -128,6 +128,23 @@ if [ "$DO_VERIFY" -eq 1 ]; then
 		_log "✓ 0 version-pinned hook refs"
 	fi
 
+	# (#2659) A ref into a plugin CHECKOUT runs that working copy's current
+	# branch in every session; it is as unhealthy as a pinned one. Found by the
+	# lib's one definition (pcr_checkout_refs_json), which follows the
+	# .claude/hooks link and fails rather than skip an unreadable manifest.
+	if ! checkout_refs=$(pcr_checkout_refs_json <"$SETTINGS"); then
+		_log "✗ could not enumerate plugin-checkout refs in $SETTINGS — refusing to report health (fail-closed)"
+		exit 1
+	fi
+	n_checkout=$(printf '%s' "$checkout_refs" | jq -r 'length')
+	if [ "$n_checkout" -gt 0 ]; then
+		_log "✗ $n_checkout hook ref(s) run straight from a plugin checkout — run --generate --migrate:"
+		printf '%s' "$checkout_refs" | jq -r '.[]' | while IFS= read -r r; do _log "    $r"; done
+		vrc=1
+	else
+		_log "✓ 0 hook refs run straight from a plugin checkout"
+	fi
+
 	# Every launcher reference must resolve to something executable. A ref
 	# pointing at a missing file is the exact failure this change exists to
 	# prevent, so it is checked explicitly rather than inferred.
@@ -252,37 +269,27 @@ if [ "$DO_GENERATE" -eq 1 ]; then
 		# version-pinned and still 404'd after a cache GC — the exact failure
 		# this script exists to end. Generating a launcher for a hook nothing
 		# references is free: it is an unused forwarder in a dir we own.
-		want=$(pcr_launcher_body "$base")
-		target="$LAUNCHER_DIR/$base"
-		if [ -f "$target" ] && [ "$(cat "$target")" = "$want" ] && [ -x "$target" ]; then
-			continue
-		fi
+		# One dispatch for every launcher writer (#2659): register-hook.sh and
+		# hooks/install-hooks.sh write a missing launcher themselves through the
+		# same pcr_ensure_launcher, so "is it current?" and "how is it written"
+		# (mktemp sibling, chmod 755, then an atomic mv) cannot differ by caller.
+		_gen_rc=0
+		pcr_ensure_launcher "$base" --plan >/dev/null || _gen_rc=$?
+		case "$_gen_rc" in
+		0) continue ;;
+		1) ;;
+		*)
+			echo "install-hook-launchers: no launcher can be generated for $base" >&2
+			exit 3
+			;;
+		esac
 		drift=1
 		if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
-			_log "would write launcher: $target"
+			_log "would write launcher: $(pcr_launcher_path "$base")"
 			continue
 		fi
-		# Atomic: write to a mktemp sibling then mv, so a concurrent hook
-		# invocation never reads a half-written launcher.
-		tmp=$(mktemp "$LAUNCHER_DIR/.${base}.XXXXXX") || {
-			echo "install-hook-launchers: mktemp failed in $LAUNCHER_DIR" >&2
-			exit 3
-		}
-		printf '%s\n' "$want" >"$tmp" || {
-			rm -f "$tmp"
-			echo "install-hook-launchers: write failed for $target" >&2
-			exit 3
-		}
-		chmod 755 "$tmp" || {
-			rm -f "$tmp"
-			echo "install-hook-launchers: chmod failed for $target" >&2
-			exit 3
-		}
-		mv -f "$tmp" "$target" || {
-			rm -f "$tmp"
-			echo "install-hook-launchers: mv failed for $target" >&2
-			exit 3
-		}
+		# pcr_ensure_launcher names the failing step on stderr itself.
+		pcr_ensure_launcher "$base" >/dev/null || exit 3
 		_log "installed launcher: $base"
 	done
 	shopt -u nullglob
@@ -324,17 +331,38 @@ case "$pinned_count" in '' | *[!0-9]*)
 	exit 3
 	;;
 esac
-if [ "$pinned_count" -eq 0 ]; then
-	_log "no version-pinned hook refs in $SETTINGS — already launcher-based or never registered"
+# (#2659) Refs into a plugin CHECKOUT migrate the same way: onto the launcher
+# for their basename, arguments kept. They join the pinned ones in ONE rewrite
+# set (migrate_json), so every safety check below — the launcher must exist, the
+# counts must parse — covers them too.
+checkout_json=$(pcr_checkout_refs_json <"$SETTINGS") || {
+	echo "install-hook-launchers: could not enumerate plugin-checkout refs — refusing to migrate (fail-closed)" >&2
+	exit 3
+}
+checkout_count=$(printf '%s' "$checkout_json" | jq -r 'length' 2>/dev/null) || checkout_count=""
+case "$checkout_count" in '' | *[!0-9]*)
+	echo "install-hook-launchers: could not count plugin-checkout refs — refusing to migrate (fail-closed)" >&2
+	exit 3
+	;;
+esac
+migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_json" '$a + $b | unique') || {
+	echo "install-hook-launchers: could not merge the pinned and checkout ref lists — refusing to migrate (fail-closed)" >&2
+	exit 3
+}
+if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ]; then
+	_log "no version-pinned hook refs (and none into a plugin checkout) in $SETTINGS — already launcher-based or never registered"
 	[ "$drift" -eq 1 ] && [ "$CHECK_ONLY" -eq 1 ] && exit 1
 	exit 0
 fi
 
 # Report per-version so a mixed-version settings.json is visible, not averaged.
-_log "found $pinned_count version-pinned hook ref(s) across version(s):"
-printf '%s' "$pinned_json" |
-	jq -r '.[] | capture("claude-workflow-core/claude-workflow-core/(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)/").v' |
-	sort | uniq -c | while read -r n v; do _log "    v$v — $n ref(s)"; done
+[ "$checkout_count" -eq 0 ] || _log "found $checkout_count hook ref(s) running straight from a plugin checkout"
+if [ "$pinned_count" -gt 0 ]; then
+	_log "found $pinned_count version-pinned hook ref(s) across version(s):"
+	printf '%s' "$pinned_json" |
+		jq -r '.[] | capture("claude-workflow-core/claude-workflow-core/(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)/").v' |
+		sort | uniq -c | while read -r n v; do _log "    v$v — $n ref(s)"; done
+fi
 
 # SSOT for splitting a hook command string into its PROGRAM token / arg tail /
 # basename — the SAME jq def block register-hook.sh uses, sourced from the lib so
@@ -363,8 +391,8 @@ fi
 # `done < <(jq …)` discards jq's exit status, so a broken filter or unreadable
 # input would yield an empty loop and migrate NOTHING while still reporting
 # success — a silent fail-OPEN (CR-in-CI #2540). Capture, check, THEN iterate.
-_progtokens=$(printf '%s' "$pinned_json" | jq -r "$PROGTOKEN_JQ"' .[] | progtoken') || {
-	echo "install-hook-launchers: could not extract program tokens from pinned refs — refusing to migrate (fail-closed)" >&2
+_progtokens=$(printf '%s' "$migrate_json" | jq -r "$PROGTOKEN_JQ"' .[] | progtoken') || {
+	echo "install-hook-launchers: could not extract program tokens from the refs to migrate — refusing to migrate (fail-closed)" >&2
 	exit 3
 }
 missing=0
@@ -378,7 +406,7 @@ while IFS= read -r b; do
 	if [ -x "$LAUNCHER_DIR/$b" ]; then
 		have_list="$have_list$b"$'\n'
 	else
-		_log "WARN: no executable launcher for $b — leaving its ref pinned (rewriting it would dangle)"
+		_log "WARN: no executable launcher for $b — leaving its ref as it is (rewriting it would dangle)"
 		missing=$((missing + 1))
 	fi
 done <<EOF
@@ -402,7 +430,7 @@ have_json=$(printf '%s' "$have_list" | jq -Rsc 'split("\n") | map(select(length 
 # index(...)` the input `.` is the ARRAY, so applying `progtoken` there feeds it
 # an array and jq dies "split input and separator must be strings" — the same
 # reason the rewrite filter below binds `$b` first.
-rewritable=$(printf '%s' "$pinned_json" | jq -r --argjson have "$have_json" "$PROGTOKEN_JQ"'
+rewritable=$(printf '%s' "$migrate_json" | jq -r --argjson have "$have_json" "$PROGTOKEN_JQ"'
 	[ .[] | (progtoken) as $t | select(($have | index($t)) != null) ] | length
 ') || {
 	echo "install-hook-launchers: could not count rewritable refs — refusing to migrate (fail-closed)" >&2
@@ -493,9 +521,11 @@ tmp=$(mktemp "$(dirname "$SETTINGS")/.settings.XXXXXX") || {
 # machine's pre-migration backup: 0 arg-bearing commands and 0 pinned
 # paths outside .hooks, so nothing was lost here — but it is luck, not
 # design.) Hook commands live under .hooks; nothing else may be touched.
-if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" "$PROGTOKEN_JQ"'
+if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout "$checkout_json" "$PROGTOKEN_JQ"'
   def relaunch:
-    if type == "string" and test("claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/")
+    if type == "string"
+       and (test("claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/")
+            or (. as $s | $checkout | index($s)) != null)
     then # program token only, then re-append any arguments verbatim — via the
          # SAME progtoken/progargs SSOT the completeness probe used above.
          (progtoken) as $b

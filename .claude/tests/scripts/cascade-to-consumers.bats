@@ -1,6 +1,10 @@
 #!/usr/bin/env bats
 # covers: scripts/cascade-to-consumers.sh
 
+# assert_output_contains / assert_output_lacks: .claude/tests/assert.bash
+# (#2631 — a bare [[ ]] cannot fail a test on bash 3.2).
+load ../assert
+
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." 2>&1 && pwd) || {
 		echo "FATAL: cd failed: $REPO_ROOT" >&2
@@ -61,6 +65,30 @@ YAML
 LOG="${GH_STUB_LOG:-/tmp/gh-stub.log}"
 echo "gh-stub: $*" >>"$LOG"
 case "$1" in
+  repo)
+    # (#2659) archive probe: `gh repo view <owner/name> --json isArchived`.
+    # GH_STUB_REPO_<repo>=archived|missing|error|garbage scripts the answer;
+    # unset means a live repo. `missing` and `error` mirror the real CLI's
+    # stderr for a repo that does not resolve and for a network failure.
+    if [ "$2" = "view" ]; then
+      env_repo=$(printf '%s' "$3" | tr '/-' '__')
+      state=$(printenv "GH_STUB_REPO_$env_repo" 2>/dev/null || echo "")
+      case "$state" in
+        archived) echo '{"isArchived":true}' ;;
+        missing)
+          echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2
+          exit 1
+          ;;
+        error)
+          echo "error connecting to api.github.com: Could not resolve host: api.github.com" >&2
+          exit 1
+          ;;
+        garbage) echo 'not json' ;;
+        *) echo '{"isArchived":false}' ;;
+      esac
+      exit 0
+    fi
+    ;;
   label)
     # gh label create --force is idempotent in the real CLI; stub is no-op.
     if [ "${GH_STUB_FAIL_LABEL:-0}" = "1" ]; then
@@ -461,4 +489,70 @@ EOF
 	run scripts/cascade-to-consumers.sh --consumer alpha
 	[ "$status" -eq 2 ]
 	[[ $output == *"incomplete"* ]]
+}
+
+# --- (#2659) archived / missing consumers -------------------------------
+
+@test "an ARCHIVED consumer is skipped, not failed, and never written to (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=archived scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[SKIP-ARCHIVED] alpha (org/alpha)" || return 1
+	assert_output_contains "skipped archived or missing: 1" || return 1
+	assert_output_contains "failed:          0" || return 1
+	# no write of any kind reached the read-only repo
+	run grep -cE 'label create|issue create' "$GH_STUB_LOG"
+	[ "$output" = "0" ] || return 1
+	run jq -r 'select(.consumer == "alpha") | .action' .claude/logs/cascade.jsonl
+	[ "$output" = "skip-archived" ]
+}
+
+@test "a consumer repo that no longer resolves is skipped, not failed (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=missing scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[SKIP-MISSING] alpha (org/alpha)" || return 1
+	assert_output_contains "skipped archived or missing: 1" || return 1
+	run grep -c 'label create' "$GH_STUB_LOG"
+	[ "$output" = "0" ] || return 1
+	run jq -r 'select(.consumer == "alpha") | .action' .claude/logs/cascade.jsonl
+	[ "$output" = "skip-missing" ]
+}
+
+@test "a failed archive probe (network) FAILS the consumer — never a silent skip (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=error scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "[FAIL] alpha (org/alpha) — gh repo view failed" || return 1
+	assert_output_contains "skipped archived or missing: 0" || return 1
+	run jq -r 'select(.consumer == "alpha") | .action' .claude/logs/cascade.jsonl
+	[ "$output" = "fail-repo-probe" ]
+}
+
+@test "unparsable archive-probe output fails closed (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=garbage scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "returned no isArchived field" || return 1
+	run grep -c 'label create' "$GH_STUB_LOG"
+	[ "$output" = "0" ]
+}
+
+@test "a live consumer is still cascaded after an archived one is skipped (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	# beta is moved off the new version so it needs a cascade; alpha is archived
+	sed -i.bak 's/pinned_version: "1.2.3"/pinned_version: "1.1.0"/' .github/consumers.yml
+	run env GH_STUB_REPO_org_alpha=archived scripts/cascade-to-consumers.sh --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[SKIP-ARCHIVED] alpha" || return 1
+	assert_output_contains "[CREATED] beta (org/beta)" || return 1
+	assert_output_contains "created:         1" || return 1
+}
+
+@test "--dry-run previews the archived skip too (#2659)" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_REPO_org_alpha=archived scripts/cascade-to-consumers.sh --dry-run --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[SKIP-ARCHIVED] alpha" || return 1
+	assert_output_lacks "[DRY-RUN] alpha"
 }

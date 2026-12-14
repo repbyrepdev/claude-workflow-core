@@ -20,7 +20,8 @@ set -uo pipefail
 #     .pre-commit-config.yaml does not pin claude-workflow-core.
 #   - Once per session per repo: a marker under
 #     <repo>/.claude/.session-state/consumer-pin-staleness/ records the check;
-#     markers older than 7 days are pruned.
+#     markers older than 7 days are pruned. Nothing is written (and nothing
+#     checked) when any directory on that path, or the marker, is a symlink.
 #   - Prints the check's advisory on STDOUT, which Claude Code adds to the
 #     prompt's context. (Claude never sees stderr from a hook that exits 0,
 #     which is where the SessionStart check writes it.)
@@ -70,9 +71,18 @@ slug=$(printf '%s' "$session_id" | tr -c 'A-Za-z0-9._-' '_')
 sum=$(printf '%s' "$session_id" | cksum | cut -d' ' -f1) || sum=""
 marker="$state_dir/$slug-$sum"
 [ -e "$marker" ] && exit 0
+# The marker must land inside this repo. A symlink at .claude, at
+# .claude/.session-state, at the state dir or at the marker itself would carry
+# the write somewhere else (the slug bounds the marker's NAME, not its
+# directory — CR on consumer PR #1249), so any of them being a link skips the
+# check: it is only advice.
+for _p in "$top/.claude" "$top/.claude/.session-state" "$state_dir" "$marker"; do
+	[ -L "$_p" ] && exit 0
+done
 # Mark before checking. A marker that cannot be written would make the check
-# repeat on every prompt, so then it is skipped — it is only advice.
-if ! mkdir -p "$state_dir" 2>/dev/null || ! : >"$marker" 2>/dev/null; then
+# repeat on every prompt, so then it is skipped. Created exclusively
+# (noclobber): bash then refuses an existing file and writes through no link.
+if ! mkdir -p "$state_dir" 2>/dev/null || ! (set -C && : >"$marker") 2>/dev/null; then
 	exit 0
 fi
 find "$state_dir" -type f -mtime +7 -delete 2>/dev/null || true

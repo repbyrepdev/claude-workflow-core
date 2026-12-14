@@ -144,3 +144,61 @@ _prompt() { # $1 = session id, $2 = cwd
 	[ "$output" = "# event: UserPromptSubmit" ] || return 1
 	grep -qxF '# auto-register: true' "$HOOK"
 }
+
+# --- CodeRabbit on the consumer refresh, plex_arr_media_stack#1249 (#2659) ----------
+
+@test "a symlinked state dir is never written through, and the check is skipped (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	mkdir -p "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude/.session-state"
+	ln -s "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude/.session-state/consumer-pin-staleness"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ] || return 1
+	# nothing was created where the link points
+	run find "$TEST_TMP/outside" -type f
+	[ -z "$output" ]
+}
+
+@test "a symlinked .claude/.session-state is refused the same way (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	mkdir -p "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude"
+	ln -s "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude/.session-state"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ] || return 1
+	run find "$TEST_TMP/outside" -type f
+	[ -z "$output" ]
+}
+
+@test "a dangling symlink planted at the marker path is not written through (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	local d="$TEST_TMP/consumer/.claude/.session-state/consumer-pin-staleness" m
+	mkdir -p "$d"
+	# the marker name the hook derives for session `s1`
+	m="$d/s1-$(printf '%s' s1 | cksum | cut -d' ' -f1)"
+	ln -s "$TEST_TMP/victim" "$m"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	[ ! -e "$TEST_TMP/victim" ]
+}
+
+@test "...while a REAL state dir still gets its marker and the advisory (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	mkdir -p "$TEST_TMP/consumer/.claude/.session-state"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "pins claude-workflow-core v0.34.108" || return 1
+	run find "$TEST_TMP/consumer/.claude/.session-state/consumer-pin-staleness" -type f
+	[ -n "$output" ]
+}
+
+@test "a symlinked .claude dir is refused the same way (#2659)" {
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	mkdir -p "$TEST_TMP/outside"
+	ln -s "$TEST_TMP/outside" "$TEST_TMP/consumer/.claude"
+	_prompt s1 "$TEST_TMP/consumer"
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ] || return 1
+	run find "$TEST_TMP/outside" -type f
+	[ -z "$output" ]
+}

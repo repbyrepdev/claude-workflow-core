@@ -253,3 +253,222 @@ LAUNCHER
 	)
 	printf '%s\n' "${tmpl//@@HOOK@@/$base}"
 }
+
+# pcr_launcher_current <hook_basename>
+#   rc 0 when <launcher-dir>/<base> exists, is an executable regular file, and
+#   holds exactly the body pcr_launcher_body emits today. rc 1 when it is
+#   missing, stale or not executable; rc 2 for a basename pcr_launcher_body
+#   refuses. The SAME comparison install-hook-launchers.sh --generate uses
+#   (both sides lose their trailing newline to $( )), so the two can never
+#   disagree about whether a launcher needs rewriting.
+pcr_launcher_current() {
+	local base=$1 want target
+	want=$(pcr_launcher_body "$base") || return 2
+	target=$(pcr_launcher_path "$base")
+	[ -f "$target" ] && [ -x "$target" ] || return 1
+	[ "$(cat "$target" 2>/dev/null)" = "$want" ]
+}
+
+# pcr_write_launcher <hook_basename>
+#   (Re)write that hook's launcher: the body goes to a mktemp file INSIDE the
+#   launcher dir (same filesystem, so the rename is atomic), is chmod'ed 755 and
+#   only then renamed over the target, so a hook firing mid-write runs the old
+#   launcher or the new one, never half of either. Prints nothing (callers go
+#   through pcr_ensure_launcher, which prints the path).
+#   rc 0 ok · 2 unsafe basename · 3 the dir, the temp file, the body write, the
+#   chmod or the rename failed (the target is untouched and no temp file is
+#   left behind).
+pcr_write_launcher() {
+	local base=$1 want dir target tmp
+	want=$(pcr_launcher_body "$base") || return 2
+	dir=$(pcr_launcher_dir)
+	target="$dir/$base"
+	mkdir -p "$dir" 2>/dev/null || {
+		echo "pcr_write_launcher: cannot create $dir" >&2
+		return 3
+	}
+	tmp=$(mktemp "$dir/.${base}.XXXXXX") || {
+		echo "pcr_write_launcher: mktemp failed in $dir" >&2
+		return 3
+	}
+	if ! printf '%s\n' "$want" >"$tmp"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: write failed for $target" >&2
+		return 3
+	fi
+	if ! chmod 755 "$tmp"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: chmod failed for $target" >&2
+		return 3
+	fi
+	if ! mv -f "$tmp" "$target"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: rename failed for $target" >&2
+		return 3
+	fi
+}
+
+# pcr_ensure_launcher <hook_basename> [--plan]
+#   Print the hook's launcher path, writing the launcher first when it is
+#   missing or stale. With --plan nothing is written, and rc 1 (the path is
+#   still printed) says it WOULD be. The one dispatch every launcher writer uses
+#   — register-hook.sh, hooks/install-hooks.sh and install-hook-launchers.sh
+#   --generate — so they cannot disagree about whether a launcher is current.
+#   (#2659: a plugin hook registered while it had no launcher used to be written
+#   into settings.json by its CHECKOUT path, so every session on the machine
+#   ran whatever branch that working copy had checked out.)
+#   rc 0 current or written · 1 would write (--plan) · 2 unsafe basename ·
+#   3 write failed. Nothing is printed for 2 or 3.
+pcr_ensure_launcher() {
+	local base=$1 rc=0
+	pcr_launcher_current "$base" || rc=$?
+	case "$rc" in
+	0) ;;
+	1)
+		if [ "${2:-}" = "--plan" ]; then
+			pcr_launcher_path "$base"
+			printf '\n'
+			return 1
+		fi
+		pcr_write_launcher "$base" || return $?
+		;;
+	*) return "$rc" ;;
+	esac
+	pcr_launcher_path "$base"
+	printf '\n'
+}
+
+# pcr_plugin_name — this plugin's name: from the manifest beside this lib (the
+# source checkout and every cache copy carry one), else the name pcr_cache_root
+# hard-codes (a consumer's vendored copy of this lib has no manifest next to it).
+_PCR_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _PCR_LIB_DIR=""
+pcr_plugin_name() {
+	local n=""
+	if [ -n "$_PCR_LIB_DIR" ] && [ -f "$_PCR_LIB_DIR/../.claude-plugin/plugin.json" ]; then
+		n=$(jq -r '.name // empty' "$_PCR_LIB_DIR/../.claude-plugin/plugin.json" 2>/dev/null) || n=""
+	fi
+	printf '%s' "${n:-claude-workflow-core}"
+}
+
+# pcr_is_plugin_checkout <dir> — is <dir> a checkout (or cache copy) of THIS
+#   plugin? The ONE test for it (#2659), used to decide where registration may
+#   point and which settings refs are ours. <dir> is resolved PHYSICALLY first,
+#   so a path through a symlink (`<repo>/.claude/scripts/..`, the
+#   `.claude/hooks -> ../hooks` link) lands on the checkout itself, and the test
+#   is the manifest's NAME, not which copy of a script happens to be running.
+#   rc 0 yes · 1 no (or <dir> does not exist) · 2 a manifest is there but cannot
+#   be read: a caller that verifies must fail closed on 2.
+pcr_is_plugin_checkout() {
+	local d n
+	d=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+	[ -f "$d/.claude-plugin/plugin.json" ] || return 1
+	n=$(jq -r '.name // empty' "$d/.claude-plugin/plugin.json" 2>/dev/null) || return 2
+	[ -n "$n" ] || return 2
+	[ "$n" = "$(pcr_plugin_name)" ]
+}
+
+# pcr_checkout_refs_json — settings JSON on stdin → a JSON array of every hook
+#   command that runs straight from a CHECKOUT of this plugin: its program is
+#   <dir>/hooks/<name>.sh and <dir>, resolved physically, passes
+#   pcr_is_plugin_checkout. A ref through the `.claude/hooks` link counts; a
+#   version-pinned cache path does not (it has its own migration). register-
+#   hook.sh wrote such refs whenever a hook had no launcher yet (#2659).
+#   rc 1 when the settings cannot be parsed or a matching ref's manifest cannot
+#   be read — never a quietly shorter list.
+pcr_checkout_refs_json() {
+	local cmds c p root rc list=""
+	cmds=$(jq -r '[.hooks // {} | .. | objects | .command? // empty | strings] | unique | .[]') || return 1
+	while IFS= read -r c; do
+		[ -n "$c" ] || continue
+		p=${c%% *} # the program token, as progpath splits it
+		case "$p" in */hooks/*.sh) ;; *) continue ;; esac
+		if [[ $p =~ claude-workflow-core/claude-workflow-core/[0-9]+\.[0-9]+\.[0-9]+/hooks/ ]]; then
+			continue
+		fi
+		root="${p%/*}/.."
+		rc=0
+		pcr_is_plugin_checkout "$root" || rc=$?
+		case "$rc" in
+		0) list="$list$c"$'\n' ;;
+		1) ;;
+		*)
+			echo "pcr_checkout_refs_json: cannot read the manifest of $(cd -P "$root" 2>/dev/null && pwd -P) (for $p)" >&2
+			return 1
+			;;
+		esac
+	done <<EOF
+$cmds
+EOF
+	printf '%s' "$list" | jq -Rsc 'split("\n") | map(select(length > 0))'
+}
+
+# pcr_owned_jq — the jq def `owned($ld; $refs)`: is this hook command one of
+# the plugin's own registrations? Use with pcr_progtoken_jq (it calls progpath).
+# Three shapes qualify, and nothing else: a bare basename match would also hit
+# an operator's own ~/tool/hooks/<same name>.sh (CR-in-CI #2540).
+#   1. under the version-agnostic launcher dir ($ld)
+#   2. a version-pinned plugin-cache path
+#      …/claude-workflow-core/claude-workflow-core/<semver>/hooks/<name>.sh
+#   3. one of $refs: the refs pcr_checkout_refs_json found running straight
+#      from a checkout of this plugin (the shape #2659 removes)
+# Shared by register-hook.sh (--unregister) and pcr_prune_stale_matchers, so
+# what counts as "ours" cannot drift between them.
+pcr_owned_jq() {
+	cat <<'JQ'
+  def owned($ld; $refs):
+    (type == "string")
+    and (. as $c
+         | progpath as $p
+         | (($ld != "") and ($p | startswith($ld + "/")))
+           or ($p | test("/claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/[^/]+$"))
+           or ($refs | any(. == $c)));
+JQ
+}
+
+# The jq behind pcr_prune_stale_matchers. Private: the function is the one entry
+# point, so its arguments and the defs it needs cannot be got wrong by a caller.
+_pcr_prune_stale_matchers_jq() {
+	cat <<'JQ'
+  if ($cmd | owned($ld; $refs)) then
+    ($cmd | progbasename) as $base
+    | if ((.hooks // {}) | has($ev)) and ((.hooks[$ev] | type) == "array") then
+        .hooks[$ev] |= (
+          map(
+            if type == "object" and (.hooks | type) == "array" and ((.matcher // "") != $mt)
+            then (.hooks | length) as $n
+                 | .hooks |= map(
+                     select((((.command // null) | owned($ld; $refs))
+                             and ((.command | progbasename) == $base)) | not))
+                 # drop a group only when THIS prune emptied it; one that was
+                 # already empty is somebody else's and stays as it was
+                 | if $n > 0 and (.hooks | length) == 0 then empty else . end
+            else . end))
+      else . end
+  else . end
+JQ
+}
+
+# pcr_prune_stale_matchers <event> <matcher> <command>
+#   settings JSON on stdin → the same JSON on stdout without <command>'s hook's
+#   own entries filed in <event> under a matcher other than <matcher>, when
+#   <command> is plugin-owned (otherwise unchanged).
+#
+#   Why (#2659): both writers upsert by (event, matcher, command). When a release
+#   changes a hook's `# matcher:` frontmatter, re-registering it ADDED an entry
+#   under the new matcher and kept the old one, so the hook ran twice and still
+#   fired on the tools the new matcher drops: #2660 gave symlink-write-guard a
+#   matcher, and its old matcher-less registration kept it running on every
+#   Read. Other events are left alone (a hook registered under a second event
+#   was put there on purpose), and so is everything that is not ours.
+#
+#   Only for a PLUGIN hook being registered: callers do not call this for a
+#   consumer's own hook. The ONE call both writers make (register-hook.sh,
+#   hooks/install-hooks.sh). rc non-zero: stdout is not a settings file.
+pcr_prune_stale_matchers() {
+	local settings refs
+	settings=$(cat) || return 1
+	refs=$(printf '%s' "$settings" | pcr_checkout_refs_json) || return 1
+	printf '%s' "$settings" | jq --arg ev "$1" --arg mt "$2" --arg cmd "$3" \
+		--arg ld "$(pcr_launcher_dir)" --argjson refs "$refs" \
+		"$(pcr_progtoken_jq)$(pcr_owned_jq)$(_pcr_prune_stale_matchers_jq)"
+}

@@ -995,3 +995,64 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_bash "$CONS" 'printf x > out*/*.log'
 	_allowed
 }
+
+# --- CodeRabbit on the consumer refresh, plex_arr_media_stack#1249 (#2659) ----------
+
+@test "a file-tool path ENDING in a newline is refused, not judged without it (#2659)" {
+	# `evil<LF>` links into the plugin; a plain `evil` sits beside it. $( )
+	# dropped the trailing newline, so the guard judged `evil` and allowed a
+	# write that goes through the symlink.
+	: >"$CONS/.claude/hooks/evil"
+	ln -s "$PLUG/hooks/shared-hook.sh" "$CONS/.claude/hooks/evil"$'\n'
+	_tool "$CONS" Write "$CONS/.claude/hooks/evil"$'\n'
+	_denied
+	assert_output_contains "contains a newline"
+	# the plain name beside it is still an ordinary, allowed write
+	_tool "$CONS" Write "$CONS/.claude/hooks/evil"
+	_allowed
+}
+
+@test "an EMPTY PATH entry is the cwd: a write there, outside the repo, is refused (#2659)" {
+	# A trailing `:` is an empty entry, which the shell searches as the current
+	# directory. `for d in $PATH` dropped it, so Rule B never saw that dir.
+	_bash /usr/share "printf x > not-a-real-file-xyz" "PATH='$PATH:'"
+	_denied
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo"
+}
+
+@test "a RELATIVE PATH entry is searched from the cwd: a write there is refused (#2659)" {
+	# It was resolved from the HOOK's own directory (`/` here), where `share`
+	# does not exist, and skipped.
+	_bash /usr "printf x > share/not-a-real-file-xyz" "PATH='share:$PATH'"
+	_denied
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo"
+}
+
+@test "...while with an empty PATH entry a write inside the repo is still allowed (#2659)" {
+	_bash "$CONS" "printf x > notes.txt" "PATH='$PATH:'"
+	_allowed
+}
+
+@test "a leaf symlink whose target cannot be read is judged where it sits, not waved through (#2659)" {
+	# readlink failing (the link vanished mid-check, or a loop) returned
+	# "allowed" before the directory was looked at.
+	local link
+	link=$(find /usr/bin -maxdepth 1 -type l 2>/dev/null | head -n 1)
+	[ -n "$link" ] || skip "no symlink in /usr/bin on this runner (#2659)"
+	mkdir -p "$TEST_TMP/stubbin"
+	printf '#!/bin/sh\nexit 1\n' >"$TEST_TMP/stubbin/readlink"
+	chmod +x "$TEST_TMP/stubbin/readlink"
+	_bash "$CONS" "printf x > '$link'" "PATH='$TEST_TMP/stubbin:$PATH'"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+}
+
+@test "a NotebookEdit notebook_path ending in a newline is refused the same way (#2659)" {
+	: >"$CONS/.claude/hooks/nb.ipynb"
+	ln -s "$PLUG/hooks/shared-hook.sh" "$CONS/.claude/hooks/nb.ipynb"$'\n'
+	jq -nc --arg f "$CONS/.claude/hooks/nb.ipynb"$'\n' --arg d "$CONS" \
+		'{tool_name:"NotebookEdit", tool_input:{notebook_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
+	_run_payload ""
+	_denied
+	assert_output_contains "contains a newline"
+}
