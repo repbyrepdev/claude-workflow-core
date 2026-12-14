@@ -214,12 +214,61 @@ if [ "$INLINE_SKIP" = "1" ] || [ "${SYMLINK_WRITE_GUARD_SKIP:-0}" = "1" ]; then
 	hook_deny "symlink-write-guard" "bypass REFUSED — the audit row could not be written to .claude/logs/pipeline-skip.jsonl (${_audit_err:-no diagnostic}), and an unlogged bypass is not a bypass this guard offers. Fix the log path, then retry."
 fi
 
+# `//` and `/./` collapsed, `..` resolved lexically. The protected-dir match
+# and the symlink walk compare components, and `.claude//hooks` or
+# `.claude/tests/../hooks` is the same directory to the kernel.
+_norm() { # $1 = absolute path
+	local rest=${1#/} comp out=""
+	while [ -n "$rest" ]; do
+		case "$rest" in
+		*/*)
+			comp=${rest%%/*}
+			rest=${rest#*/}
+			;;
+		*)
+			comp=$rest
+			rest=""
+			;;
+		esac
+		case "$comp" in
+		"" | .) ;;
+		..) out=${out%/*} ;;
+		*) out="$out/$comp" ;;
+		esac
+	done
+	printf '%s' "${out:-/}"
+}
+
+# BASES: every directory a relative path may be relative to, normalised and
+# de-duplicated as it grows. Each relative cd is joined to EVERY base so far,
+# so the set can double per cd: without the dedupe `cd .` sixteen times made
+# 65,536 entries, and without the cap a long enough chain would outlast the
+# hook timeout — and a timed-out PreToolUse hook does not block the call.
+_MAX_BASES=64
+_NBASES=1
+BASES=$(_norm "$CWD")
+_add_base() { # $1 = absolute dir
+	local b
+	b=$(_norm "$1")
+	case "
+$BASES
+" in
+	*"
+$b
+"*) return 0 ;;
+	esac
+	_NBASES=$((_NBASES + 1))
+	[ "$_NBASES" -le "$_MAX_BASES" ] ||
+		hook_deny "symlink-write-guard" "the command changes directory in more ways than this hook follows ($_MAX_BASES distinct directories) — failing closed. Split the command, or write absolute paths."
+	BASES="$BASES
+$b"
+}
+
 # --- collect targets ----------------------------------------------------------
-# TARGETS: literal paths. PATTERNS: paths with wildcards. BASES: every
-# directory a relative path may be relative to. CUS: unresolvable cd targets.
+# TARGETS: literal paths. PATTERNS: paths with wildcards. CUS: unresolvable
+# cd targets.
 TARGETS=$FILE_PATH
 PATTERNS=""
-BASES=$CWD
 CUS=""
 _incomplete=0
 while IFS= read -r _rec; do
@@ -228,18 +277,18 @@ while IFS= read -r _rec; do
 	"G	"*) PATTERNS=$(printf '%s\n%s' "$PATTERNS" "${_rec#G	}") ;;
 	"C	"*)
 		# A chain: a relative cd is relative to wherever the previous ones
-		# may have left the shell, so it is joined to EVERY base so far.
+		# may have left the shell, so it is joined to EVERY base so far
+		# (iterating over a snapshot, since _add_base grows the set).
 		_cdt=${_rec#C	}
 		case "$_cdt" in
-		/*) BASES=$(printf '%s\n%s' "$BASES" "$_cdt") ;;
+		/*) _add_base "$_cdt" ;;
 		*)
-			_new=""
+			_snap=$BASES
 			while IFS= read -r _b; do
-				[ -n "$_b" ] && _new=$(printf '%s\n%s' "$_new" "$_b/$_cdt")
+				[ -n "$_b" ] && _add_base "$_b/$_cdt"
 			done <<B_EOF
-$BASES
+$_snap
 B_EOF
-			BASES=$(printf '%s\n%s' "$BASES" "$_new")
 			;;
 		esac
 		;;
@@ -296,31 +345,6 @@ Install a tool with its package manager. A script you mean to run belongs
 inside the repo (or a temp dir), run by its path.
 
 $_BYPASS_HINT"
-}
-
-# `//` and `/./` collapsed, `..` resolved lexically. The protected-dir match
-# and the symlink walk compare components, and `.claude//hooks` or
-# `.claude/tests/../hooks` is the same directory to the kernel.
-_norm() { # $1 = absolute path
-	local rest=${1#/} comp out=""
-	while [ -n "$rest" ]; do
-		case "$rest" in
-		*/*)
-			comp=${rest%%/*}
-			rest=${rest#*/}
-			;;
-		*)
-			comp=$rest
-			rest=""
-			;;
-		esac
-		case "$comp" in
-		"" | .) ;;
-		..) out=${out%/*} ;;
-		*) out="$out/$comp" ;;
-		esac
-	done
-	printf '%s' "${out:-/}"
 }
 
 _has_protected() { # $1 = path; rc 0 when it passes through .claude/{scripts,hooks,_lib}

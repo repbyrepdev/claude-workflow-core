@@ -30,7 +30,7 @@ teardown() {
 	local fresh="$TEST_TMP/fresh"
 	mkdir -p "$fresh"
 	git -C "$fresh" init -q
-	run bash -c "cd '$fresh' && source '$LIB' && PIPELINE_GATE_SKIP_REASON=r pipeline_skip_log probe"
+	run bash -c 'cd "$1" && source "$2" && PIPELINE_GATE_SKIP_REASON=r pipeline_skip_log probe' _ "$fresh" "$LIB"
 	[ "$status" -eq 0 ]
 	[ "$(jq -c '{sha, branch, gate}' "$fresh/.claude/logs/pipeline-skip.jsonl")" = '{"sha":"unknown","branch":"unknown","gate":"probe"}' ]
 }
@@ -40,7 +40,7 @@ teardown() {
 	mkdir -p "$r"
 	git -C "$r" init -q -b work
 	git -C "$r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x
-	run bash -c "cd '$r' && source '$LIB' && PIPELINE_GATE_SKIP_REASON='a \"quoted\" reason' pipeline_skip_log probe"
+	run bash -c 'cd "$1" && source "$2" && PIPELINE_GATE_SKIP_REASON="$3" pipeline_skip_log probe' _ "$r" "$LIB" 'a "quoted" reason'
 	[ "$status" -eq 0 ]
 	[ "$(jq -r .branch "$r/.claude/logs/pipeline-skip.jsonl")" = "work" ]
 	[ "$(jq -r .sha "$r/.claude/logs/pipeline-skip.jsonl")" = "$(git -C "$r" rev-parse HEAD)" ]
@@ -52,7 +52,7 @@ teardown() {
 	mkdir -p "$r/.claude"
 	git -C "$r" init -q
 	: >"$r/.claude/logs" # a FILE where the log dir should be
-	run bash -c "cd '$r' && source '$LIB' && pipeline_skip_log probe"
+	run bash -c 'cd "$1" && source "$2" && pipeline_skip_log probe' _ "$r" "$LIB"
 	[ "$status" -ne 0 ]
 	assert_output_contains "audit append FAILED"
 	assert_output_contains "pipeline-skip.jsonl"

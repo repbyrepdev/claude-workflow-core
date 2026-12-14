@@ -16,12 +16,19 @@ setup() {
 }
 
 _lex() { # $1 = command → records with TAB shown as " | " and \036 as "<NL>"
-	printf '%s' "$1" | shell_write_targets /HOME | sed $'s/\t/ | /; s/\036/<NL>/g'
+	# The tokenizer's status is checked BEFORE sed: in a pipeline sed would
+	# exit 0 on empty input and a failed run would read as "no records".
+	local recs
+	recs=$(printf '%s' "$1" | shell_write_targets /HOME) || {
+		echo "shell_write_targets failed (rc=$?) for: $1" >&2
+		return 1
+	}
+	printf '%s' "$recs" | sed $'s/\t/ | /; s/\036/<NL>/g; s/\034/<DYN>/g'
 }
 
 _expect() { # $1 = command, $2 = expected records (newline-separated)
 	local got
-	got=$(_lex "$1")
+	got=$(_lex "$1") || return 1
 	[ "$got" = "$2" ] || {
 		printf 'command:  %s\nexpected: %s\ngot:      %s\n' "$1" "$2" "$got"
 		return 1
@@ -203,6 +210,24 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 
 @test "the code record keeps nested shells for the caller to unwrap" {
 	_expect "bash -c 'bash -c \"echo > deep\"'" 'S | bash -c "echo > deep"'
+}
+
+@test "a substitution inside eval or a -c operand does not drop the outer code" {
+	# The nested command reset the outer one's state, and the eval's words
+	# and the pending -c operand were lost (CodeRabbit, phase 2 r1).
+	_expect 'eval echo y '"'"'>'"'"' z "$(true)"' "S | echo y > z <DYN> "
+	_expect 'bash -c "echo > a $(true)"' "S | echo > a <DYN>"
+}
+
+@test "shell option parsing: the first non-option word is the script, and its args are data" {
+	_expect "bash -o pipefail -c 'cat > x'" "S | cat > x"
+	_expect "bash --rcfile rc -c 'cat > y'" "S | cat > y"
+	# After the script name a -c belongs to the script.
+	_expect "bash ./show-args.sh -c 'echo x > z'" ""
+	# Only the first -c operand is code; a second is a positional argument.
+	_expect "bash -c 'echo a' -c 'echo b > w'" "S | echo a"
+	# A heredoc fed to a SCRIPT is that script's stdin, not code.
+	_expect "$(printf 'bash ./s.sh <<EOF\n> v\nEOF')" ""
 }
 
 # --- odd input ---------------------------------------------------------------------

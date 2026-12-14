@@ -347,14 +347,33 @@ function is_wrapper(b) {
 function is_shell(b) {
 	return (b == "bash" || b == "sh" || b == "zsh" || b == "dash" || b == "ksh" || b == "mksh")
 }
-# `eval a b c` runs its arguments joined by spaces, as code.
-function flush_eval(   t) {
-	if (in_eval && neval > 0) { t = pjoin(ev, neval, " "); emit_code(t) }
-	in_eval = 0; neval = 0
+# `eval a b c` runs its arguments joined by spaces, as code. The buffer is
+# per nesting level (evb[sp, i]): a $(...) inside the arguments must not
+# clear the eval around it.
+function flush_eval(   t, i, tmp) {
+	if (in_eval && evn[sp] > 0) {
+		for (i = 1; i <= evn[sp]; i++) tmp[i] = evb[sp, i]
+		t = pjoin(tmp, evn[sp], " ")
+		emit_code(t)
+	}
+	in_eval = 0; evn[sp] = 0
 }
+# Every per-command flag, so <SUB can save them all and >SUB restore them.
 function cmdreset() {
 	expect = ""; cmdpos = 1; in_tee = 0; in_dd = 0; in_cd = 0; past_ddash = 0; wrapped = 0; in_test = 0
-	in_shell = 0; want_code = 0; code_seen = 0; in_eval = 0; neval = 0
+	in_shell = 0; shell_optarg = 0; want_code = 0; code_seen = 0; in_eval = 0; evn[sp] = 0
+}
+function cmdsave() {
+	S_expect[sp] = expect; S_cmdpos[sp] = cmdpos; S_tee[sp] = in_tee; S_dd[sp] = in_dd
+	S_cd[sp] = in_cd; S_past[sp] = past_ddash; S_wrap[sp] = wrapped; S_test[sp] = in_test
+	S_shell[sp] = in_shell; S_optarg[sp] = shell_optarg; S_want[sp] = want_code
+	S_seen[sp] = code_seen; S_eval[sp] = in_eval; S_first[sp] = first
+}
+function cmdrestore() {
+	expect = S_expect[sp]; cmdpos = S_cmdpos[sp]; in_tee = S_tee[sp]; in_dd = S_dd[sp]
+	in_cd = S_cd[sp]; past_ddash = S_past[sp]; wrapped = S_wrap[sp]; in_test = S_test[sp]
+	in_shell = S_shell[sp]; shell_optarg = S_optarg[sp]; want_code = S_want[sp]
+	code_seen = S_seen[sp]; in_eval = S_eval[sp]; first = S_first[sp]
 }
 function resolve(k, s,   r) {
 	r = s
@@ -405,21 +424,17 @@ END {
 		if (tt[k] == "O") {
 			o = tv[k]
 			if (o == "<SUB") {
+				# Save the outer command at this level, then start the
+				# nested one a level deeper with a fresh state.
+				cmdsave()
 				sp++
-				S_expect[sp] = expect; S_cmdpos[sp] = cmdpos; S_tee[sp] = in_tee; S_dd[sp] = in_dd
-				S_cd[sp] = in_cd; S_past[sp] = past_ddash; S_wrap[sp] = wrapped; S_test[sp] = in_test
-				S_first[sp] = first
 				cmdreset(); first = 0
 				continue
 			}
 			if (o == ">SUB") {
 				if (in_cd) print "C\t" home
 				flush_eval()
-				if (sp > 0) {
-					expect = S_expect[sp]; cmdpos = S_cmdpos[sp]; in_tee = S_tee[sp]; in_dd = S_dd[sp]
-					in_cd = S_cd[sp]; past_ddash = S_past[sp]; wrapped = S_wrap[sp]; in_test = S_test[sp]
-					first = S_first[sp]; sp--
-				}
+				if (sp > 0) { sp--; cmdrestore() }
 				continue
 			}
 			if (o == "NL" || o == ";" || o == ";;" || o == "&" || o == "&&" || o == "||" || o == "|" || o == "|&" || o == "(" || o == ")") {
@@ -452,11 +467,19 @@ END {
 		# A shell running a string or reading a heredoc runs CODE: `bash -c`,
 		# `sh -lc`, `eval`. Quoted text is data everywhere else, so without
 		# this `bash -c "cat > x"` would hide its write in a quoted word.
-		if (want_code) { emit_code(wv); want_code = 0; code_seen = 1; continue }
-		if (in_eval) { ev[++neval] = wv; continue }
+		if (want_code) { emit_code(wv); want_code = 0; code_seen = 1; in_shell = 0; continue }
+		if (in_eval) { evb[sp, ++evn[sp]] = wv; continue }
 		if (in_shell) {
-			if (wv ~ /^-[A-Za-z]*c[A-Za-z]*$/) want_code = 1
-			continue
+			# Option parsing as bash does it: the first non-option word is
+			# the script, and everything after it (a later -c included) is
+			# that script s data. Options that take an argument consume the
+			# next word without ending option parsing.
+			if (shell_optarg) { shell_optarg = 0; continue }
+			if (wv == "-o" || wv == "+o" || wv == "-O" || wv == "+O" || wv == "--rcfile" || wv == "--init-file") { shell_optarg = 1; continue }
+			if (wv ~ /^-[A-Za-z]*c[A-Za-z]*$/) { want_code = 1; continue }
+			if (wv == "--") { in_shell = 0; continue }
+			if (wv ~ /^[-+]/) continue
+			in_shell = 0; continue
 		}
 		if (in_cd) {
 			if (!past_ddash && wv == "--") { past_ddash = 1; continue }
@@ -473,8 +496,8 @@ END {
 		if (atcmd || wrapped) {
 			if (base == "tee") { in_tee = 1; past_ddash = 0; continue }
 			if (base == "dd") { in_dd = 1; continue }
-			if (is_shell(base)) { in_shell = 1; continue }
-			if (base == "eval") { in_eval = 1; neval = 0; continue }
+			if (is_shell(base)) { in_shell = 1; wrapped = 0; continue }
+			if (base == "eval") { in_eval = 1; evn[sp] = 0; continue }
 		}
 		if (in_dd && wv ~ /^of=/) { out("T", k, substr(wv, 4)); continue }
 		if (atcmd && (wv == "cd" || wv == "pushd")) { in_cd = 1; past_ddash = 0; continue }

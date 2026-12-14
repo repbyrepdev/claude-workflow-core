@@ -78,7 +78,9 @@ _mkrepo_plugin() { # $1 = dir; this repo's layout, with git
 }
 
 _run_payload() { # $1 = env assignments ("" for none), $2 = guard; payload in $TEST_TMP/p.json
-	run bash -c "cd / && ${1} bash '${2:-$GUARD}' < '$TEST_TMP/p.json'"
+	# Paths go in as positional arguments, not spliced into the script: a
+	# checkout path with an apostrophe would otherwise break the quoting.
+	run bash -c "cd / && ${1} bash \"\$1\" < \"\$2\"" _ "${2:-$GUARD}" "$TEST_TMP/p.json"
 }
 
 _bash() { # $1 = payload cwd, $2 = command, [$3 = env, $4 = guard]
@@ -184,12 +186,15 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 		ln -s "$(command -v "$tool")" "$nojq/$tool"
 	done
 	jq -nc --arg f "$PLUG/.claude/hooks/shared-hook.sh" --arg d "$PLUG" '{tool_name:"Read", tool_input:{file_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
-	run bash -c "cd / && PATH='$nojq' '$BASH' '$GUARD' < '$TEST_TMP/p.json'"
+	run bash -c 'cd / && PATH="$1" "$2" "$3" < "$4"' _ "$nojq" "$BASH" "$GUARD" "$TEST_TMP/p.json"
 	_allowed
 	jq -nc --arg f "$PLUG/.claude/hooks/shared-hook.sh" --arg d "$PLUG" '{tool_name:"Write", tool_input:{file_path:$f}, cwd:$d}' >"$TEST_TMP/p.json"
-	run bash -c "cd / && PATH='$nojq' '$BASH' '$GUARD' < '$TEST_TMP/p.json'"
-	[ "$status" -ne 0 ] || {
-		echo "a write tool with no jq was allowed: $output"
+	run bash -c 'cd / && PATH="$1" "$2" "$3" < "$4"' _ "$nojq" "$BASH" "$GUARD" "$TEST_TMP/p.json"
+	# Without jq the deny cannot be JSON: exit 2 is the stderr-only form a
+	# PreToolUse hook BLOCKS with. Exit 1 would be an error that lets the
+	# call through.
+	[ "$status" -eq 2 ] || {
+		echo "a write tool with no jq must exit 2 (blocking); got $status: $output"
 		return 1
 	}
 	assert_output_contains "jq not installed"
@@ -525,6 +530,37 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 @test "code nested deeper than the lexer follows falls back to the protected-word scan" {
 	_bash "$PLUG" "bash -c 'bash -c \"bash -c \\\"bash -c x > .claude/hooks/d\\\"\"'"
 	_denied
+}
+
+@test "a substitution inside eval or a -c operand does not hide the write around it" {
+	_bash "$PLUG" 'eval echo y '"'"'>'"'"' .claude/hooks/z "$(true)"'
+	_denied
+	_bash "$PLUG" 'bash -c "cat > .claude/hooks/x $(true)"'
+	_denied
+}
+
+@test "shell arguments that are data are not code: no false denial" {
+	_bash "$PLUG" "bash ./show-args.sh -c 'echo x > .claude/hooks/x'"
+	_allowed
+	# ...while an option with an argument does not end option parsing.
+	_bash "$PLUG" "bash -o pipefail -c 'cat > .claude/hooks/x'"
+	_denied
+}
+
+@test "the directory set is bounded: duplicates collapse, and past the cap the hook refuses" {
+	# Each relative cd joins EVERY candidate so far, so the set can double
+	# per cd; unbounded, a long chain outlasts the hook timeout (and a
+	# timed-out PreToolUse hook does not block). cd . adds nothing new.
+	local dots="" n=0
+	while [ "$n" -lt 20 ]; do
+		dots="${dots}cd . && "
+		n=$((n + 1))
+	done
+	_bash "$PLUG" "${dots}echo x > notes.txt"
+	_allowed
+	_bash "$PLUG" "cd a && cd b && cd c && cd d && cd e && cd f && cd g && echo x > notes.txt"
+	_denied
+	assert_output_contains "changes directory in more ways"
 }
 
 @test "the other shell-running tools are inspected too: Monitor and the terminal MCP tool" {
