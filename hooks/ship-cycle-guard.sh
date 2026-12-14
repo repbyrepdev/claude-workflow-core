@@ -118,6 +118,17 @@ if ! TOOL_NAME=$(printf '%s' "$PAYLOAD" | jq -r '.tool_name // ""' 2>/dev/null);
 	deny "payload unparseable — failing closed"
 fi
 
+# The repo this call works in is the PAYLOAD's cwd. The hook process runs in
+# the session's start checkout, which with worktrees or several sessions is
+# another repo, or the same repo on another session's branch: the guard then
+# judged the call against THAT pipeline. A release-gate PR's Phase 1 agents
+# were refused for want of a directive that only the main checkout's own,
+# unrelated feature branch could have emitted (#2659).
+_scg_cwd=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
+if [ -n "$_scg_cwd" ] && [ -d "$_scg_cwd" ]; then
+	cd "$_scg_cwd" || deny "cannot enter the payload cwd '$_scg_cwd' — failing closed"
+fi
+
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
 	echo "ship-cycle-guard: SKILL_WRAPPER=1 (env) — passing through (tool=${TOOL_NAME:-?}, ppid=$PPID)" >&2
 	exit 0

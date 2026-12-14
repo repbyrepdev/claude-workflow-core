@@ -12,6 +12,10 @@ set -u
 # Emergency bypass: `[no-issue: <reason>]` in the commit body. Logged to
 # .claude/logs/no-issue-commits.jsonl for weekly audit.
 #
+# The marker is commit-level only (#2667): it never makes a branch PR-able,
+# because every PR still needs an issue. No-issue work lives on a scratch
+# branch until one exists; the branch rule is in _lib/branch-convention.sh.
+#
 # Registered in .pre-commit-config.yaml under stages: [commit-msg].
 
 MSG_FILE="${1:-}"

@@ -93,6 +93,21 @@ if [ -z "$BASE" ]; then
 	fi
 fi
 
+# (#2665) The touched set starts at the merge-base with the freshest ref
+# for $BASE (origin/<base> once fetched), not at the local tip: after a
+# squash merge + rebase onto origin/main, `main...HEAD` measured from the
+# stale local main and routed the merged PR's suites too. _lib/review-base.sh
+# is the SSOT (plugin layout: _lib/; consumer: .claude/_lib/). BASE stays
+# as given wherever that is already exact, and when nothing resolves.
+for _rb_lib in "$REPO_ROOT/_lib/review-base.sh" "$REPO_ROOT/.claude/_lib/review-base.sh"; do
+	if [ -r "$_rb_lib" ]; then
+		# shellcheck source=../_lib/review-base.sh
+		. "$_rb_lib"
+		BASE=$(review_base_rev "$BASE")
+		break
+	fi
+done
+
 # Verify BASE is resolvable — previously the 3 stacked `|| true` calls
 # conflated "nothing touched" with "git diff failed on bad base", silently
 # reporting no-op when actually every query errored.

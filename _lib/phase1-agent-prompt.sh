@@ -1,4 +1,5 @@
 #!/bin/bash
+# set-u: opt-out — sourced by scripts/ship-pr-cycle.sh; a top-level set -u would leak into the orchestrator (the CLI branch at the bottom is the executed path).
 # v0.7.2 (#26): emit canonical Phase 1 agent prompt with READ-ONLY directive
 # + treadmill-proofing + scope guards baked in. Called by ship-pr-cycle.sh
 # when emitting the phase1 directive, OR directly by skills that fire Phase 1
@@ -13,6 +14,25 @@
 #   → prints the full prompt to stdout
 
 # shellcheck disable=SC2034  # function exported for callers
+
+# (#2665) Where the review diff starts. `main..HEAD` against a stale local
+# main (squash merge + rebase onto origin/main) handed the agents the merged
+# PR's files as well; _lib/review-base.sh resolves the merge-base with the
+# freshest base ref and keeps the name `main` wherever that is already exact.
+# Without the lib: `main`, the pre-#2665 behaviour.
+_phase1_review_base() {
+	local _rb_lib
+	_rb_lib="$(dirname "${BASH_SOURCE[0]}")/review-base.sh"
+	if [ -r "$_rb_lib" ]; then
+		# shellcheck source=./review-base.sh
+		. "$_rb_lib" || true
+	fi
+	if [ "$(type -t review_base_rev 2>/dev/null)" = "function" ]; then
+		review_base_rev main
+	else
+		printf 'main\n'
+	fi
+}
 
 # Per-agent focus blocks. Each agent gets a tight scope so they don't
 # overlap. Treadmill-proofing applies uniformly.
@@ -82,6 +102,8 @@ phase1_agent_prompt() {
 
 	local focus
 	focus=$(_phase1_agent_focus "$agent") || return $?
+	local review_base
+	review_base=$(_phase1_review_base)
 
 	# v0.34.35 (#2240) canonical-review-exclusion: in a CONSUMER, narrow the
 	# review surface to its consumer-authored (non-canonical) changed files. The
@@ -116,7 +138,7 @@ phase1_agent_prompt() {
 			# silent-failure-hunter: empty-on-failure must NOT read as "review
 			# nothing".)
 			local _noncanon
-			if _noncanon=$(canonical_review_noncanonical_changed main); then
+			if _noncanon=$(canonical_review_noncanonical_changed "$review_base"); then
 				if [ -n "$_noncanon" ]; then
 					scope_clause="
 CANONICAL-EXCLUSION: review ONLY these consumer-authored files (any other changed files are byte-identical pinned-canonical mirrors, upstream-reviewed + hash-drift-enforced — out of scope):
@@ -132,7 +154,7 @@ CANONICAL-EXCLUSION: every changed file is byte-identical to the pinned plugin c
 	fi
 
 	cat <<EOF
-Review the diff \`git diff main..HEAD\` for the current branch (HEAD ${sha:-<resolve>}, round $round).
+Review the diff \`git diff ${review_base}..HEAD\` for the current branch (HEAD ${sha:-<resolve>}, round $round).
 
 $focus
 ${scope_clause}
@@ -171,13 +193,14 @@ phase05_agent_prompt() {
 		return 2
 	fi
 
-	local focus
+	local focus review_base
 	focus=$(_phase1_agent_focus "$agent") || return $?
+	review_base=$(_phase1_review_base)
 
 	cat <<EOF
 Phase 0.5 prefilter (${provider}) — pre-Claude pass on the diff.
 
-Review the diff \`git diff main..HEAD\` for the current branch (HEAD ${sha:-<resolve>}).
+Review the diff \`git diff ${review_base}..HEAD\` for the current branch (HEAD ${sha:-<resolve>}).
 
 $focus
 

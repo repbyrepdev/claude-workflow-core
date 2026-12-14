@@ -13,6 +13,8 @@
 # as well as 4/5. A suite guarding a test-infrastructure contract must not
 # itself depend on the newest shell.
 
+load ../review-base-fixture
+
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)
 	TEST_TMP=$(mktemp -d -t audits-header.XXXXXX) || {
@@ -316,6 +318,38 @@ _fixture() {
 	case "$output" in
 	*"no-op"* | *"consider:"*)
 		echo "--list emitted the no-coverage advisory instead of a list: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2665: the default base is the merge-base with origin/main, not a stale local main" {
+	# After a squash merge + rebase onto origin/main, `main...HEAD` starts
+	# at the stale local main and routes the suites of the merged PR's files.
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb" _lib/merged-lib.sh hooks/branch-hook.sh || return 1
+	local w="$RB_REPO"
+	# Test infrastructure stays UNTRACKED so it is never itself "touched".
+	mkdir -p "$w/scripts" "$w/.claude/tests"
+	cp "$REPO_ROOT/scripts/test-touched.sh" "$w/scripts/"
+	cp "$REPO_ROOT/_lib/review-base.sh" "$w/_lib/"
+	printf '#!/usr/bin/env bats\n# covers: _lib/merged-lib.sh\n@test "m" { true; }\n' >"$w/.claude/tests/merged.bats"
+	printf '#!/usr/bin/env bats\n# covers: hooks/branch-hook.sh\n@test "b" { true; }\n' >"$w/.claude/tests/branch.bats"
+	run env -u LIST_ONLY bash -c "cd '$w' && scripts/test-touched.sh --list"
+	[ "$status" -eq 0 ] || {
+		echo "test-touched failed: $output"
+		return 1
+	}
+	case "$output" in
+	*branch.bats*) ;;
+	*)
+		echo "this branch's suite did not route: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*merged.bats*)
+		echo "the suite of a file already squash-merged on origin/main routed: $output"
 		return 1
 		;;
 	esac

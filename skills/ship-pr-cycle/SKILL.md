@@ -142,16 +142,20 @@ On round N>1 the launcher's agent line becomes `[RESUME] SendMessage to=<agentId
 Once that's in place, wire the git post-commit hook one-time per clone:
 
 ```bash
-# If .git/hooks/post-commit is new, write the file with shebang first.
+# Ask git where hooks live: in a linked worktree .git is a file and hooks are
+# in the common dir; core.hooksPath moves them (#2667).
+HOOKS_DIR=$(git rev-parse --git-path hooks)
+mkdir -p "$HOOKS_DIR"
+# If the post-commit hook is new, write the file with shebang first.
 # (When appending to an existing hook, skip this — `cat >>` keeps the
 # existing shebang.)
-[ -e .git/hooks/post-commit ] || printf '#!/bin/bash\n' > .git/hooks/post-commit
-cat >> .git/hooks/post-commit <<'EOF'
+[ -e "$HOOKS_DIR/post-commit" ] || printf '#!/bin/bash\n' > "$HOOKS_DIR/post-commit"
+cat >> "$HOOKS_DIR/post-commit" <<'EOF'
 REPO_ROOT=$(git rev-parse --show-toplevel)
 [ -x "$REPO_ROOT/.claude/hooks/post-commit-ship-cycle.sh" ] && \
   "$REPO_ROOT/.claude/hooks/post-commit-ship-cycle.sh" || true
 EOF
-chmod +x .git/hooks/post-commit
+chmod +x "$HOOKS_DIR/post-commit"
 ```
 
 The `[ -x ... ] && ... || true` guard intentionally no-ops when the dispatcher is absent — so the git post-commit hook is safe to install even before the dispatcher shim lands. Once the shim is in place, every `git commit` fires `ship-pr-cycle.sh resume` detached. Logs to `.claude/logs/ship-cycle-resume.jsonl` + `.claude/logs/ship-cycle-resume-<sha-prefix-8>.log` (SHA truncated to 8 chars via `head -c 8` in post-commit-ship-cycle.sh — chosen for log-filename brevity, not the `--short` default of 7).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: pre-commit-hooks/prove-yourself-gate.sh
+# covers: pre-commit-hooks/prove-yourself-gate.sh _lib/prove-yourself-scope.sh
 #
 # #2291: pre-commit gate enforcing per-finding prove-yourself coverage +
 # graduation. It delegates record-shape validation to the skill (check-commit),
@@ -46,6 +46,7 @@ exit 0
 EOF
 	chmod +x "$STUB"
 	HEAD_SHA=$(cd "$TEST_TMP" && git rev-parse HEAD)
+	BRANCH=$(cd "$TEST_TMP" && git symbolic-ref --short HEAD)
 }
 
 teardown() {
@@ -58,12 +59,13 @@ _seed_round() {
 		"$1" >"$TEST_TMP/.claude/review-log/${HEAD_SHA}.jsonl"
 }
 
-# _seed_cover <covers_count> [source=phase1] [ts=2020-01-02T00:00:00Z]
-# Default ts is AFTER the round start; default source is phase1.
+# _seed_cover <covers_count> [source=phase1] [ts=2020-01-02T00:00:00Z] [branch=$BRANCH]
+# Default ts is AFTER the round start; default source is phase1; default
+# branch is the fixture's own (#2665: only this branch's records count).
 _seed_cover() {
 	_COVER_N=$((${_COVER_N:-0} + 1))
-	printf '{"source":"%s","covers_count":%s,"ts":"%s"}\n' \
-		"${2:-phase1}" "$1" "${3:-2020-01-02T00:00:00Z}" \
+	printf '{"source":"%s","covers_count":%s,"ts":"%s","branch":"%s"}\n' \
+		"${2:-phase1}" "$1" "${3:-2020-01-02T00:00:00Z}" "${4:-$BRANCH}" \
 		>"$TEST_TMP/.claude/.session-state/prove-yourself/cover-${_COVER_N}.json"
 }
 
@@ -153,6 +155,79 @@ _run_gate() {
 	_run_gate
 	[ "$status" -eq 1 ]
 	[[ $output == *coverage* ]]
+}
+
+# ---- #2665: only THIS branch's records count ------------------------------
+# The coverage count walked the whole state dir recursively. check-commit
+# validates only this branch's top-level records, so anything else that
+# counted was coverage nobody had validated.
+
+@test "#2665: another branch's record does NOT count toward coverage (BLOCKED)" {
+	_seed_round 2
+	_seed_cover 1
+	_seed_cover 1 phase1 2020-01-02T00:00:00Z "feat/some-other-pr"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "another branch's record satisfied this branch's coverage: $output"
+		return 1
+	}
+	[[ $output == *"Prove-yourself records cover: 1"* ]]
+}
+
+@test "#2665: a record with no attribution at all does NOT count (BLOCKED)" {
+	_seed_round 1
+	printf '{"source":"phase1","covers_count":1,"ts":"2020-01-02T00:00:00Z"}\n' \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/legacy.json"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "an unattributed record counted as this branch's coverage: $output"
+		return 1
+	}
+	[[ $output == *"Prove-yourself records cover: 0"* ]]
+}
+
+@test "#2665: a record parked in a subdirectory does NOT count (BLOCKED)" {
+	# check-commit's glob never validates it, so it must not count either.
+	_seed_round 1
+	mkdir -p "$TEST_TMP/.claude/.session-state/prove-yourself/archive"
+	printf '{"source":"phase1","covers_count":1,"ts":"2020-01-02T00:00:00Z","branch":"%s"}\n' "$BRANCH" \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/archive/x.json"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "an unvalidated record in a subdirectory counted: $output"
+		return 1
+	}
+	[[ $output == *"Prove-yourself records cover: 0"* ]]
+}
+
+@test "#2665: a record attributed by its covered sha counts without a branch stamp" {
+	# Detached-HEAD records carry no branch; the sha alone places them.
+	_seed_round 1
+	printf '{"source":"phase1","covers_count":1,"ts":"2020-01-02T00:00:00Z","covered_sha":"%s"}\n' "$HEAD_SHA" \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/by-sha.json"
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "a record covering HEAD did not count: $output"
+		return 1
+	}
+	[[ $output == *graduated* ]]
+}
+
+@test "#2665: an older recorder's fix record counts through its ledger row" {
+	# Fix records written before #2665 have neither stamp; the tracked
+	# ledger row for the same evidence_path holds the sha they covered.
+	_seed_round 1
+	printf '{"source":"phase1","covers_count":1,"ts":"2020-01-02T00:00:00Z"}\n' \
+		>"$TEST_TMP/.claude/.session-state/prove-yourself/inflight.json"
+	mkdir -p "$TEST_TMP/.claude/audit"
+	printf '{"kind":"fix","covered_sha":"%s","evidence_path":".claude/.session-state/prove-yourself/inflight.json"}\n' "$HEAD_SHA" \
+		>"$TEST_TMP/.claude/audit/prove-yourself.jsonl"
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "an in-flight record attributed by the ledger did not count: $output"
+		return 1
+	}
+	[[ $output == *graduated* ]]
 }
 
 @test "a round with zero findings passes without graduating" {

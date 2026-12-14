@@ -95,7 +95,16 @@ done
 higher=$(printf '%s\n%s\n' "$PIN" "$CACHE_MAX" | sort -V | tail -1)
 if [ "$higher" = "$CACHE_MAX" ]; then
 	# Consumer pin is BEHIND the latest installed release — the staleness case.
-	printf 'session-start-consumer-pin-staleness: ⚠ this repo pins claude-workflow-core v%s but v%s is installed.\n  Refresh: address the auto:plugin-release-cascade issue, or run refresh-from-source then bump the .pre-commit-config rev to v%s.\n' "$PIN" "$CACHE_MAX" "$CACHE_MAX" >&2
+	# refresh-from-source.sh moves the .pre-commit-config rev together with the
+	# files (#2664), so the advice is that one command, from the newest release
+	# when its copy is runnable (an absolute path: the consumer ships none).
+	_rfs="$CACHE_DIR/$CACHE_MAX/scripts/refresh-from-source.sh"
+	if [ -x "$_rfs" ]; then
+		_how="run $_rfs --consumer-path '$(dirname "$CONFIG")'"
+	else
+		_how="run refresh-from-source.sh from the v$CACHE_MAX plugin"
+	fi
+	printf 'session-start-consumer-pin-staleness: ⚠ this repo pins claude-workflow-core v%s but v%s is installed.\n  Refresh: address the auto:plugin-release-cascade issue, or %s (it moves the .pre-commit-config rev to v%s with the files).\n' "$PIN" "$CACHE_MAX" "$_how" "$CACHE_MAX" >&2
 else
 	# Consumer pin is NEWER than any cached release (cache behind / unreleased pin).
 	printf 'session-start-consumer-pin-staleness: ⚠ this repo pins claude-workflow-core v%s but the newest installed release is v%s.\n  The plugin cache may be behind — reinstall via the plugin manager (/plugin reload claude-workflow-core).\n' "$PIN" "$CACHE_MAX" >&2

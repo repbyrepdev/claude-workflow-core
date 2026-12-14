@@ -1,4 +1,5 @@
 #!/bin/bash
+# set-u: opt-out — sourced library; inherits the caller's set -u/-e options.
 # v0.6.5 (#39) — plugin-cache fallback resolver for phase hooks.
 #
 # WHY: Phase hooks (phase0.5-*, phase1-launcher.sh, etc.) reference shared

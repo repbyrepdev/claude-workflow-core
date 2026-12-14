@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # auto-register: false
 # v4.15.E #493 — Phase 1 launcher helper.
 #
@@ -18,8 +19,6 @@
 # in a round and proceeds. A one-shot "here's what round N needs" print
 # closes the "which 7 again?" loophole. Claude copy-pastes the list
 # into a single Agent-parallel message rather than deciding ad-hoc.
-
-set -euo pipefail
 
 ROUND="${1:-next}"
 
@@ -82,7 +81,21 @@ fi
 # findings), base stays main. If the clean SHA equals HEAD (we just
 # committed on top of a clean round), base is that SHA's predecessor
 # minus one — practically identical to clean-SHA.
-BASE_REF="main"
+#
+# (#2665) "main" means the merge-base with the freshest main ref
+# (origin/main once fetched), resolved by _lib/review-base.sh. After a
+# squash merge + rebase onto origin/main, a stale local main made the full
+# diff `main..HEAD` include the merged PR's files. FULL_BASE_REF stays the
+# literal `main` wherever that is already exact (output unchanged), and
+# when nothing resolves. It is also the "no incremental base" sentinel
+# the checks below compare against.
+FULL_BASE_REF="main"
+if [ -r "$PLUGIN_LIB/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$PLUGIN_LIB/review-base.sh"
+	FULL_BASE_REF=$(review_base_rev main)
+fi
+BASE_REF="$FULL_BASE_REF"
 SCOPE_NOTE="full diff (round 1 baseline OR no prior clean round)"
 if [ "$ROUND" -gt 1 ]; then
 	COLLECT=".claude/hooks/_phase1-collect-logs.sh"
@@ -119,7 +132,7 @@ if [ "$ROUND" -gt 1 ]; then
 			# Walk newest-to-oldest via git log.
 			CLEAN_SHA=""
 			if [ -n "$CLEAN_TUPLES" ]; then
-				for branch_sha in $(git log --pretty=%H main..HEAD 2>/dev/null); do
+				for branch_sha in $(git log --pretty=%H "$FULL_BASE_REF"..HEAD 2>/dev/null); do
 					if printf '%s\n' "$CLEAN_TUPLES" | grep -q "^${branch_sha}|"; then
 						CLEAN_SHA="$branch_sha"
 						break
@@ -154,9 +167,9 @@ if [ "$ROUND" -gt 1 ]; then
 					# silent ancestry walk failure.
 					gl_err=$(mktemp)
 					gl_rc=0
-					git_log_out=$(git log --pretty=%H main..HEAD 2>"$gl_err") || gl_rc=$?
+					git_log_out=$(git log --pretty=%H "$FULL_BASE_REF"..HEAD 2>"$gl_err") || gl_rc=$?
 					if [ "$gl_rc" -ne 0 ] || [ -s "$gl_err" ]; then
-						echo "phase1-launcher: WARN: git log main..HEAD emitted stderr (rc=$gl_rc): $(head -c 200 "$gl_err")" >&2
+						echo "phase1-launcher: WARN: git log ${FULL_BASE_REF}..HEAD emitted stderr (rc=$gl_rc): $(head -c 200 "$gl_err")" >&2
 					fi
 					rm -f "$gl_err"
 					for branch_sha in $git_log_out; do
@@ -200,11 +213,13 @@ fi
 # PR #782 to 25 phase-1 rounds across 20 commits.
 ARF="$(dirname "$0")/agent-relevant-files.sh"
 CARRY="$(dirname "$0")/phase-log-carry-forward.sh"
-# Phase 1 r1 code-reviewer MED: BASE_REF != "main" is a structural-not-string
-# property — gate carry-forward when we have a prior reviewed SHA on the
-# branch (which is what BASE_REF=CLEAN_SHA or REVIEWED_SHA indicates).
+# Phase 1 r1 code-reviewer MED: BASE_REF != FULL_BASE_REF is a structural-
+# not-string property — gate carry-forward when we have a prior reviewed SHA
+# on the branch (which is what BASE_REF=CLEAN_SHA or REVIEWED_SHA indicates).
 # Equivalent to "round > 1 with prior history", branch-name-agnostic.
-if [ "$BASE_REF" != "main" ] && [ -x "$ARF" ] && [ -x "$CARRY" ]; then
+# (#2665: was a comparison with the literal "main", which FULL_BASE_REF is
+# no longer whenever local main is stale.)
+if [ "$BASE_REF" != "$FULL_BASE_REF" ] && [ -x "$ARF" ] && [ -x "$CARRY" ]; then
 	# Phase 1 r1 silent-failure-hunter HIGH (conf 9): rc=2 (tooling broken
 	# — yq missing, config corrupt) used to fall through to the full
 	# launcher path identically to rc=0 (relevant files present). Operator
@@ -668,7 +683,7 @@ for agent in $EFFECTIVE_AGENTS; do
 		# emitting the "no code files in diff" branch below.
 		DIFF_FILES=$(git diff --name-only "${BASE_REF}..HEAD" 2>/dev/null | { grep -E '\.(sh|yml|yaml|py|js|ts|go)$' || true; } | tr '\n' ' ' | sed 's/ $//')
 		SEMGREP_ARGS="--config=auto --error"
-		if [ "$ROUND" -gt 1 ] && [ "$BASE_REF" != "main" ]; then
+		if [ "$ROUND" -gt 1 ] && [ "$BASE_REF" != "$FULL_BASE_REF" ]; then
 			# BASE_REF is the last-clean-sha on round N>1 — use it as baseline.
 			SEMGREP_ARGS="$SEMGREP_ARGS --baseline-ref $BASE_REF"
 		fi

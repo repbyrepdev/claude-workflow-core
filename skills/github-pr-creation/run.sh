@@ -267,7 +267,7 @@ else
 	# skill-bypass-guard.
 	export SKILL_WRAPPER=1
 	COPILOT_RC=0
-	"$COPILOT_HELPER" "Draft a GitHub PR body for this diff: $(cat "$DIFF_TMP"). Mirror this template's section structure exactly: $TEMPLATE_TEXT. Output the full body only (no preamble, no trailing notes). Include 'Closes #<issue>' line at the bottom referencing the issue from the branch name (feat/vX.Y-Z/NNN-...). Required area label must match the change scope (monitoring|infrastructure|security|performance) — must stay in sync with .github/labels.yml SSOT." \
+	"$COPILOT_HELPER" "Draft a GitHub PR body for this diff: $(cat "$DIFF_TMP"). Mirror this template's section structure exactly: $TEMPLATE_TEXT. Output the full body only (no preamble, no trailing notes). Include 'Closes #<issue>' line at the bottom referencing the issue from the branch name (<type>/vX.Y.Z/<issue-num>-<slug>). Required area label must match the change scope (monitoring|infrastructure|security|performance) — must stay in sync with .github/labels.yml SSOT." \
 		>"$BODY_TMP" 2>"$ERR_TMP" || COPILOT_RC=$?
 	# Distinguish grep rc=1 (legitimate empty/whitespace) from rc>1
 	# (read error / IO fault) — without the explicit case the operator

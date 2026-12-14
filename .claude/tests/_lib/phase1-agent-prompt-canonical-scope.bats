@@ -9,11 +9,14 @@
 # consumer-skip.sh so the lib's BASH_SOURCE-relative sourcing + plugin-root
 # resolution land on the fixture, not the real repo.
 
+load ../review-base-fixture
+
 setup() {
 	P1_SRC="${BATS_TEST_DIRNAME}/../../../_lib/phase1-agent-prompt.sh"
 	REVEX_SRC="${BATS_TEST_DIRNAME}/../../../_lib/canonical-review-exclude.sh"
 	SKIP_SRC="${BATS_TEST_DIRNAME}/../../../_lib/canonical-consumer-skip.sh"
-	[ -f "$P1_SRC" ] && [ -f "$REVEX_SRC" ] && [ -f "$SKIP_SRC" ]
+	RB_SRC="${BATS_TEST_DIRNAME}/../../../_lib/review-base.sh"
+	[ -f "$P1_SRC" ] && [ -f "$REVEX_SRC" ] && [ -f "$SKIP_SRC" ] && [ -f "$RB_SRC" ]
 	TEST_TMP=$(mktemp -d -t p1cs.XXXXXX) || return 1
 	PLUGIN="$TEST_TMP/plugin"
 	REPO="$TEST_TMP/repo"
@@ -21,6 +24,7 @@ setup() {
 	cp "$P1_SRC" "$PLUGIN/_lib/phase1-agent-prompt.sh"
 	cp "$REVEX_SRC" "$PLUGIN/_lib/canonical-review-exclude.sh"
 	cp "$SKIP_SRC" "$PLUGIN/_lib/canonical-consumer-skip.sh"
+	cp "$RB_SRC" "$PLUGIN/_lib/review-base.sh"
 	LIB="$PLUGIN/_lib/phase1-agent-prompt.sh"
 	printf '{"name":"x"}\n' >"$PLUGIN/.claude-plugin/plugin.json"
 	printf 'canonical body\n' >"$PLUGIN/hooks/foo.sh"
@@ -113,4 +117,60 @@ teardown() {
 	run phase1_agent_prompt code-reviewer "$REPO" abc1234 1
 	[ "$status" -eq 0 ]
 	[[ $output != *"CANONICAL-EXCLUSION"* ]]
+}
+
+# ---- #2665: the review scope starts at the merge-base, not a stale main ----
+# After a squash merge + rebase onto origin/main, local main predates the
+# squash commit, so `main..HEAD` hands the agents the merged PR's files too.
+
+@test "#2665: the prompt's diff starts at the merge-base while local main is stale" {
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb"
+	cd "$RB_REPO"
+	# shellcheck source=../../../_lib/phase1-agent-prompt.sh
+	. "$LIB"
+	run phase1_agent_prompt code-reviewer "$RB_REPO" abc1234 1
+	[ "$status" -eq 0 ]
+	[[ $output == *"git diff $RB_MB..HEAD"* ]] || {
+		echo "the phase-1 prompt does not scope from the merge-base $RB_MB: $output"
+		return 1
+	}
+	[[ $output != *"git diff main..HEAD"* ]] || return 1
+	run phase05_agent_prompt code-reviewer "$RB_REPO" abc1234 copilot
+	[ "$status" -eq 0 ]
+	[[ $output == *"git diff $RB_MB..HEAD"* ]] || {
+		echo "the phase-0.5 prompt does not scope from the merge-base: $output"
+		return 1
+	}
+}
+
+@test "#2665 consumer: the review list omits the already-merged PR's files" {
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb"
+	cd "$RB_REPO"
+	# shellcheck source=../../../_lib/phase1-agent-prompt.sh
+	. "$LIB"
+	run phase1_agent_prompt code-reviewer "$RB_REPO" abc1234 1
+	[ "$status" -eq 0 ]
+	[[ $output == *"  - b.txt"* ]] || {
+		echo "this branch's own file is not in the review list: $output"
+		return 1
+	}
+	[[ $output != *"  - a.txt"* ]] || {
+		echo "a.txt (already squash-merged on origin/main) leaked into the review list: $output"
+		return 1
+	}
+}
+
+@test "#2665: with local main current the prompt still reads main..HEAD" {
+	# The control: the name stays wherever it already meant the right range.
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb"
+	git -C "$RB_REPO" branch -q -f main origin/main
+	cd "$RB_REPO"
+	# shellcheck source=../../../_lib/phase1-agent-prompt.sh
+	. "$LIB"
+	run phase1_agent_prompt code-reviewer "$RB_REPO" abc1234 1
+	[ "$status" -eq 0 ]
+	[[ $output == *"git diff main..HEAD"* ]]
 }

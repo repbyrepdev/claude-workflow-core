@@ -1,4 +1,5 @@
 #!/bin/bash
+# set-u: opt-out — sourced by the ship-pr-cycle merge gate; options are the caller's.
 # v0.7.3 (#28): no-orphan-deferrals merge-gate enforcement.
 #
 # Goal: when a PR claims to close an epic (`Closes #N` in the PR body), the

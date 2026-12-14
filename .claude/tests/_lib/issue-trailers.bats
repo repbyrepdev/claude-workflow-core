@@ -782,3 +782,95 @@ Fixes #15'
 		;;
 	esac
 }
+
+# ---- issue_trailers_for_pr: issues closed in ANOTHER repository -----------
+#
+# closingIssuesReferences lists every issue the PR closes, in ANY repository:
+# `Closes other/repo#42` is a closing reference too. Both callers take this
+# function's output as issue numbers in THIS repository — the epic check runs
+# `gh issue view N --repo <this repo>`, the merge rollup runs
+# auto-close-parent.sh on N — so a bare 42 from another repo names a
+# different, unrelated local issue, and the rollup can close ITS parent epic.
+
+# A gh shim that answers `pr view` from a JSON fixture the way the real gh
+# does: only the fields named by --json are exported, and --jq runs over them
+# with a real jq. So what is under test is the library's own filter, not an
+# answer pre-baked into the stub — which is the gap that let the old filter
+# (`.number` and nothing else) look correct.
+_gh_pr_fixture_stub() { # $1 = full PR JSON (every field gh could export)
+	mkdir -p "$TEST_TMP/bin"
+	printf '%s' "$1" >"$TEST_TMP/pr.json"
+	cat >"$TEST_TMP/bin/gh" <<'SHIM'
+#!/bin/bash
+set -u
+[ "${1:-} ${2:-}" = "pr view" ] || exit 0
+fields="" expr=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--json | --jq)
+		[ "$#" -ge 2 ] || exit 2
+		if [ "$1" = "--json" ]; then fields=$2; else expr=$2; fi
+		shift 2
+		;;
+	*) shift ;;
+	esac
+done
+jq -c --arg f "$fields" '($f | split(",")) as $k
+	| with_entries(select(.key as $x | any($k[]; . == $x)))' "$GH_STUB_PR_JSON" |
+	if [ -n "$expr" ]; then jq -r "$expr"; else cat; fi
+SHIM
+	chmod +x "$TEST_TMP/bin/gh"
+	PATH="$TEST_TMP/bin:$PATH"
+	GH_STUB_PR_JSON="$TEST_TMP/pr.json"
+	export PATH GH_STUB_PR_JSON
+}
+
+@test "trailers: an issue closed in ANOTHER repository is not returned as a local number" {
+	# #7 is local; other/repo#42 is not; #8 is local but spelled with the
+	# owner's display case, which GitHub treats as the same repository.
+	_gh_pr_fixture_stub '{
+		"url": "https://github.com/testowner/testrepo/pull/123",
+		"closingIssuesReferences": [
+			{"number": 7, "repository": {"name": "testrepo", "owner": {"login": "testowner"}}},
+			{"number": 42, "repository": {"name": "repo", "owner": {"login": "other"}}},
+			{"number": 8, "repository": {"name": "TestRepo", "owner": {"login": "TestOwner"}}}
+		]}'
+	local got rc=0
+	got=$(issue_trailers_for_pr 123 2>"$TEST_TMP/err") || rc=$?
+	[ "$rc" -eq 0 ] || {
+		echo "rc $rc: $(cat "$TEST_TMP/err")"
+		return 1
+	}
+	[ "$got" = "$(printf '7\n8')" ] || {
+		echo "expected only this repository's issues (7, 8); got: $(printf '%s' "$got" | tr '\n' ' ')"
+		return 1
+	}
+	# Dropped ALOUD: the operator should know the PR also closes something
+	# elsewhere that this repository's rollup will not touch.
+	grep -qF 'other/repo#42' "$TEST_TMP/err" || {
+		echo "the cross-repository reference was dropped silently: $(cat "$TEST_TMP/err")"
+		return 1
+	}
+}
+
+@test "trailers: a reference whose repository cannot be told is UNKNOWN, not local" {
+	# No repository on the reference, or no parseable PR url to compare it
+	# with: the number cannot be placed, so the answer is "could not ask"
+	# (rc 1 — callers fall back and say so), never a bare local number.
+	local fixture
+	for fixture in \
+		'{"url": "https://github.com/testowner/testrepo/pull/123", "closingIssuesReferences": [{"number": 9}]}' \
+		'{"closingIssuesReferences": [{"number": 9, "repository": {"name": "testrepo", "owner": {"login": "testowner"}}}]}'; do
+		_gh_pr_fixture_stub "$fixture"
+		local got rc=0
+		got=$(issue_trailers_for_pr 123 2>/dev/null) || rc=$?
+		[ "$rc" -ne 0 ] || {
+			echo "an unplaceable reference was returned as local (got: $got) for: $fixture"
+			return 1
+		}
+		[ -z "$got" ] || {
+			echo "a failed answer still emitted numbers: $got"
+			return 1
+		}
+	done
+}

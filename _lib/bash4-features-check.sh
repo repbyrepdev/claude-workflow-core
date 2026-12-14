@@ -20,13 +20,13 @@ set -u
 # Detected features (bash-4+):
 #   mapfile -d, readarray -d         — bash 4.4
 #   shopt -s globstar                — bash 4.0
-#   declare -A, typeset -A           — bash 4.0 (assoc arrays)
+#   declare/typeset/local -A         — bash 4.0 (assoc arrays)
 #   ${var^^}, ${var,,}, ${var^}, ${var,}  — bash 4.0 (case transforms)
 #   &>>                               — bash 4.0 (append both streams)
 #   mapfile / readarray builtins     — bash 4.0 (any form)
 #   ;& and ;;& case terminators      — bash 4.0 (PARSE error on 3.2)
 #   coproc                            — bash 4.0
-#   declare/typeset -g               — bash 4.2
+#   declare/typeset/local -g         — bash 4.2
 #   declare/typeset/local -n nameref — bash 4.3
 #   ${arr[-1]} negative subscripts   — bash 4.3
 #   ${var@Q} parameter transforms    — bash 4.4+ (@Q @E @P @A @K @a @k @U @u @L)
@@ -160,6 +160,17 @@ _b4_hit() {
 # `2>log readarray y`).
 _B4_PRE='(^|[;{()&|`])[[:space:]]*(((if|then|elif|else|do|while|until|!|builtin|command|time)([[:space:]]+-[A-Za-z][A-Za-z-]*)*|[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?=[^[:space:]]*|[0-9]*[<>]{1,2}[[:space:]]*[^[:space:]]+)[[:space:]]+)*'
 
+# Attribute builtin + its option words, up to the start of the word that
+# carries the bash-4 flag; each rule appends its flag letter (#1199). These
+# builtins read EVERY leading option word, so `declare -r -A m` is exactly
+# `declare -rA m` — but the old form (`[[:space:]]+-[a-zA-Z]*A`) read only
+# the FIRST word, and one harmless flag in front walked past the -A/-g/-n
+# rules. `+` words are options to the same parser (`declare +x -A m`), and
+# `local` takes declare's options (3.2 rejects `local -A`/`-g` as well).
+# Only a CONTIGUOUS run of option words is read: the first other word (a
+# name, `name=value`, `--`) ends it, so `declare -r msg="-A"` stays clean.
+_B4_DECL_OPTS='(declare|typeset|local)([[:space:]]+[-+][a-zA-Z]+)*[[:space:]]+[-+][a-zA-Z]*'
+
 bash4_features_check_content() {
 	local display="${1:-}" content="${2:-}" body shebang
 	[ -n "$display" ] && [ -n "$content" ] || return 0
@@ -215,10 +226,10 @@ bash4_features_check_content() {
 		findings="${findings:+$findings
 }  - shopt -s globstar (bash 4.0)"
 	fi
-	# declare -A / typeset -A (bash 4.0)
-	if _b4_hit "$body" "${_B4_PRE}(declare|typeset)[[:space:]]+-[a-zA-Z]*A" && ! _b4_waived "$content" declare-A; then
+	# declare -A / typeset -A / local -A (bash 4.0), in any option word.
+	if _b4_hit "$body" "${_B4_PRE}${_B4_DECL_OPTS}A" && ! _b4_waived "$content" declare-A; then
 		findings="${findings:+$findings
-}  - declare -A / typeset -A (bash 4.0 associative arrays)"
+}  - declare -A / typeset -A / local -A (bash 4.0 associative arrays)"
 	fi
 	# Case transforms ${var^^} ${var,,} etc. (bash 4.0). The optional
 	# `(\[[^]]+\])?` catches array-element forms like ${arr[0]^^} or
@@ -258,15 +269,16 @@ bash4_features_check_content() {
 		findings="${findings:+$findings
 }  - coproc (bash 4.0)"
 	fi
-	# declare/typeset -g global-scope flag (bash 4.2).
-	if _b4_hit "$body" "${_B4_PRE}(declare|typeset)[[:space:]]+-[a-zA-Z]*g" && ! _b4_waived "$content" declare-g; then
+	# declare/typeset/local -g global-scope flag (bash 4.2), any option word.
+	if _b4_hit "$body" "${_B4_PRE}${_B4_DECL_OPTS}g" && ! _b4_waived "$content" declare-g; then
 		findings="${findings:+$findings
-}  - declare -g / typeset -g (bash 4.2)"
+}  - declare -g / typeset -g / local -g (bash 4.2)"
 	fi
-	# declare/typeset/local -n namerefs (bash 4.3). The `n` must sit inside
-	# the flag cluster itself (`-n`, `-in`, `-rn`); a separate variable that
-	# happens to be named n (`local -i n=5`) does not match.
-	if _b4_hit "$body" "${_B4_PRE}(declare|typeset|local)[[:space:]]+-[a-zA-Z]*n[a-zA-Z]*\b" && ! _b4_waived "$content" nameref; then
+	# declare/typeset/local -n namerefs (bash 4.3), any option word. The `n`
+	# must sit inside an option word itself (`-n`, `-in`, `-r -n`); a
+	# separate variable that happens to be named n (`local -i n=5`) does not
+	# match.
+	if _b4_hit "$body" "${_B4_PRE}${_B4_DECL_OPTS}n[a-zA-Z]*\b" && ! _b4_waived "$content" nameref; then
 		findings="${findings:+$findings
 }  - declare -n / local -n namerefs (bash 4.3)"
 	fi

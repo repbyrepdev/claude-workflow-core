@@ -146,6 +146,16 @@ _run_hook() {
 	[[ $output == *'"permissionDecision":"deny"'* ]]
 }
 
+@test "no-issue shape (<type>/vX.Y.Z/<slug>) denied, and the deny names the scratch path (#2667)" {
+	# A consumer's PR #1226 branch: no issue number, so it is malformed. The
+	# operator doing no-issue work needs to hear where that work goes.
+	_run_hook "git checkout -b chore/v4.33.0/statusline-payload-tap"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	[[ $output == *'scratch branch (no <type>/ prefix)'* ]] || return 1
+	[[ $output == *'[no-issue: <reason>]'* ]]
+}
+
 # --- scratch / non-branch → allow ---
 
 @test "scratch name (no <type>/ prefix) allowed" {
@@ -291,4 +301,68 @@ _hook_without_convention_lib() {
 	run bash -c 'printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$hook"
 	[ "$status" -eq 0 ]
 	[[ $output != *'"permissionDecision":"deny"'* ]]
+}
+
+# --- the repo the command runs in, and quoted prefixes (#2659) --------------
+
+# A gh that knows the issue ONLY when asked from $1: the shape of a session
+# that started in one repo and branches in another.
+_stub_gh_only_in() {
+	local right
+	right=$(cd "$1" && pwd -P) || return 1
+	cat >"$TEST_TMP/bin/gh" <<EOF
+#!/bin/bash
+if [ "\$1" = "api" ] && [ "\$2" = "user" ]; then echo me; exit 0; fi
+if [ "\$1" = "issue" ] && [ "\$2" = "view" ]; then
+	if [ "\$(pwd -P)" = "$right" ]; then printf '%s' '{"assignees":[{"login":"me"}]}'; exit 0; fi
+	echo "GraphQL: Could not resolve to an issue or pull request with the number of 2659. (repository.issue)" >&2
+	exit 1
+fi
+exit 1
+EOF
+	chmod +x "$TEST_TMP/bin/gh"
+}
+
+_run_hook_in() { # $1 = command, $2 = payload cwd; the hook itself runs from $TEST_TMP
+	local payload
+	payload=$(jq -nc --arg c "$1" --arg d "$2" '{tool_input: {command: $c}, cwd: $d}')
+	run bash -c 'cd "$3" && printf "%s" "$1" | "$2" 2>&1' _ "$payload" "$HOOK" "$TEST_TMP"
+}
+
+@test "the issue is looked up in the repo the command runs in, not the hook's own cwd" {
+	mkdir -p "$TEST_TMP/plugin-repo"
+	_stub_gh_only_in "$TEST_TMP/plugin-repo"
+	_run_hook_in "git switch -c fix/v0.34.320/2659-x" "$TEST_TMP/plugin-repo"
+	[ "$status" -eq 0 ]
+	[[ $output != *'"permissionDecision":"deny"'* ]] || {
+		echo "the issue was looked up outside the payload cwd: $output"
+		return 1
+	}
+	# The control: the same issue from a repo that lacks it is still refused.
+	mkdir -p "$TEST_TMP/other-repo"
+	_run_hook_in "git switch -c fix/v0.34.320/2659-x" "$TEST_TMP/other-repo"
+	[ "$status" -eq 0 ]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || {
+		echo "a repo without the issue no longer refuses: $output"
+		return 1
+	}
+}
+
+@test "a quoted env prefix with spaces does not hide a branch creation" {
+	_run_hook 'FOO="two words" git checkout -b chore/labels/2289-x'
+	[ "$status" -eq 0 ]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || {
+		echo "a malformed branch slipped past behind a quoted prefix: $output"
+		return 1
+	}
+}
+
+@test "the bypass is recognised (and logged) when its reason has spaces" {
+	_run_hook 'ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON="two words" git checkout -b chore/labels/2289-x'
+	[ "$status" -eq 0 ]
+	[[ $output != *'"permissionDecision":"deny"'* ]] || return 1
+	[[ $output == *"bypassing (reason: two words)"* ]] || {
+		echo "the bypass never ran, so it was never logged: $output"
+		return 1
+	}
 }

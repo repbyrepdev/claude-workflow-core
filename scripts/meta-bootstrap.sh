@@ -466,11 +466,14 @@ _dispatch_feature_branch() {
 	# + issue-slug). branch_convention_validate returns 0 only for a fully-valid
 	# work branch; scratch (rc 1) and malformed (rc 2) both fail this PR-time
 	# gate, where the current branch must already be a convention branch.
+	# That includes `[no-issue: …]` work (#2667): it lives on a scratch branch,
+	# and a PR always needs an issue (pr-lint), so the hint says how to get one.
 	local rule1_ok=1
 	if ! branch_convention_validate "$branch"; then
 		_log "✗ branch name not per convention: $branch"
 		_log "    expected: $(branch_convention_expected)"
 		_log "    fix: git branch -m <type>/vX.Y.Z/<issue-num>-<slug>"
+		_log "    $(branch_convention_no_issue_hint)"
 		rc=1
 		rule1_ok=0
 	fi
@@ -531,11 +534,30 @@ _dispatch_feature_branch() {
 		# Rule 1 failed — skip Rules 2+3 (they'd query garbage).
 		skipped=$((skipped + 2))
 	fi
-	# Rule 4: pre-commit hook installed in this working tree.
-	if [ ! -f "$repo_root/.git/hooks/pre-commit" ]; then
-		_log "✗ pre-commit hook not installed (.git/hooks/pre-commit missing)"
-		_log "    fix: pre-commit install"
+	# Rule 4: pre-commit hook installed where git will run it. Ask git for the
+	# hooks dir (#2667): in a linked worktree `.git` is a FILE and the hooks
+	# live in the common dir, and core.hooksPath moves them anywhere, so
+	# `<toplevel>/.git/hooks` is wrong in both cases. The answer is relative to
+	# the dir git ran in (repo_root here) unless it is absolute.
+	local hooks_dir
+	if ! hooks_dir=$(git -C "$repo_root" rev-parse --git-path hooks 2>/dev/null) || [ -z "$hooks_dir" ]; then
+		_log "✗ could not resolve the git hooks dir (git rev-parse --git-path hooks failed)"
 		rc=1
+	else
+		case "$hooks_dir" in
+		/*) ;;
+		*) hooks_dir="$repo_root/$hooks_dir" ;;
+		esac
+		if [ ! -f "$hooks_dir/pre-commit" ]; then
+			_log "✗ pre-commit hook not installed ($hooks_dir/pre-commit missing)"
+			# pre-commit refuses to install while core.hooksPath is set.
+			if [ -n "$(git -C "$repo_root" config core.hooksPath 2>/dev/null)" ]; then
+				_log "    fix: core.hooksPath is set, so pre-commit install refuses; unset it (git config --unset core.hooksPath) then pre-commit install, or add a pre-commit hook to $hooks_dir"
+			else
+				_log "    fix: pre-commit install"
+			fi
+			rc=1
+		fi
 	fi
 	# Rule 5 (advisory): tracking remote configured. Not gating.
 	if ! git -C "$repo_root" config "branch.${branch}.remote" >/dev/null 2>&1; then

@@ -7,6 +7,8 @@
 # every commit, the branch-keyed marker must keep it from ever firing —
 # or re-blocking — again on that branch.
 
+load ../review-base-fixture
+
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
 	SCRIPT="${REPO_ROOT}/scripts/ship-pr-cycle.sh"
@@ -186,4 +188,23 @@ teardown() {
 	[ "$status" -eq 0 ] || return 1
 	[[ $output == *'APPROACH REVIEW'* ]] || return 1
 	[ -f .claude/.session-state/ship-cycle/branch/feat-2651-approach.approach-directive-emitted ]
+}
+
+@test "#2665: branch-ready counts this branch's commits, not a stale local main's gap" {
+	# A fresh branch cut from origin/main with nothing of its own yet. Local
+	# main is stale (the squash merge landed on origin only), so
+	# `main..HEAD` counted the merged PR's squash commit as this branch's
+	# work and opened the review pipeline on an empty branch.
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb" || return 1
+	cd "$RB_REPO" || return 1
+	git reset -q --hard origin/main || return 1
+	run bash "$SCRIPT" start
+	[ "$status" -eq 0 ] || return 1
+	run bash "$SCRIPT" next
+	[ "$status" -eq 1 ] || {
+		echo "branch-ready advanced on a branch with no commits of its own (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"no commits on branch"* ]]
 }

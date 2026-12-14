@@ -177,17 +177,25 @@ phase05_emit_findings_logged() {
 }
 
 # Absent-CLI graceful skip (#2259, CR r2 dedup): shared by the codex +
-# gemini prefilters (copilot has its own resolver-aware variant). Logs a
-# cli-tagged skipped-* entry, emits [], exits 0. The skip itself must
+# gemini prefilters (copilot has its own resolver-aware variant). Emits [],
+# then logs a cli-tagged skipped-* entry, exits 0. The skip itself must
 # stay exit-0 (optional pre-filter), but a failed skip-log write WARNs
 # loudly - the scaler then treats the sha as no-prefilter-signal, which
 # is the safe direction (more review rounds, not fewer).
+# The [] goes out FIRST (#2665): phase0.5-before-{cr,phase1}.sh accept the
+# skipped-* row as proof of a run, so it must not exist for a run whose
+# output never reached the caller. The echo is checked explicitly rather
+# than left to the caller's set -e, which a sourced helper cannot rely on.
 # Args: $1=cli name  $2=LOG path  $3=status string  $4=install hint
 # (the log dir is derived from the LOG path - single source of truth)
 phase05_emit_skip_and_exit() {
 	local _cli="$1" _log="$2" _status="$3" _hint="$4" _skip_sha _log_dir
 	_log_dir=$(dirname "$_log")
 	echo "phase0.5-${_cli}: ${_cli} CLI absent - skipping optional pre-filter; Phase 1 Claude agents proceed. ${_hint}" >&2
+	if ! echo "[]"; then
+		echo "phase0.5-${_cli}: could not emit [] - no skip entry logged, so the run-proof gates will not treat this sha as having run" >&2
+		exit 1
+	fi
 	_skip_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
 	if [ -z "$_skip_sha" ]; then
 		echo "phase0.5-${_cli}: WARN - could not resolve HEAD sha; skip entry will not match the scaler's HEAD-scoped lookup" >&2
@@ -198,6 +206,5 @@ phase05_emit_skip_and_exit() {
 		>>"$_log" 2>/dev/null; then
 		echo "phase0.5-${_cli}: WARN - could not append skip entry to ${_log}; the scaler will treat this sha as no-prefilter-signal" >&2
 	fi
-	echo "[]"
 	exit 0
 }

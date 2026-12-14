@@ -8,6 +8,8 @@
 # copilot skipped. The resolver roots itself at the tree containing _lib/,
 # so a scratch copy of the plugin tree controls every path without mocking.
 
+load ../review-base-fixture
+
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
 	TEST_TMP=$(mktemp -d -t phase05-skip.XXXXXX) || {
@@ -38,6 +40,8 @@ _mk_fixture() {
 	cp "$REPO_ROOT/hooks/phase0.5-gemini-prefilter.sh" "$TREE/hooks/" || return 1
 	cp "$REPO_ROOT/_lib/resolve-plugin-helper.sh" "$TREE/_lib/" || return 1
 	cp "$REPO_ROOT/_lib/phase05-dedupe.sh" "$TREE/_lib/" || return 1
+	# (#2665) the review-base SSOT the prefilters scope their diff with.
+	cp "$REPO_ROOT/_lib/review-base.sh" "$TREE/_lib/" || return 1
 	# Sourced at end-of-run by the gemini happy path (CR r4 --policy test).
 	cp "$REPO_ROOT/_lib/phase05-auth-summary.sh" "$TREE/_lib/" || return 1
 	# Sibling helpers the hooks preflight (stubs; never invoked on skip paths).
@@ -194,6 +198,214 @@ _assert_status_logged() { # $1 = status string, $2 = cli name
 	_assert_status_logged skipped-diff-too-large gemini
 }
 
+# ---- #2665: a skip row is written only AFTER the emit succeeded ----
+# phase0.5-before-cr.sh and phase0.5-before-phase1.sh accept a run-level
+# skipped-* row as proof that the prefilter ran. The no-reviewable-agents
+# backfill was appended BEFORE phase05_emit_findings_logged, so when the
+# emit failed both gates still accepted the sha: an errored-emit row sat
+# next to a skip row that vouched for a run nobody received.
+
+# Make <cli> runnable: present CLI stub, its repo config, and an agent list
+# that matches only security-review (which every prefilter skips, so
+# ATTEMPTED stays 0 and the backfill fires).
+_arm_cli() { # $1 = copilot|codex|gemini
+	case "$1" in
+	copilot)
+		mkdir -p "$WORK/.claude/scripts/copilot"
+		printf '#!/bin/bash\necho "[]"\n' >"$WORK/.claude/scripts/copilot/try-free.sh"
+		chmod +x "$WORK/.claude/scripts/copilot/try-free.sh"
+		;;
+	codex)
+		printf '#!/bin/sh\nexit 0\n' >"$BIN/codex"
+		chmod +x "$BIN/codex"
+		mkdir -p "$WORK/.codex"
+		printf '# stub codex config\n' >"$WORK/.codex/config.toml"
+		;;
+	gemini)
+		printf '#!/bin/sh\nexit 0\n' >"$BIN/gemini"
+		chmod +x "$BIN/gemini"
+		mkdir -p "$WORK/.gemini"
+		printf '# stub deny policy\n' >"$WORK/.gemini/policy.toml"
+		;;
+	esac
+	printf '#!/bin/sh\necho security-review\n' >"$TREE/hooks/list-phase1-agents.sh"
+	chmod +x "$TREE/hooks/list-phase1-agents.sh"
+}
+
+# Ask the real downstream gate whether it accepts this HEAD. Prints the
+# gate's stdout: deny JSON when it refuses, nothing when it allows.
+_gate_before_phase1() {
+	(cd "$WORK" &&
+		printf '%s' '{"tool_input":{"command":".claude/hooks/phase1-launcher.sh 1"}}' |
+		bash "$REPO_ROOT/hooks/phase0.5-before-phase1.sh" 2>/dev/null)
+}
+
+_assert_emit_failure_leaves_no_skip_row() { # $1 = cli
+	local cli="$1" log="$WORK/.claude/logs/phase0.5-run.jsonl" rc=0 err gate
+	# stdout CLOSED: the emit cannot deliver its array, so it fails.
+	err=$(cd "$WORK" && PATH="$BIN:/usr/bin:/bin" bash "$TREE/hooks/phase0.5-$cli-prefilter.sh" 2>&1 >&-) || rc=$?
+	[ "$rc" -eq 1 ] || {
+		echo "$cli: emit failure exited $rc, not the documented 1: $err"
+		return 1
+	}
+	grep -q '"status":"errored-emit"' "$log" || {
+		echo "$cli: the emit failure was not logged:"
+		cat "$log"
+		return 1
+	}
+	# The consequence first, then the mechanism.
+	gate=$(_gate_before_phase1) || {
+		echo "$cli: the gate itself failed"
+		return 1
+	}
+	case "$gate" in
+	*'"permissionDecision":"deny"'*) ;;
+	*)
+		echo "$cli: phase0.5-before-phase1 ACCEPTED a sha whose prefilter emit failed (gate stdout: '$gate'); log:"
+		cat "$log"
+		return 1
+		;;
+	esac
+	if grep -q '"status":"skipped-no-reviewable-agents"' "$log"; then
+		echo "$cli: a skip row was written for a run whose emit FAILED:"
+		cat "$log"
+		return 1
+	fi
+}
+
+@test "#2665 codex: no-reviewable-agents skip row only after a SUCCESSFUL emit" {
+	_arm_cli codex
+	_assert_emit_failure_leaves_no_skip_row codex
+}
+
+@test "#2665 gemini: no-reviewable-agents skip row only after a SUCCESSFUL emit" {
+	_arm_cli gemini
+	_assert_emit_failure_leaves_no_skip_row gemini
+}
+
+@test "#2665 copilot: no-reviewable-agents skip row only after a SUCCESSFUL emit" {
+	_arm_cli copilot
+	_assert_emit_failure_leaves_no_skip_row copilot
+}
+
+@test "#2665: the size-guard skip row is likewise written only after its [] is emitted" {
+	local cli log="$WORK/.claude/logs/phase0.5-run.jsonl"
+	for cli in copilot codex gemini; do
+		_arm_cli "$cli"
+		rm -f "$log"
+		run bash -c "cd '$WORK' && PATH='$BIN:/usr/bin:/bin' PHASE05_DIFF_MAX_BYTES=10 bash '$TREE/hooks/phase0.5-$cli-prefilter.sh' >&-"
+		[ "$status" -ne 0 ] || {
+			echo "$cli: a skip whose [] could not be written exited 0"
+			return 1
+		}
+		if [ -f "$log" ] && grep -q '"status":"skipped-diff-too-large"' "$log"; then
+			echo "$cli: skipped-diff-too-large was logged although its [] was never emitted:"
+			cat "$log"
+			return 1
+		fi
+	done
+}
+
+@test "#2665: the absent-CLI skip row is likewise written only after its [] is emitted" {
+	# _lib/phase05-dedupe.sh::phase05_emit_skip_and_exit, the shared
+	# absent-CLI exit. codex/gemini are absent from $BIN.
+	local cli log="$WORK/.claude/logs/phase0.5-run.jsonl"
+	for cli in codex gemini; do
+		rm -f "$log"
+		run bash -c "cd '$WORK' && PATH='$BIN:/usr/bin:/bin' bash '$TREE/hooks/phase0.5-$cli-prefilter.sh' >&-"
+		[ "$status" -ne 0 ] || {
+			echo "$cli: an absent-CLI skip whose [] could not be written exited 0"
+			return 1
+		}
+		if [ -f "$log" ] && grep -q "\"status\":\"skipped-no-$cli-cli\"" "$log"; then
+			echo "$cli: skipped-no-$cli-cli was logged although its [] was never emitted:"
+			cat "$log"
+			return 1
+		fi
+	done
+}
+
+@test "#2665: every prefilter diffs from the merge-base, not a stale local main" {
+	# After a squash merge + rebase onto origin/main, `main..HEAD` carried
+	# the merged PR's a.txt into the prompt alongside this branch's b.txt.
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb" || return 1
+	local w="$RB_REPO"
+	mkdir -p "$w/.claude" "$w/.codex" "$w/.gemini" "$w/.claude/scripts/copilot"
+	cp "$REPO_ROOT/.claude/review-config.yml" "$w/.claude/review-config.yml"
+	printf '# stub codex config\n' >"$w/.codex/config.toml"
+	printf '# stub deny policy\n' >"$w/.gemini/policy.toml"
+	# Each CLI stub records the prompt it was handed, then answers [].
+	cat >"$BIN/codex" <<EOF
+#!/bin/sh
+out=""
+while [ "\$#" -gt 0 ]; do
+	case "\$1" in
+	--output-last-message) out="\$2"; shift 2 ;;
+	--) printf '%s' "\$2" >"$TEST_TMP/prompt-codex.txt"; shift 2 ;;
+	*) shift ;;
+	esac
+done
+[ -n "\$out" ] && echo "[]" >"\$out"
+exit 0
+EOF
+	cat >"$BIN/gemini" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$TEST_TMP/prompt-gemini.txt"
+echo "[]"
+EOF
+	cat >"$w/.claude/scripts/copilot/try-free.sh" <<EOF
+#!/bin/bash
+printf '%s' "\$1" >"$TEST_TMP/prompt-copilot.txt"
+echo "[]"
+EOF
+	# macOS ships no `timeout`; drop the duration and exec the command.
+	printf '#!/bin/sh\nshift\nexec "$@"\n' >"$BIN/timeout"
+	chmod +x "$BIN/codex" "$BIN/gemini" "$BIN/timeout" "$w/.claude/scripts/copilot/try-free.sh"
+	printf '#!/bin/sh\necho code-reviewer\n' >"$TREE/hooks/list-phase1-agents.sh"
+	chmod +x "$TREE/hooks/list-phase1-agents.sh"
+	local cli prompt
+	for cli in copilot codex gemini; do
+		run bash -c "cd '$w' && PATH='$BIN:/usr/bin:/bin' bash '$TREE/hooks/phase0.5-$cli-prefilter.sh'"
+		[ "$status" -eq 0 ] || {
+			echo "$cli prefilter failed: $output"
+			return 1
+		}
+		prompt=$(cat "$TEST_TMP/prompt-$cli.txt") || return 1
+		case "$prompt" in
+		*b.txt*) ;;
+		*)
+			echo "$cli: this branch's b.txt is missing from the prompt"
+			return 1
+			;;
+		esac
+		case "$prompt" in
+		*a.txt*)
+			echo "$cli: a.txt, already squash-merged on origin/main, was sent for review"
+			return 1
+			;;
+		esac
+	done
+}
+
+@test "#2665: a successful no-reviewable-agents run still logs both terminal rows" {
+	# The control: reordering must not lose the skip row on the happy path
+	# (the scaler reads it as "prefilter did not run").
+	local log="$WORK/.claude/logs/phase0.5-run.jsonl"
+	_arm_cli codex
+	_run_hook phase0.5-codex-prefilter.sh ""
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"[]"* ]] || return 1
+	_assert_status_logged skipped-no-reviewable-agents codex
+	grep -q '"status":"emitted"' "$log"
+	local gate
+	gate=$(_gate_before_phase1) || return 1
+	[ -z "$gate" ] || {
+		echo "the gate refused a sha whose prefilter emitted cleanly: $gate"
+		return 1
+	}
+}
+
 # ---- phase1-scaler signal tiers (#2259 item 2) ----
 
 _scaler() {
@@ -336,10 +548,10 @@ _log_cr() { # $1=findings count for the latest CR entry
 	# cannot distinguish real ancestry validation from equality (CR).
 	sha=$(cd "$WORK" && git rev-parse main)
 	mkdir -p "$WORK/.claude/logs"
-	# #2568: current-writer shape (complete stamped since #2544). The scaler
-	# reads these rows for ESCALATION (a count), not for a clean verdict, so
-	# the field is not load-bearing here — but the fixture models the writer
-	# that exists.
+	# #2568: current-writer shape (complete stamped since #2544). The field is
+	# not load-bearing for the count asserted here — an incomplete row floors
+	# at the same value — but it is what lets the scaler treat a row as this
+	# branch's CR report (#1199), so the fixture models the writer that exists.
 	printf '{"sha":"%s","findings":4,"complete":true}\n' "$sha" >>"$WORK/.claude/logs/cr-local-review.jsonl"
 	_scaler
 	[ "$status" -eq 0 ]

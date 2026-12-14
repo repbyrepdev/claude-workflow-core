@@ -15,9 +15,21 @@ set -u
 #   issue  — the GitHub issue number this branch closes/advances
 #   slug   — lowercase kebab-case
 #
+# No-issue work (#2667) has NO work-branch form. `[no-issue: <reason>]` is a
+# COMMIT-level escape (pre-commit-hooks/commit-scope-to-issue.sh): it lets a
+# commit through without an issue, but it never makes a branch PR-able —
+# every PR must link an issue (pr-lint, and the github-pr-creation wrapper's
+# pre-create check, refuse a body without `Closes/Fixes/Resolves/Advances
+# #N`). So no-issue work lives on a scratch branch (no <type>/ prefix): the
+# creation gate allows it, and the PR-time verify refuses it until the issue
+# exists and the branch is renamed to the convention. A <type>/ prefix
+# always claims an issue in both gates. Both print
+# branch_convention_no_issue_hint so the guidance cannot drift either.
+#
 # Functions (pure string ops, no side effects):
 #   branch_convention_re                   — echo the canonical regex (the SSOT)
 #   branch_convention_expected             — echo the human-readable expected form
+#   branch_convention_no_issue_hint        — echo where no-issue work goes
 #   branch_convention_validate <name>      — rc 0 valid · rc 1 scratch (no type
 #                                            prefix, or empty → allowed) · rc 2
 #                                            malformed work branch (claims
@@ -51,6 +63,11 @@ branch_convention_re() { printf '%s' "$_BRANCH_CONVENTION_RE"; }
 
 branch_convention_expected() {
 	printf '%s' '<type>/vX.Y.Z[-suffix]/<issue-num>-<slug>  (type: feat|fix|chore|docs|refactor|perf|test|build|ci|revert; version dotted SemVer with optional -suffix; slug lowercase-kebab)'
+}
+
+# The no-issue rule from the header, as the one sentence both gates print.
+branch_convention_no_issue_hint() {
+	printf '%s' 'No issue yet? [no-issue: <reason>] work stays on a scratch branch (no <type>/ prefix); a PR always needs one, so file the issue first and give the branch the form above.'
 }
 
 # rc 0 = valid canonical convention (caller should verify issue existence next)

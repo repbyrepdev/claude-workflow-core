@@ -220,6 +220,13 @@ _track() { # $1 = tool_name, $2 = tool_input, $3 = extra env
 		"$(jq -nc --arg t "$1" --argjson i "$2" '{tool_name:$t, session_id:"sess-1", tool_input:$i}')"
 }
 
+# The incremental Task tools, delivered as Claude Code sends them: the input
+# names one task, and the created task's id comes back in tool_response.
+_track_task() { # $1 = tool_name, $2 = tool_input, $3 = tool_response
+	run bash -c "cd '$WORK' && printf '%s' \"\$1\" | TASK_QUEUE_STATE_DIR='$STATE_DIR' bash '$TRACK_HOOK'" _ \
+		"$(jq -nc --arg t "$1" --argjson i "$2" --argjson r "$3" '{tool_name:$t, session_id:"sess-1", tool_input:$i, tool_response:$r}')"
+}
+
 _tick() { # $1 = how many, $2 = threshold
 	local n=0
 	while [ "$n" -lt "${1:-1}" ]; do
@@ -243,6 +250,30 @@ _tick() { # $1 = how many, $2 = threshold
 		echo "the nudge re-fired instead of arming once: $(_diag_count task-queue-track)"
 		return 1
 	}
+}
+
+@test "stale-nudge: a TaskCreate/TaskUpdate session goes stale too" {
+	# The current task tools are incremental — one created task, or one
+	# status delta, per call — and each call used to wipe the snapshot, so
+	# a session that never used TodoWrite could never be nudged at all.
+	_track_task TaskCreate '{"subject":"ship the parser","description":"x"}' \
+		'{"task":{"id":"1","subject":"ship the parser"}}'
+	_track_task TaskUpdate '{"taskId":"1","status":"in_progress"}' \
+		'{"success":true,"taskId":"1","updatedFields":["status"]}'
+	_tick 3 3
+	[ "$(_diag_count task-queue-track)" = "1" ] || {
+		echo "an in_progress task created with TaskCreate never went stale"
+		return 1
+	}
+	local body
+	body=$(_diag_body task-queue-track) || return 1
+	case "$body" in
+	*"ship the parser"*) ;;
+	*)
+		echo "the nudge does not name the stale task: $body"
+		return 1
+		;;
+	esac
 }
 
 @test "stale-nudge: it does NOT fire below the threshold" {

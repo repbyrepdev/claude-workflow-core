@@ -467,7 +467,13 @@ fi
 # separators/pipes/substitutions/redirects. Worst case this admits is creating
 # one empty hash.txt in a skip-approvals dir, and skip-env-approval-gate only
 # ever reads the one under $REPO_ROOT.
-if printf '%s' "$CMD" | grep -qE '^touch[[:space:]]+"?(/[^"[:space:]]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt"?[[:space:]]*$' &&
+#
+# QUOTED or BARE, as two alternatives. The prefix class excluded spaces even
+# inside the quotes, so the gate's own `touch "$APPROVAL_FILE"` was denied for
+# any repo whose path contains a space while the relative form was admitted.
+# A space is legal only inside the quotes — bare, it splits the path into two
+# arguments — and the quotes must pair (the old `"?…"?` took either alone).
+if printf '%s' "$CMD" | grep -qE '^touch[[:space:]]+("(/[^"]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt"|(/[^"[:space:]]*/)?\.claude/\.session-state/skip-approvals/[0-9a-f]{64}\.txt)[[:space:]]*$' &&
 	! printf '%s' "$CMD" | grep -qF '..' &&
 	! _cmd_launders_mutation "$CMD"; then
 	exit 0

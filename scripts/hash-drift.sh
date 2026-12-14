@@ -33,6 +33,24 @@ set -euo pipefail
 #       consumer-path hash (hooks/_lib → .claude/<path>; .github/* → <path>
 #       verbatim) and warn on drift.
 #
+# Baseline (#2664): the manifest of the release the consumer last SYNCED —
+# the version its .pre-commit-config.yaml pins. Run by pre-commit, this script
+# IS that release (pre-commit's clone of the pinned `rev:`), so its own
+# manifest is used; otherwise the installed cache of the pinned version. Only
+# when neither exists does it fall back to the newest installed cache, with a
+# NOTE. That fallback used to be the common case — the Desktop plugin cache
+# auto-updates and prunes the old version — and it reported every mirror as
+# drifted against a release the consumer never synced.
+#
+# --gate (with --verify; what pre-commit-hooks/hash-drift-verify.sh runs):
+#   blocks (exit 1) only on drift in a plugin-managed path the change touches
+#   — a staged path at pre-commit, a path in PRE_COMMIT_FROM_REF...
+#   PRE_COMMIT_TO_REF at pre-push — checking the staged (or pushed) content.
+#   A change to the plugin `rev:` or to .claude/local-overrides.yml
+#   re-baselines every managed path, so then all of them are checked. Drift
+#   in untouched paths is printed as an advisory with the refresh command and
+#   exits 0: an unrelated commit is never blocked by mirrors it did not touch.
+#
 # Override list: .claude/local-overrides.yml at consumer repo root.
 # STRUCTURED schema (v0.34.29 #2224) — canonical shape in
 # templates/local-overrides.yml.tpl, schema-gated by
@@ -51,16 +69,18 @@ set -euo pipefail
 # Usage:
 #   scripts/hash-drift.sh --generate         # producer mode
 #   scripts/hash-drift.sh --verify           # consumer mode (default)
+#   scripts/hash-drift.sh --verify --gate    # commit/push gate (see above)
 #   scripts/hash-drift.sh --verify --plugin-cache <path>
 #                                            # explicit cache dir
 #
 # Exit codes:
-#   0 — no drift / clean
+#   0 — no drift / clean (--gate: or drift only in untouched paths)
 #   1 — drift detected (caller decides whether to block)
 #   2 — precondition error (jq missing, files unreadable, etc.)
 
 MODE="verify"
 PLUGIN_CACHE=""
+GATE=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--generate)
@@ -69,6 +89,10 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--verify)
 		MODE="verify"
+		shift
+		;;
+	--gate)
+		GATE=1
 		shift
 		;;
 	--plugin-cache)
@@ -323,40 +347,67 @@ CONSUMER_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 cd "$CONSUMER_ROOT"
 
-# Discover plugin cache if not provided.
+CONSUMER_ROOT_REAL=$(pwd -P)
+
+# The `repo:` a consumer pins this plugin's pre-commit hooks under.
+PLUGIN_REPO_URL="https://github.com/repbyrepdev/claude-workflow-core"
+
+# (#2664) This script's own plugin root. Run by pre-commit, it is pre-commit's
+# clone of the consumer's pinned `rev:` — immutable release data, carrying the
+# manifest of exactly the release the consumer synced.
+SELF_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd) || SELF_ROOT=""
+
+# The version a plugin root's plugin.json records; empty when it has none.
+_plugin_version() {
+	[ -n "$1" ] && [ -f "$1/.claude-plugin/plugin.json" ] || return 0
+	jq -r '.version // empty' "$1/.claude-plugin/plugin.json" 2>/dev/null || true
+}
+
+# Discover the baseline if not provided.
+pinned=""
 if [ -z "$PLUGIN_CACHE" ]; then
 	PLUGIN_CACHE_BASE="${HASH_DRIFT_PLUGIN_CACHE_BASE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
-	if [ -d "$PLUGIN_CACHE_BASE" ]; then
-		# #2331 pin-aware resolution: verify against the plugin version the
-		# consumer actually PINS (.pre-commit-config.yaml `rev:` for the
-		# claude-workflow-core repo), NOT whatever happens to be the
-		# highest-semver cache. Comparing mirrors against a different version
-		# than the one pinned reports false "drift" (version skew). Fall back
-		# to the highest-semver cache only when the pinned version is not
-		# installed — and say so, so the NOTE isn't mistaken for real drift.
-		pinned=""
-		if [ -f .pre-commit-config.yaml ] && command -v yq >/dev/null 2>&1; then
-			# Fail closed on a GENUINE yq error (malformed config / yq bug) —
-			# mirrors the repo convention (override-parse read below,
-			# list-phase1-agents.sh). A VALID config that simply has no
-			# claude-workflow-core entry yields empty output with rc 0, which
-			# falls through to the highest-semver fallback (the correct,
-			# pre-#2331 behavior) — only a real parse failure exits 2.
-			_pin_err=$(mktemp) || {
-				echo "hash-drift: mktemp failed for pin parse" >&2
-				exit 2
-			}
-			if ! pinned=$(yq -r '.repos[] | select(.repo == "https://github.com/repbyrepdev/claude-workflow-core") | .rev' .pre-commit-config.yaml 2>"$_pin_err"); then
-				echo "hash-drift: yq failed parsing .pre-commit-config.yaml for the plugin pin:" >&2
-				cat "$_pin_err" >&2
-				rm -f "$_pin_err"
-				exit 2
-			fi
+	# #2331 pin-aware resolution: verify against the plugin version the
+	# consumer actually PINS (.pre-commit-config.yaml `rev:` for the
+	# claude-workflow-core repo), NOT whatever happens to be the
+	# highest-semver cache. Comparing mirrors against a different version
+	# than the one pinned reports false "drift" (version skew). Fall back
+	# to the highest-semver cache only when the pinned release is available
+	# nowhere — and say so, so the NOTE isn't mistaken for real drift.
+	if [ -f .pre-commit-config.yaml ] && command -v yq >/dev/null 2>&1; then
+		# Fail closed on a GENUINE yq error (malformed config / yq bug) —
+		# mirrors the repo convention (override-parse read below,
+		# list-phase1-agents.sh). A VALID config that simply has no
+		# claude-workflow-core entry yields empty output with rc 0, which
+		# falls through to the highest-semver fallback (the correct,
+		# pre-#2331 behavior) — only a real parse failure exits 2.
+		_pin_err=$(mktemp) || {
+			echo "hash-drift: mktemp failed for pin parse" >&2
+			exit 2
+		}
+		if ! pinned=$(yq -r ".repos[] | select(.repo == \"$PLUGIN_REPO_URL\") | .rev" .pre-commit-config.yaml 2>"$_pin_err"); then
+			echo "hash-drift: yq failed parsing .pre-commit-config.yaml for the plugin pin:" >&2
+			cat "$_pin_err" >&2
 			rm -f "$_pin_err"
-			pinned=$(printf '%s\n' "$pinned" | head -1)
-			pinned=${pinned#v}
+			exit 2
 		fi
-		# Highest-semver candidate (used as fallback below).
+		rm -f "$_pin_err"
+		pinned=$(printf '%s\n' "$pinned" | head -1)
+		pinned=${pinned#v}
+	fi
+	# A candidate counts only when it carries a manifest: a half-populated
+	# cache dir would otherwise reach the "predates #90" no-op exit below.
+	# This release itself comes first — the installed Desktop cache is
+	# mutable (auto-update, GC), the release pre-commit cloned is not.
+	if [[ $pinned =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		if [ "$(_plugin_version "$SELF_ROOT")" = "$pinned" ] && [ -f "$SELF_ROOT/.claude/.source-hashes.json" ]; then
+			PLUGIN_CACHE=$SELF_ROOT
+		elif [ -f "$PLUGIN_CACHE_BASE/$pinned/.claude/.source-hashes.json" ]; then
+			PLUGIN_CACHE="$PLUGIN_CACHE_BASE/$pinned"
+		fi
+	fi
+	if [ -z "$PLUGIN_CACHE" ] && [ -d "$PLUGIN_CACHE_BASE" ]; then
+		# Highest-semver installed release: a fallback, not the synced one.
 		shopt -s nullglob
 		cands=("$PLUGIN_CACHE_BASE"/*)
 		shopt -u nullglob
@@ -364,6 +415,7 @@ if [ -z "$PLUGIN_CACHE" ]; then
 		for c in "${cands[@]:-}"; do
 			n=${c##*/}
 			[[ $n =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+			[ -f "$c/.claude/.source-hashes.json" ] || continue
 			if [ -z "$latest" ]; then
 				latest=$n
 			else
@@ -371,9 +423,7 @@ if [ -z "$PLUGIN_CACHE" ]; then
 				latest=$higher
 			fi
 		done
-		if [ -n "$pinned" ] && [[ $pinned =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -d "$PLUGIN_CACHE_BASE/$pinned" ]; then
-			PLUGIN_CACHE="$PLUGIN_CACHE_BASE/$pinned"
-		elif [ -n "$latest" ]; then
+		if [ -n "$latest" ]; then
 			PLUGIN_CACHE="$PLUGIN_CACHE_BASE/$latest"
 			if [ -n "$pinned" ] && [ "$pinned" != "$latest" ]; then
 				echo "hash-drift: NOTE pinned plugin v$pinned has no installed cache; comparing against installed v$latest. Install the pinned version (e.g. bootstrap-machine.sh --tag v$pinned) to verify against exactly what you pin." >&2
@@ -400,6 +450,7 @@ jq empty "$SOURCE_HASHES" 2>/dev/null || {
 	echo "hash-drift: $SOURCE_HASHES malformed JSON" >&2
 	exit 2
 }
+BASELINE_VER=$(_plugin_version "$PLUGIN_CACHE")
 
 # v0.18.1 (#140) — detect schema. Wrapped form has {schema_version, files: {...}};
 # legacy bare-map form has {path: hash, path: hash, ...}. The bare-map form
@@ -461,8 +512,199 @@ _is_overridden() {
 	return 1
 }
 
+# sha256 of a git blob ($1 = object spec, ":path" or "<rev>:path") — what is
+# being committed or pushed, rather than the working copy.
+_hash_blob() {
+	local out
+	if command -v sha256sum >/dev/null 2>&1; then
+		out=$(git cat-file blob "$1" | sha256sum) || {
+			echo "hash-drift: could not hash $1" >&2
+			return 2
+		}
+	else
+		out=$(git cat-file blob "$1" | shasum -a 256) || {
+			echo "hash-drift: could not hash $1" >&2
+			return 2
+		}
+	fi
+	out=${out%% *}
+	[[ $out =~ ^[0-9a-f]{64}$ ]] || {
+		echo "hash-drift: hash extraction empty for $1" >&2
+		return 2
+	}
+	printf '%s\n' "$out"
+}
+
+# The plugin rev one version of .pre-commit-config.yaml pins ($1 = git object
+# spec of it); nothing when that version does not exist. Without yq the pin
+# cannot be read, so it prints a value unique to the spec and the caller
+# treats the pin as moved — the safe reading.
+_pin_in() {
+	command -v yq >/dev/null 2>&1 || {
+		printf 'unreadable:%s' "$1"
+		return 0
+	}
+	git cat-file -e "$1" 2>/dev/null || return 0
+	git cat-file blob "$1" 2>/dev/null |
+		yq -r ".repos[] | select(.repo == \"$PLUGIN_REPO_URL\") | .rev" - 2>/dev/null | head -1 || true
+}
+
+# (#2664) --gate scope: which managed paths can BLOCK. Taken from git's record
+# of the change itself — the index at pre-commit (pre-commit has stashed any
+# unstaged edits), the pushed range at pre-push (pre-commit exports
+# PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF to pre-push hooks) — and a touched
+# path is checked in the content being committed or pushed (GATE_REV: "" =
+# the index), so restoring the working copy cannot hide a staged edit.
+GATE_ALL=0
+GATE_CHANGED=$'\n'
+GATE_REV=""
+GATE_WHAT="this commit"
+if [ "$GATE" -eq 1 ]; then
+	_gate_old=""
+	_names=""
+	if [ -n "${PRE_COMMIT_FROM_REF:-}" ] && [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
+		GATE_REV=$PRE_COMMIT_TO_REF
+		GATE_WHAT="this push"
+		# FROM...TO: the range pre-commit itself hands to pre-push hooks.
+		_gate_old=$(git merge-base "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF" 2>/dev/null) || _gate_old=$PRE_COMMIT_FROM_REF
+		_names=$(git diff --name-only --no-renames -z "$_gate_old" "$PRE_COMMIT_TO_REF" | tr '\0' '\n') || GATE_ALL=1
+	else
+		_gate_old=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || _gate_old=""
+		_names=$(git diff --cached --name-only --no-renames -z | tr '\0' '\n') || GATE_ALL=1
+	fi
+	if [ "$GATE_ALL" -eq 1 ]; then
+		echo "hash-drift: NOTE could not list the paths $GATE_WHAT changes — checking every managed path" >&2
+	fi
+	GATE_CHANGED="$GATE_CHANGED$_names"$'\n'
+	# Sync metadata. A changed override list or a moved plugin pin changes
+	# what every managed path is compared with, so all of them are checked —
+	# that is how a pin bumped without refreshing the mirrors is caught. An
+	# edit to .pre-commit-config.yaml that leaves the plugin rev alone is not.
+	case "$GATE_CHANGED" in
+	*$'\n'.claude/local-overrides.yml$'\n'*) GATE_ALL=1 ;;
+	esac
+	case "$GATE_CHANGED" in
+	*$'\n'.pre-commit-config.yaml$'\n'*)
+		_old_pin=""
+		[ -z "$_gate_old" ] || _old_pin=$(_pin_in "$_gate_old:.pre-commit-config.yaml")
+		[ "$_old_pin" = "$(_pin_in "$GATE_REV:.pre-commit-config.yaml")" ] || GATE_ALL=1
+		;;
+	esac
+fi
+
+_touched() { # $1 = consumer path
+	[ "$GATE_ALL" -eq 1 ] && return 0
+	case "$GATE_CHANGED" in
+	*$'\n'"$1"$'\n'*) return 0 ;;
+	esac
+	return 1
+}
+
+# Producer-relative manifest path $1 → consumer location, in $consumer_path.
+# hooks/, _lib/ and skills/ (#2237 coupled wrapper) mirror under the
+# consumer's .claude/; .github/ files (and any other repo-root path) map
+# VERBATIM to the consumer root. Before #232 this hardcoded `.claude/$1`,
+# which mis-resolved .github/* entries to a nonexistent `.claude/.github/*` —
+# a silent missing-file that was never gated.
+_map_consumer_path() {
+	case "$1" in
+	hooks/* | _lib/* | skills/*) consumer_path=".claude/$1" ;;
+	*) consumer_path="$1" ;;
+	esac
+}
+
+# (#2664) For the touched managed paths, two git calls up front say which
+# exist in what is committed/pushed (GATE_PRESENT) and which differ in the
+# working copy from it (GATE_DIRTY). A touched path that is present and not
+# dirty is hashed from the working copy, which git reports identical to it
+# (under pre-commit, which stashes unstaged edits, that is every staged
+# path); only a dirty one is read out of git. Per-path git reads cost two
+# processes per file, ~10s when a moved pin makes all ~150 paths touched;
+# they remain the fallback if either listing fails (GATE_BULK=0).
+GATE_BULK=0
+GATE_PRESENT=$'\n'
+GATE_DIRTY=$'\n'
+if [ "$GATE" -eq 1 ]; then
+	_gate_paths=()
+	while IFS=$'\t' read -r src_path _src_hash; do
+		[ -n "$src_path" ] || continue
+		_map_consumer_path "$src_path"
+		if ! _is_overridden "$consumer_path" && _touched "$consumer_path"; then
+			_gate_paths+=("$consumer_path")
+		fi
+	done < <(jq -r "$HASHES_QUERY" "$SOURCE_HASHES")
+	if [ "${#_gate_paths[@]}" -gt 0 ]; then
+		if [ -n "$GATE_REV" ]; then
+			_present=$(git --literal-pathspecs ls-tree -r --name-only -z "$GATE_REV" -- "${_gate_paths[@]}" | tr '\0' '\n') &&
+				_dirty=$(git --literal-pathspecs diff --name-only --no-renames -z "$GATE_REV" -- "${_gate_paths[@]}" | tr '\0' '\n') &&
+				GATE_BULK=1
+		else
+			_present=$(git --literal-pathspecs ls-files -z -- "${_gate_paths[@]}" | tr '\0' '\n') &&
+				_dirty=$(git --literal-pathspecs diff --name-only --no-renames -z -- "${_gate_paths[@]}" | tr '\0' '\n') &&
+				GATE_BULK=1
+		fi
+		if [ "$GATE_BULK" -eq 1 ]; then
+			GATE_PRESENT="$GATE_PRESENT$_present"$'\n'
+			GATE_DIRTY="$GATE_DIRTY$_dirty"$'\n'
+		fi
+	fi
+fi
+
+# Single-quote $1 for a copy-pasteable command line.
+_shq() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# (#2664) The exact command that resyncs this checkout's mirrors with the
+# baseline release. refresh-from-source.sh copies the files of the checkout it
+# runs from, so it is run from the baseline's own root. The consumer is named
+# when its registry entry's local_path IS this checkout; any other checkout (a
+# linked worktree, say) gets --consumer-path, because --consumer <name> would
+# refresh the registered path instead.
+_refresh_command() {
+	local root="" r reg="" n lp name="" target
+	if [ -x "$PLUGIN_CACHE/scripts/refresh-from-source.sh" ]; then
+		root=$PLUGIN_CACHE
+	elif [ -n "$SELF_ROOT" ] && [ -x "$SELF_ROOT/scripts/refresh-from-source.sh" ] &&
+		{ [ -z "$BASELINE_VER" ] || [ "$(_plugin_version "$SELF_ROOT")" = "$BASELINE_VER" ]; }; then
+		root=$SELF_ROOT
+	fi
+	for r in "$root" "$SELF_ROOT"; do
+		if [ -n "$r" ] && [ -f "$r/.github/consumers.yml" ]; then
+			reg="$r/.github/consumers.yml"
+			break
+		fi
+	done
+	if [ -n "$reg" ] && command -v yq >/dev/null 2>&1; then
+		while IFS=$'\t' read -r n lp; do
+			# shellcheck disable=SC2088 # a literal "~/" from the YAML, expanded by hand
+			case "$lp" in
+			"~/"*) lp="$HOME/${lp#"~/"}" ;;
+			"~") lp=$HOME ;;
+			esac
+			if [ -n "$n" ] && [ -n "$lp" ] && [ -d "$lp" ] &&
+				[ "$(cd "$lp" && pwd -P)" = "$CONSUMER_ROOT_REAL" ]; then
+				name=$n
+				break
+			fi
+		done <<<"$(yq -o=json '.consumers // []' "$reg" 2>/dev/null |
+			jq -r '.[] | [.name // "", .local_path // ""] | @tsv' 2>/dev/null)"
+	fi
+	if [ -n "$name" ]; then
+		target="--consumer $name"
+	else
+		target="--consumer-path $(_shq "$CONSUMER_ROOT")"
+	fi
+	if [ -n "$root" ]; then
+		printf 'cd %s && scripts/refresh-from-source.sh %s' "$(_shq "$root")" "$target"
+	else
+		printf 'scripts/refresh-from-source.sh %s  (from a claude-workflow-core checkout at v%s)' \
+			"$target" "${BASELINE_VER:-<the pinned version>}"
+	fi
+}
+
 # For each entry in source-hashes, compare against the consumer-local copy.
-# Path mapping (see the case statement below, #232): hooks/ and _lib/ mirror
+# Path mapping: _map_consumer_path above (#232) — hooks/ and _lib/ mirror
 # under .claude/<relpath>; .github/* (and any other repo-root path) map
 # verbatim to the consumer root.
 # CR PR #90 r1: track processed-rows count + assert against manifest
@@ -472,39 +714,65 @@ missing_count=0
 clean_count=0
 overridden_count=0
 processed_count=0
+advisory_count=0
 DRIFT_REPORT=""
+ADVISORY_REPORT=""
 while IFS=$'\t' read -r src_path src_hash; do
-	# Map producer-relative <path> → consumer location. hooks/, _lib/, and
-	# skills/ (#2237 coupled wrapper) mirror under the consumer's .claude/;
-	# .github/ files (and any other repo-root path) map VERBATIM to the
-	# consumer root. Before #232 this hardcoded `.claude/$src_path`, which
-	# mis-resolved .github/* entries to a nonexistent `.claude/.github/*` —
-	# a silent missing-file that was never gated.
 	if [ -z "$src_path" ] || [ -z "$src_hash" ]; then
 		echo "hash-drift: malformed manifest row (empty path or hash)" >&2
 		exit 2
 	fi
 	processed_count=$((processed_count + 1))
-	case "$src_path" in
-	hooks/* | _lib/* | skills/*) consumer_path=".claude/$src_path" ;;
-	*) consumer_path="$src_path" ;;
-	esac
+	_map_consumer_path "$src_path"
 	if _is_overridden "$consumer_path"; then
 		overridden_count=$((overridden_count + 1))
 		continue
 	fi
-	if [ ! -f "$consumer_path" ]; then
-		# Producer has file, consumer doesn't — not necessarily drift
-		# (consumer may not need all plugin files). Skip silently.
-		missing_count=$((missing_count + 1))
-		continue
+	# Plain --verify: every drift blocks. --gate: only a path the change
+	# touches, read from the content being committed/pushed; drift anywhere
+	# else is reported as an advisory.
+	blocking=1
+	if [ "$GATE" -eq 1 ] && _touched "$consumer_path"; then
+		if [ "$GATE_BULK" -eq 1 ]; then
+			case "$GATE_PRESENT" in
+			*$'\n'"$consumer_path"$'\n'*) ;;
+			*)
+				# Not in what is committed/pushed (e.g. deleted) — not drift.
+				missing_count=$((missing_count + 1))
+				continue
+				;;
+			esac
+			case "$GATE_DIRTY" in
+			*$'\n'"$consumer_path"$'\n'*) local_hash=$(_hash_blob "$GATE_REV:$consumer_path") ;;
+			*) local_hash=$(_hash_file "$consumer_path") ;;
+			esac
+		elif [ "$(git cat-file -t "$GATE_REV:$consumer_path" 2>/dev/null)" != "blob" ]; then
+			missing_count=$((missing_count + 1))
+			continue
+		else
+			local_hash=$(_hash_blob "$GATE_REV:$consumer_path")
+		fi
+	else
+		if [ ! -f "$consumer_path" ]; then
+			# Producer has file, consumer doesn't — not necessarily drift
+			# (consumer may not need all plugin files). Skip silently.
+			missing_count=$((missing_count + 1))
+			continue
+		fi
+		local_hash=$(_hash_file "$consumer_path")
+		[ "$GATE" -eq 0 ] || blocking=0
 	fi
-	local_hash=$(_hash_file "$consumer_path")
 	if [ "$local_hash" = "$src_hash" ]; then
 		clean_count=$((clean_count + 1))
-	else
+	elif [ "$blocking" -eq 1 ]; then
 		drift_count=$((drift_count + 1))
 		DRIFT_REPORT+=$'  - '$consumer_path$'\n    plugin sha: '${src_hash:0:12}$'...\n    local sha:  '${local_hash:0:12}$'...\n'
+	else
+		advisory_count=$((advisory_count + 1))
+		# The list can be long after a missed refresh; name the first ten.
+		if [ "$advisory_count" -le 10 ]; then
+			ADVISORY_REPORT+=$'  - '$consumer_path$'\n'
+		fi
 	fi
 done < <(jq -r "$HASHES_QUERY" "$SOURCE_HASHES")
 
@@ -518,16 +786,37 @@ if [ -z "$manifest_size" ] || [ "$processed_count" -ne "$manifest_size" ]; then
 	exit 2
 fi
 
+# "synced" only when the baseline IS the pinned release, not a fallback.
+_baseline="plugin source-of-truth"
+if [ -n "$BASELINE_VER" ] && [ "$BASELINE_VER" = "$pinned" ]; then
+	_baseline="the synced plugin v$BASELINE_VER"
+elif [ -n "$BASELINE_VER" ]; then
+	_baseline="plugin v$BASELINE_VER"
+fi
+
 if [ $drift_count -gt 0 ]; then
+	_where=""
+	[ "$GATE" -eq 0 ] || _where=" in paths $GATE_WHAT touches"
 	cat >&2 <<EOF
-hash-drift: ⚠ $drift_count file(s) drifted from plugin source-of-truth
+hash-drift: ⚠ $drift_count file(s) drifted from plugin source-of-truth$_where
 $DRIFT_REPORT
   Clean: $clean_count, missing: $missing_count, overridden: $overridden_count
-  Plugin source: $PLUGIN_CACHE
+  Plugin source: $PLUGIN_CACHE${BASELINE_VER:+ (v$BASELINE_VER)}
   Remediation: refresh the file from plugin source, OR add to
   .claude/local-overrides.yml if the local copy is intentional.
+  Refresh: $(_refresh_command)
 EOF
 	exit 1
+fi
+if [ "$advisory_count" -gt 0 ]; then
+	{
+		echo "hash-drift: NOTE $advisory_count plugin-managed file(s) differ from $_baseline, but $GATE_WHAT does not touch them — not blocking:"
+		printf '%s' "$ADVISORY_REPORT"
+		[ "$advisory_count" -le 10 ] || echo "  ... and $((advisory_count - 10)) more"
+		echo "  Resync: $(_refresh_command)"
+	} >&2
+	echo "hash-drift: ✓ $GATE_WHAT touches no drifted plugin-managed file ($clean_count files match; $overridden_count overridden; $missing_count not-installed; $advisory_count untouched drift)"
+	exit 0
 fi
 echo "hash-drift: ✓ clean ($clean_count files match; $overridden_count overridden; $missing_count not-installed)"
 exit 0

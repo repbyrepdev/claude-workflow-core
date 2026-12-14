@@ -48,9 +48,49 @@ EOF
 	run "$TEST_TMP/pre-commit-hooks/hash-drift-verify.sh"
 	[ "$status" -eq 0 ]
 	# r2 silent-failure-hunter MEDIUM: assert EXACT args, not substring.
-	# Locks the contract: shim passes ONLY `--verify`, no extras.
+	# Locks the contract: shim passes ONLY `--verify --gate` (#2664: the
+	# commit/push gate mode), no extras.
 	[ -f "$TEST_TMP/stub-args.txt" ]
-	[ "$(cat "$TEST_TMP/stub-args.txt")" = "--verify" ]
+	[ "$(cat "$TEST_TMP/stub-args.txt")" = "--verify --gate" ]
+}
+
+# (#2664) End to end, the way pre-commit runs it: the shim and the REAL
+# hash-drift.sh inside a clone of the release the consumer pins (v0.34.108),
+# while the Desktop plugin cache has auto-updated to v0.34.307 only.
+_make_clone() { # $1 = dir, $2 = version, $3 = hooks/foo.sh body
+	local root=$1
+	mkdir -p "$root/pre-commit-hooks" "$root/scripts" "$root/hooks" "$root/.claude-plugin" \
+		"$root/.github" "$root/skills/ship-pr-cycle"
+	cp "$SHIM" "$root/pre-commit-hooks/hash-drift-verify.sh"
+	cp "$REPO_ROOT/scripts/hash-drift.sh" "$root/scripts/hash-drift.sh"
+	chmod +x "$root/pre-commit-hooks/hash-drift-verify.sh" "$root/scripts/hash-drift.sh"
+	printf '%s\n' "$3" >"$root/hooks/foo.sh"
+	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
+	printf '{"name":"claude-workflow-core","version":"%s"}\n' "$2" >"$root/.claude-plugin/plugin.json"
+	(cd "$root" && git init -q && bash scripts/hash-drift.sh --generate >/dev/null 2>&1)
+}
+
+@test "pre-commit layout (#2664): an auto-updated plugin cache does not block an unrelated commit" {
+	local clone="$TEST_TMP/clone" c="$TEST_TMP/consumer" base="$TEST_TMP/cachebase"
+	_make_clone "$clone" 0.34.108 'echo v108' || return 1
+	_make_clone "$TEST_TMP/rel307" 0.34.307 'echo v307' || return 1
+	mkdir -p "$base/0.34.307/.claude"
+	cp "$TEST_TMP/rel307/.claude/.source-hashes.json" "$base/0.34.307/.claude/"
+	# A consumer exactly in step with its v0.34.108 pin.
+	mkdir -p "$c/.claude/hooks" "$c/stacks"
+	cp "$clone/hooks/foo.sh" "$c/.claude/hooks/foo.sh"
+	printf 'services: {}\n' >"$c/stacks/compose.yaml"
+	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v0.34.108\n    hooks:\n      - id: hash-drift-verify\n' \
+		>"$c/.pre-commit-config.yaml"
+	(cd "$c" && git init -q && git -c core.excludesFile=/dev/null add -A &&
+		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+			-c core.hooksPath=/dev/null commit -qm synced) || return 1
+	# The unrelated change being committed.
+	printf 'services: {a: {}}\n' >"$c/stacks/compose.yaml"
+	git -C "$c" add stacks/compose.yaml
+	run env HASH_DRIFT_PLUGIN_CACHE_BASE="$base" bash -c 'cd "$1" && "$2" 2>&1' _ "$c" "$clone/pre-commit-hooks/hash-drift-verify.sh"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output != *"drifted"* ]] || return 1
 }
 
 @test "forwards exit 1 from hash-drift.sh --verify (drift)" {

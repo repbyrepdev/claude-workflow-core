@@ -47,9 +47,11 @@ TASK_QUEUE_TOOL_RE='^(TodoWrite|TaskCreate|TaskUpdate)$'
 # turn and the first non-null wins. `status` defaults to "pending": an item
 # with no status is OPEN work, and defaulting it to completed would silently
 # retire it.
+#
+# `subject` is TaskCreate's short title, preferred to its long `description`.
 TASK_QUEUE_NORMALISE_JQ='
   [ .[]? | {
-      content: ((.content // .description // .title // .prompt // "") | tostring),
+      content: ((.content // .subject // .description // .title // .prompt // "") | tostring),
       status:  ((.status // .state // "pending") | tostring | ascii_downcase),
       blocked: ((.blocked // false) == true)
     } ]'
@@ -114,14 +116,92 @@ task_queue_from_transcript() { # $1 = transcript path
 # Same normalisation, no transcript needed. A PostToolUse hook already has the
 # item array in its payload, and re-reading the transcript to find what it was
 # just handed would be slower and could disagree with it.
+#
+# A FULL list only. Input that carries no todos/tasks/items array is rc 1, not
+# `[]`: the `// []` this used to end in is what turned every TaskCreate and
+# TaskUpdate — neither of which carries a list — into "the queue is now
+# empty". An explicitly empty array is still a real, empty list.
 task_queue_from_tool_input() { # $1 = tool_input JSON object
 	local input=${1:-}
 	[ -n "$input" ] || return 1
 	command -v jq >/dev/null 2>&1 || return 1
 	local out rc=0
 	out=$(printf '%s' "$input" | jq -c '
-	    (.todos // .tasks // .items // [])
-	    | '"$TASK_QUEUE_NORMALISE_JQ" 2>/dev/null) || rc=$?
+	    if type == "object" and ((.todos // .tasks // .items) | type) == "array"
+	    then (.todos // .tasks // .items) | '"$TASK_QUEUE_NORMALISE_JQ"'
+	    else empty end' 2>/dev/null) || rc=$?
+	[ "$rc" -eq 0 ] || return 1
+	[ -n "$out" ] || return 1
+	printf '%s' "$out"
+}
+
+# --- apply ONE task-tool call to a PostToolUse snapshot -------------------
+#
+# TodoWrite sends the WHOLE list on every call, so its snapshot is replaced.
+# TaskCreate and TaskUpdate do not: TaskCreate carries ONE new task ({subject,
+# description}; the id it was given comes back in tool_response.task.id) and
+# TaskUpdate a DELTA ({taskId, status, subject, ...}). Treating either as the
+# list replaced the snapshot with [] on every call, so no item could go stale
+# and task-issue-reconcile.sh never saw anything open.
+#
+# Echoes the item array the snapshot should hold after this call. rc 1 means
+# the call carries nothing that can be applied — no list, no task named, an
+# unparseable payload — and the caller must leave the snapshot exactly as it
+# was. An incremental payload never stands in for the whole list.
+#
+# Only a call that SUCCEEDED is applied: a failed call's tool_response is its
+# error text rather than the documented object, and a TaskUpdate that could
+# not apply says success:false. A created task with no id in its response is
+# not recorded either — TaskUpdate names tasks only by id, so it could never
+# be moved again. And a TaskUpdate for an id the snapshot never saw changes
+# no item: a delta cannot rebuild a task this hook was not running to see.
+task_queue_items_after_call() { # $1 = items JSON array, $2 = tool name, $3 = tool_input JSON, $4 = tool_response JSON
+	local prev=${1:-} tool=${2:-} input=${3:-} resp=${4:-}
+	[ -n "$input" ] || return 1
+	[ -n "$prev" ] || prev='[]'
+	[ -n "$resp" ] || resp='null'
+	command -v jq >/dev/null 2>&1 || return 1
+	local out rc=0
+	# A full list replaces the snapshot, whatever the tool is called — which
+	# keeps the list-shaped Task* payloads this file has always accepted.
+	if out=$(task_queue_from_tool_input "$input"); then
+		printf '%s' "$out"
+		return 0
+	fi
+	case "$tool" in
+	TaskCreate | TaskUpdate) ;;
+	*) return 1 ;;
+	esac
+	out=$(jq -nc --arg tool "$tool" --argjson prev "$prev" --argjson input "$input" \
+		--argjson resp "$resp" '
+	    def norm: '"$TASK_QUEUE_NORMALISE_JQ"';
+	    ($prev | if type == "array" then . else [] end) as $prev
+	    | if ($input | type) != "object" or ($resp | type) != "object" then empty
+	      elif $tool == "TaskCreate" then
+	          ([$input] | norm | .[0]) as $new
+	          | ($resp.task | if type == "object" then .id else null end
+	             | if . == null or . == "" then null else tostring end) as $id
+	          | if $new.content == "" or $id == null then empty
+	            # Upsert by id, in place: a repeated delivery must neither list
+	            # the task twice nor move it, since array order is operator intent.
+	            elif any($prev[]; .id == $id)
+	            then [ $prev[] | if .id == $id then $new + {id: $id} else . end ]
+	            else $prev + [$new + {id: $id}]
+	            end
+	      elif $resp.success == false then empty
+	      else
+	          ($input.taskId | if . == null or . == "" then null else tostring end) as $tid
+	          | if $tid == null then empty
+	            else [ $prev[]
+	                   | if .id == $tid then
+	                         (if ($input.status | type) == "string"
+	                          then .status = ($input.status | ascii_downcase) else . end)
+	                         | (if ($input.subject | type) == "string" and $input.subject != ""
+	                            then .content = $input.subject else . end)
+	                     else . end
+	                   | select(.id != $tid or .status != "deleted") ]
+	            end
+	      end' 2>/dev/null) || rc=$?
 	[ "$rc" -eq 0 ] || return 1
 	[ -n "$out" ] || return 1
 	printf '%s' "$out"
@@ -421,13 +501,18 @@ task_queue_state_nudged_for() { # $1 = state JSON
 # this library must not depend on hook-ack — hook-ack is about the sentinel,
 # this is about session state, and one is not a layer over the other.
 #
-# FAILS OPEN: if the lock cannot be taken, the caller proceeds unlocked. A
-# reminder mechanism must not be able to wedge a tool call, and an unlocked
-# write is what every write did before this existed.
+# FAILS OPEN: if the lock cannot be taken, the caller never waits past the
+# budget — a reminder mechanism must not be able to wedge a tool call. What it
+# does INSTEAD is the caller's choice, and the two differ: task-queue-track.sh
+# skips its update (a lost tick is free; an unlocked read-modify-write can put
+# back an ids_at_last_commit it read before the reconciler's write landed),
+# while task-issue-reconcile.sh still proceeds unlocked, which is what every
+# write did before this existed. The timeout warning states that choice, so
+# callers pass it in rather than this file guessing.
 # OWNERSHIP IS TRACKED, and the first cut of this did not track it.
 #
-# `_task_queue_lock` returns non-zero after the budget and the caller proceeds
-# unlocked — but the caller also arms `trap … EXIT` unconditionally, so the
+# `_task_queue_lock` returns non-zero after the budget and the caller carries
+# on without it — but the caller also arms `trap … EXIT` unconditionally, so the
 # hook that NEVER ACQUIRED the lock went on to rmdir the lockdir the other
 # hook was still holding. The holder then finished its read-modify-write
 # outside the critical section and the lost-field race came back, in exactly
@@ -444,8 +529,9 @@ _TQ_LOCKS_HELD="${_TQ_LOCKS_HELD:-}"
 # process that is long gone. A lockdir older than twice the budget cannot
 # belong to a live holder — nothing here holds it for more than a few jq
 # calls — so it is reclaimed rather than waited on.
-_task_queue_lock() { # $1 = lock dir path
+_task_queue_lock() { # $1 = lock dir path, $2 = what the caller does on timeout
 	local lockdir=${1:-} tries=0 reclaimed=0
+	local on_timeout=${2:-"proceeding unlocked; a concurrent hook may overwrite a field"}
 	[ -n "$lockdir" ] || return 1
 	while ! mkdir "$lockdir" 2>/dev/null; do
 		tries=$((tries + 1))
@@ -458,7 +544,7 @@ _task_queue_lock() { # $1 = lock dir path
 			fi
 		fi
 		if [ "$tries" -ge 200 ]; then
-			echo "task-queue: WARN: state lock not acquired after 2s ($lockdir) — proceeding unlocked; a concurrent hook may overwrite a field" >&2
+			echo "task-queue: WARN: state lock not acquired after 2s ($lockdir) — $on_timeout" >&2
 			return 1
 		fi
 		sleep 0.01
@@ -490,11 +576,11 @@ _task_queue_unlock() { # $1 = lock dir path
 # are full of `|| exit 0` fail-open branches, and one of those exiting while
 # holding the lock would make every later hook pay the full 2s timeout and
 # print a warning about a process that is long gone.
-task_queue_state_lock() { # $1 = session id
+task_queue_state_lock() { # $1 = session id, $2 = what the caller does on timeout (optional)
 	local path
 	path=$(task_queue_state_path "${1:-}") || return 1
 	mkdir -p "$(dirname "$path")" 2>/dev/null || return 1
-	_task_queue_lock "${path}.lockdir"
+	_task_queue_lock "${path}.lockdir" "${2:-}"
 }
 
 task_queue_state_unlock() { # $1 = session id

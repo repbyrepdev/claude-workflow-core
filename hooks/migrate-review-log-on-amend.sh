@@ -16,7 +16,9 @@ set -euo pipefail
 # copy the prior SHA's review-log to the new SHA's file with the sha
 # field rewritten, log the migration to stderr for audit.
 #
-# Install: add one line to `.git/hooks/post-commit`:
+# Install: add one line to the post-commit hook, in the dir
+# `git rev-parse --git-path hooks` names (a linked worktree shares the main
+# repo's, #2667):
 #   "$(git rev-parse --show-toplevel)/.claude/hooks/migrate-review-log-on-amend.sh" || true
 # (pre-commit-install.sh v4.19 wires this automatically.)
 #

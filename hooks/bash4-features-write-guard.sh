@@ -88,11 +88,22 @@ bash4_features_exempt_path "$FILE_PATH" && exit 0
 # does not occur leaves content unchanged — that edit fails in the tool
 # anyway, and scanning disk-as-is stays fail-safe. Unreadable file or
 # un-enumerable edits = deny (r1 fail-closed standard).
+#
+# Every value spliced into the reconstruction is read BYTE-EXACT (#1199).
+# `$(...)` strips ALL trailing newlines, so a new_string ending in "\n" lost
+# it and glued the next disk line on: `# enabled below\n` in front of a live
+# `mapfile` became the single COMMENT line `# enabled belowmapfile ...`,
+# which the comment-strip deletes — the feature was never scanned. Each
+# capture appends a sentinel `x`, removed by `${v%x}` (jq -j prints the raw
+# string without the newline -r adds). The disk read needs it as much as
+# the edit strings: exact old_string against a stripped disk copy stops
+# matching an old_string that ends at the file's final newline.
 RECONSTRUCTED=""
 if [ -f "$FILE_PATH" ] && [ "$TOOL" != "Write" ]; then
-	if ! DISK_CONTENT=$(cat "$FILE_PATH" 2>/dev/null); then
+	if ! DISK_CONTENT=$(cat "$FILE_PATH" 2>/dev/null && printf x); then
 		hook_deny "bash4-features-write-guard" "cannot read on-disk $FILE_PATH to reconstruct the edit — failing closed"
 	fi
+	DISK_CONTENT=${DISK_CONTENT%x}
 	if ! _edits=$(printf '%s' "$PAYLOAD" | jq -c 'if .tool_name == "MultiEdit" then (.tool_input.edits // [])[] else {old_string: (.tool_input.old_string // ""), new_string: (.tool_input.new_string // ""), replace_all: (.tool_input.replace_all // false)} end' 2>/dev/null); then
 		hook_deny "bash4-features-write-guard" "jq failed to enumerate edits for reconstruction — failing closed"
 	fi
@@ -102,20 +113,30 @@ if [ -f "$FILE_PATH" ] && [ "$TOOL" != "Write" ]; then
 		# Per-edit jq extraction follows the file's uniform fail-closed
 		# contract (CR #2649): a jq failure mid-reconstruction would
 		# otherwise yield a partial reconstruction scanned as truth.
-		if ! _old=$(printf '%s' "$_edit" | jq -r '.old_string // ""'); then
+		if ! _old=$(printf '%s' "$_edit" | jq -j '.old_string // ""' && printf x); then
 			hook_deny "bash4-features-write-guard" "jq failed extracting old_string during reconstruction — failing closed"
 		fi
-		if ! _new=$(printf '%s' "$_edit" | jq -r '.new_string // ""'); then
+		_old=${_old%x}
+		if ! _new=$(printf '%s' "$_edit" | jq -j '.new_string // ""' && printf x); then
 			hook_deny "bash4-features-write-guard" "jq failed extracting new_string during reconstruction — failing closed"
 		fi
+		_new=${_new%x}
 		if ! _all=$(printf '%s' "$_edit" | jq -r '.replace_all // false'); then
 			hook_deny "bash4-features-write-guard" "jq failed extracting replace_all during reconstruction — failing closed"
 		fi
 		[ -n "$_old" ] || continue
+		# UNQUOTED right-hand side, deliberately (#1199): bash 3.2 — this
+		# hook's own `#!/bin/bash` — keeps the inner quotes of a
+		# double-quoted `"${v/"$a"/"$b"}"` as literal `"` characters, so every
+		# new_string was spliced in wrapped in quotes and a feature at its
+		# start lost its command boundary (`"mapfile -d ...` read as clean).
+		# An assignment never word-splits or globs, so the outer quotes did
+		# nothing on bash 5; the inner ones stay — they keep old_string a
+		# literal (not a glob) and `&` in new_string literal on bash 5.2+.
 		if [ "$_all" = "true" ]; then
-			RECONSTRUCTED="${RECONSTRUCTED//"$_old"/"$_new"}"
+			RECONSTRUCTED=${RECONSTRUCTED//"$_old"/"$_new"}
 		else
-			RECONSTRUCTED="${RECONSTRUCTED/"$_old"/"$_new"}"
+			RECONSTRUCTED=${RECONSTRUCTED/"$_old"/"$_new"}
 		fi
 	done <<<"$_edits"
 fi

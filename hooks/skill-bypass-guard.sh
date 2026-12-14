@@ -129,6 +129,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
 # (Pure function of CMD, so hoisting it changes nothing else.)
 WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" | head -1)
 
+# Where the word `review` ends (#1199): whitespace/EOL OR a control or
+# redirection character glued to it — `coderabbit review; :`, `review&&`,
+# `review|tee`, `(coderabbit review)`, `review>log`. The old space-or-EOL end
+# missed every glued form, in the classifier just below (so
+# `SKILL_WRAPPER=1 coderabbit review; :` took the bypass) AND in cr_pattern
+# (so the bare form was never denied). `review` needs no argument to be a
+# whole review, so the glued separator is all an evasion takes. ONE
+# definition for both sites: the lib's grouped end plus `<>`; the literal
+# fallback covers a pre-#2396 lib, as ENV_PREFIX does further down.
+if [ -n "${CMD_SEGMENT_END_GROUPED:-}" ]; then
+	_cr_end="(${CMD_SEGMENT_END_GROUPED}|[<>])"
+else
+	_cr_end='([[:space:]]|$|[;&|)}<>])'
+fi
+
 _cr_review_cmd=0
 _cr_wrapper='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|command|builtin|env|sudo|-E)[[:space:]]+)*'
 for _c in "$CMD" "$WRAPPED_CMD"; do
@@ -139,7 +154,7 @@ for _c in "$CMD" "$WRAPPED_CMD"; do
 	# exited before the raw-review guard — the same brace-grouping evasion
 	# #2396 closed for the other verbs, reintroduced here.
 	printf '%s' "$_c" | grep -qE '(^|[;&|({][[:space:]]*)'"$_cr_wrapper"'coderabbit[[:space:]]' || continue
-	printf '%s' "$_c" | grep -qE '[[:space:]]review([[:space:]]|$)' && _cr_review_cmd=1
+	printf '%s' "$_c" | grep -qE '[[:space:]]review'"$_cr_end" && _cr_review_cmd=1
 done
 
 bypass_var=""
@@ -372,11 +387,21 @@ fi
 # A bare value is accepted between flags because a separated option argument
 # (`-c cfg.yaml`) is one, and this hook cannot know which flags take one. The
 # cost of that generosity is that a DIFFERENT subcommand reached past a flag —
-# `coderabbit --plain auth review-something` — could match. That direction is
-# a false BLOCK with a stated override, not a false allow, which is the side a
+# `coderabbit --plain auth review` — could match. That direction is a false
+# BLOCK with a stated override, not a false allow, which is the side a
 # fail-closed gate errs on.
-cr_flag_run='((-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*(=[^[:space:]]+)?|[A-Za-z0-9._/-]+)[[:space:]]+)*'
-cr_pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}coderabbit[[:space:]]+${cr_flag_run}review${CMD_SEGMENT_END}"
+#
+# <value> is a whole shell WORD (#1199): quoted strings and unquoted runs,
+# concatenated — `'cfg.yaml'`, `"my cfg.yaml"`, `"$HOME/x.yaml"`,
+# `~/cr.yaml`. It was the bare class `[A-Za-z0-9._/-]+`, which has no quote
+# (or `~`, `$`), so `coderabbit -c 'cfg.yaml' review` walked past. Unquoted
+# characters still exclude whitespace, quotes and the control/redirection
+# operators, so the run cannot step over a command boundary into an
+# unrelated `review` (`coderabbit --version; echo review` stays free). Every
+# old <value> is still one, so nothing the old matcher denied gets through.
+cr_word='('"'"'[^'"'"']*'"'"'|"[^"]*"|[^[:space:]'"'"'"`;&|()<>])+'
+cr_flag_run="((-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*(=[^[:space:]]+)?|${cr_word})[[:space:]]+)*"
+cr_pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}coderabbit[[:space:]]+${cr_flag_run}review${_cr_end}"
 cr_matched=0
 if printf '%s' "$CMD" | grep -qE "$cr_pattern"; then
 	cr_matched=1

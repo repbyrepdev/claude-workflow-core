@@ -111,10 +111,13 @@ pcr_newest_complete() {
 			# `-e` is satisfied by a directory or a non-executable file. Keeping
 			# this in step with the generated launcher's own probe matters —
 			# otherwise --verify can report a version the launcher would skip.
-			[ -x "$root/$name/$probe" ] || {
+			# -f AS WELL: -x alone still passes a directory (its search bit),
+			# so a dir named like the hook stopped the search on a version
+			# whose exec then failed 126.
+			if ! { [ -f "$root/$name/$probe" ] && [ -x "$root/$name/$probe" ]; }; then
 				ok=0
 				break
-			}
+			fi
 		done
 		if [ "$ok" -eq 1 ]; then
 			printf '%s' "$root/$name"
@@ -216,13 +219,14 @@ if [ -d "$_root" ]; then
 	# split into bogus candidates or matched against the cwd.
 	while IFS= read -r _v; do
 		[ -n "$_v" ] || continue
-		# -x, NOT -f: this path is about to be exec'd. `-f` passes for a
+		# -x, NOT -f ALONE: this path is about to be exec'd. `-f` passes for a
 		# non-executable file, which halts the search on a version that cannot
 		# run, skips the fail-open branch below, and makes exec die with 126 —
 		# the exact opposite of the fail-open contract documented above. A cache
 		# copy that drops the exec bit is a real case; install-hook-launchers.sh
-		# has to chmod 755 its own launchers for the same reason.
-		if [ -x "$_root/$_v/hooks/@@HOOK@@" ]; then
+		# has to chmod 755 its own launchers for the same reason. And -x ALONE
+		# passes a DIRECTORY (its search bit), with the same 126 — so both.
+		if [ -f "$_root/$_v/hooks/@@HOOK@@" ] && [ -x "$_root/$_v/hooks/@@HOOK@@" ]; then
 			_best="$_root/$_v"
 			break
 		fi

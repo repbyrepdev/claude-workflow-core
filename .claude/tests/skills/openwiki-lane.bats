@@ -466,6 +466,73 @@ _run_skill() { # $1 = subcommand; PATH is the fixture bin ONLY, HOME is the fixt
 	[ "$output" = "wired" ]
 }
 
+@test "MCP probe: args:false is bad args, not a defaulted [] (#1199)" {
+	# `.args // []` treats `false` like an absent key — jq's `//` fires on
+	# false as well as null — so `false` became `[]` and read as wired,
+	# the opposite of the documented bad-args:<t>.
+	local lib="$PLUGIN/_lib/openwiki-mcp-state.sh" cfg="$TEST_TMP/probe.json"
+	printf '%s' '{"mcpServers":{"openwiki":{"command":"openwiki","args":false}}}' >"$cfg"
+	run "$lib" "$cfg"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "bad-args:boolean" ] || {
+		echo "args:false gave: $output"
+		return 1
+	}
+	# The absent-key default the `//` was written for still holds.
+	printf '%s' '{"mcpServers":{"openwiki":{"command":"openwiki"}}}' >"$cfg"
+	run "$lib" "$cfg"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "wired" ]
+}
+
+@test "MCP probe: a NON-STRING .args element is bad args, never wired (#1199)" {
+	# An array passed the type check, the join then errored on the object
+	# element (rc 5), and `|| args=""` turned that error into "wired". A
+	# number joined cleanly and was never checked at all.
+	local lib="$PLUGIN/_lib/openwiki-mcp-state.sh" cfg="$TEST_TMP/probe.json"
+	local spec args want
+	for spec in '[{}]|object' '["mcp",1]|number' '["mcp",null]|null' '[["mcp"]]|array' '[true]|boolean'; do
+		args=${spec%|*}
+		want="bad-args:element-${spec##*|}"
+		printf '{"mcpServers":{"openwiki":{"command":"openwiki","args":%s}}}' "$args" >"$cfg"
+		run "$lib" "$cfg"
+		[ "$status" -eq 0 ] || return 1
+		[ "$output" = "$want" ] || {
+			echo "args $args: want $want, got: $output"
+			return 1
+		}
+	done
+	# Through the reporting caller too: unknown, never wired.
+	cd "$REPO" || return 1
+	_write_claude_json '{"command":"openwiki","args":[{}]}'
+	_run_skill status
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "MCP:       unknown" || return 1
+	assert_output_lacks "MCP:       wired"
+}
+
+@test "MCP probe: a jq failure while joining .args is not 'wired' (#1199)" {
+	# The join's `|| args=""` fallback mapped ANY jq failure there to the
+	# empty string, i.e. the *) wired arm. A jq that fails only on the join
+	# program proves the failure now surfaces as a bad-args state.
+	local lib="$PLUGIN/_lib/openwiki-mcp-state.sh" cfg="$TEST_TMP/probe.json" real_jq
+	real_jq=$(command -v jq) || return 1
+	mkdir -p "$TEST_TMP/failjq" || return 1
+	printf '#!/bin/sh\ncase "$*" in *"join("*) exit 5 ;; esac\nexec "%s" "$@"\n' "$real_jq" >"$TEST_TMP/failjq/jq"
+	chmod +x "$TEST_TMP/failjq/jq" || return 1
+	printf '%s' '{"mcpServers":{"openwiki":{"command":"openwiki","args":["mcp"]}}}' >"$cfg"
+	run env PATH="$TEST_TMP/failjq:$PATH" "$lib" "$cfg"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "bad-args:unreadable" ] || {
+		echo "a failed join gave: $output"
+		return 1
+	}
+	# Control: the same config through the real jq is wired.
+	run "$lib" "$cfg"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "wired" ]
+}
+
 @test "installed-version: every token, driven directly (ci-r1)" {
 	# The version probe is the one whose bug got past the entire suite and was
 	# caught only by running the real thing on a real machine. Drive every

@@ -705,6 +705,44 @@ HASH64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	[ "$rc" = allow ]
 }
 
+@test "#2535: a QUOTED absolute approval path containing SPACES is ALLOWED" {
+	# skip-env-approval-gate prints `touch "$APPROVAL_FILE"`, an absolute path
+	# under the repo root. The prefix class excluded spaces even inside the
+	# quotes, so a repo under e.g. "My Projects" got the deadlock back while
+	# the relative form of the same file was admitted.
+	_setup_pending_repo
+	local c="touch \"$TDIR/My Projects/repo/.claude/.session-state/skip-approvals/$HASH64.txt\""
+	rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+	[ "$rc" = allow ] || {
+		echo "the quoted spaced path was refused (got $rc): $c"
+		return 1
+	}
+	rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+	[ "$rc" = allow ] || {
+		echo "the lib-independent escape refused the quoted spaced path (got $rc)"
+		return 1
+	}
+}
+
+@test "#2535: a spaced approval path is still EXACTLY ONE argument" {
+	# The space is only admissible INSIDE quotes. Unquoted, it splits the path
+	# into two touch targets; a trailing word after the closing quote is a
+	# second target; an unterminated quote is not one argument at all (the
+	# old `"?…"?` pair admitted that last one, spaces or not).
+	_setup_pending_repo
+	local seg=".claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in \
+		"touch $TDIR/My Projects/repo/$seg" \
+		"touch \"$TDIR/My Projects/repo/$seg\" /tmp/evil.txt" \
+		"touch \"$TDIR/repo/$seg"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "expected deny for: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
 @test "#2535: a NON-hash approval basename is DENIED (only sha256 names)" {
 	# skip-env-approval-gate keys on sha256("$SKIP_VAR|$CMD"), so nothing but a
 	# 64-hex name is a real approval file. A loose name is not the sanctioned form.

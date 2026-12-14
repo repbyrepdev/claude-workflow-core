@@ -86,9 +86,11 @@ _stage_findings_count() {
 	phase0.5)
 		# AUTHORITY: scripts/ship-pr-cycle.sh::_phase05_findings_for_sha.
 		# The terminal aggregate {agent:"<all>", status:"emitted"} is the
-		# only trustworthy row; per-agent rows are written before emission
+		# only trustworthy count; per-agent rows are written before emission
 		# and summing them counts findings that were never emitted.
 		# Newest aggregate wins — re-running the prefilter appends another.
+		# Without one, skip-only rows are 0 and anything else is unknown
+		# (see the fallback below).
 		log="$root/.claude/logs/phase0.5-run.jsonl"
 		[ -r "$log" ] || {
 			printf '0\n'
@@ -117,13 +119,43 @@ _stage_findings_count() {
 		fi
 		n=$(tail -1 "$_sf_out")
 		rm -f "$_sf_out"
-		# A sha with rows but no terminal aggregate is not a zero — the
-		# prefilter may have crashed mid-emit. Say so.
+		# No terminal aggregate. Same fallback as the authority:
+		#   no rows for the sha             -> a real 0
+		#   rows that are ALL skipped-*     -> 0 (#2665)
+		#   any other row (per-agent rows a crashed emit left behind, an
+		#   errored-* terminal)             -> unknown
+		# The skipped-* case is the prefilter's own terminal for "did not
+		# review this diff" (size guard, no matching agents, absent CLI).
+		# Reading it as unknown made record-fix refuse every record on a sha
+		# whose diff was too large to prefilter. The 0 means only "this
+		# stage logged no findings here". It is not a claim that the diff
+		# is clean: hooks/phase1-scaler.sh still reads a skip as "prefilter
+		# did not run" and keeps the full round count.
+		#
+		# The status read is rc-checked. The previous `jq … | head -1 ||`
+		# took head's status, so a jq failure read as "no rows" -> 0.
 		if [ -z "$n" ]; then
-			local any
-			any=$(jq -r -R --arg s "$sha" 'fromjson? | select(.sha == $s) | .sha' \
-				"$log" 2>/dev/null | head -1) || any=""
-			if [ -n "$any" ]; then
+			local _sf_st _sf_nonskip _sf_grep_rc=0
+			_sf_st=$(mktemp -t sf-p05st.XXXXXX) || {
+				printf 'unknown\n'
+				return 2
+			}
+			if ! jq -r -R --arg s "$sha" 'fromjson? | select(.sha == $s) | (.status // "?")' \
+				"$log" >"$_sf_st" 2>/dev/null; then
+				rm -f "$_sf_st"
+				printf 'unknown\n'
+				return 2
+			fi
+			if [ ! -s "$_sf_st" ]; then
+				rm -f "$_sf_st"
+				printf '0\n'
+				return 0
+			fi
+			# grep rc 1 means no line matched, i.e. every status is a skip.
+			# rc > 1 is a real failure and must not read as "only skips".
+			_sf_nonskip=$(grep -cv '^skipped-' "$_sf_st") || _sf_grep_rc=$?
+			rm -f "$_sf_st"
+			if [ "$_sf_grep_rc" -gt 1 ] || [ "${_sf_nonskip:-x}" != "0" ]; then
 				printf 'unknown\n'
 				return 2
 			fi

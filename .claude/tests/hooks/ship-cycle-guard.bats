@@ -510,3 +510,61 @@ _set_state_protocol() {
 	[[ $output == *"permissionDecision\":\"deny"* ]] || return 1
 	[[ $output == *"failed to load"* ]]
 }
+
+# --- the repo the call works in (#2659) ---------------------------------------
+# The hook PROCESS runs in the session's start checkout; the call's own repo is
+# the payload's cwd. With worktrees or several sessions they differ, and the
+# guard judged the call against the other repo's pipeline.
+
+_mk_repo() { # $1 = dir, $2 = "directive" to emit a valid Phase 1 directive
+	local dir=$1 sha nonce="99999999-8888-7777-6666-555555555555"
+	(
+		cd "$dir" || exit 1
+		git init -q
+		git config user.email "t@x"
+		git config user.name "T"
+		git checkout -q -b feat/v0.9.5/other-branch
+		git commit -q --allow-empty -m "init"
+	) || return 1
+	sha=$(git -C "$dir" rev-parse HEAD) || return 1
+	mkdir -p "$dir/.claude/.session-state/ship-cycle"
+	if [ "${2:-}" = "directive" ]; then
+		jq -nc --arg n "$nonce" '{stage:"phase1", branch:"feat/v0.9.5/other-branch", phase1_directive_nonce:$n, phase1_directive_protocol:1}' \
+			>"$dir/.claude/.session-state/ship-cycle/$sha.json"
+		printf '%s\ndirective text\n' "$nonce" >"$dir/.claude/.session-state/ship-cycle/$sha.phase1-directive.txt"
+	else
+		printf '%s\n' '{"stage": "phase1", "branch": "feat/v0.9.5/other-branch"}' >"$dir/.claude/.session-state/ship-cycle/$sha.json"
+	fi
+}
+
+_payload_agent_in() { # $1 = subagent, $2 = payload cwd
+	jq -nc --arg s "$1" --arg d "$2" '{tool_name:"Agent",tool_input:{subagent_type:$s},cwd:$d}'
+}
+
+@test "an Agent call is judged by ITS repo's directive, not the hook process's checkout" {
+	# The hook runs in $TEST_TMP: an active phase1 branch with NO directive.
+	mkdir -p "$TEST_TMP/elsewhere"
+	_mk_repo "$TEST_TMP/elsewhere" directive
+	run _run_guard "$(_payload_agent_in 'pr-review-toolkit:code-reviewer' "$TEST_TMP/elsewhere")"
+	[ "$status" -eq 0 ]
+	[[ $output != *"permissionDecision\":\"deny"* ]] || {
+		echo "refused by the hook process's checkout, not the call's repo: $output"
+		return 1
+	}
+}
+
+@test "a valid directive in the hook process's checkout does not unlock another repo's call" {
+	nonce="11111111-2222-3333-4444-555555555555"
+	jq --arg n "$nonce" '. + {phase1_directive_nonce: $n, phase1_directive_protocol: 1}' \
+		"$TEST_TMP/.claude/.session-state/ship-cycle/$SHA.json" >"$TEST_TMP/state.json.tmp"
+	mv "$TEST_TMP/state.json.tmp" "$TEST_TMP/.claude/.session-state/ship-cycle/$SHA.json"
+	printf '%s\ndirective text\n' "$nonce" >"$TEST_TMP/.claude/.session-state/ship-cycle/$SHA.phase1-directive.txt"
+	mkdir -p "$TEST_TMP/elsewhere"
+	_mk_repo "$TEST_TMP/elsewhere"
+	run _run_guard "$(_payload_agent_in 'pr-review-toolkit:code-reviewer' "$TEST_TMP/elsewhere")"
+	[ "$status" -eq 0 ]
+	[[ $output == *"permissionDecision\":\"deny"* ]] || {
+		echo "another checkout's directive unlocked this repo's agents: $output"
+		return 1
+	}
+}

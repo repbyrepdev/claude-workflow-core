@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # auto-register: false
 # v4.4.A (#378): SSOT consumer for `.claude/review-config.yml`. Outputs
 # one Phase 1 agent name per line, filtered by file-extensions in the
@@ -37,7 +38,6 @@
 # in the pre-orchestrator world (refuse Phase 1 push without explicit
 # operator override). The #657 ship-pr-cycle orchestrator will
 # distinguish rc=1 (skip Phase 1 cleanly) from rc=2 (real config bug).
-set -euo pipefail
 
 # v0.6.5 (#39): resolve REPO_ROOT from git (so the hook works when invoked
 # from plugin-cache where ../../ resolves into the cache layout, not a repo).
@@ -75,6 +75,19 @@ if [ ! -f "$CONFIG" ]; then
 fi
 
 cd "$REPO_ROOT" || exit 2
+
+# (#2665) Scope from the merge-base with the freshest ref for $BASE
+# (origin/<base> once fetched), not the local tip: a stale local main put an
+# already-merged PR's files in the diff, so agents were expected for files
+# this branch never touched, and every caller (launcher, phase1-before-cr,
+# pre-push gate, carry-forward, prefilters) inherited the wrong set.
+# _lib/review-base.sh is the SSOT; BASE stays as given wherever that is
+# already exact, and when nothing resolves (the check below reports it).
+if [ "$ALL_MODE" = "0" ] && [ -r "$PLUGIN_LIB/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$PLUGIN_LIB/review-base.sh"
+	BASE=$(review_base_rev "$BASE")
+fi
 
 # v4.4 round-2: validate base ref exists BEFORE the git diff — otherwise
 # an unknown base swallows the error, CHANGED_FILES ends up empty, and

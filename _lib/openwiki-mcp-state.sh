@@ -35,6 +35,10 @@ set -u
 #     not-wired      no .mcpServers.openwiki entry
 #     bad-entry:<t>  an entry exists but is a <t>, not an object
 #     bad-args:<t>   the entry is an object but .args is a <t>, not an array
+#                    (<t> = unreadable when jq itself failed reading .args)
+#     bad-args:element-<t>
+#                    .args is an array, but holds a <t> — only strings can
+#                    form the command line
 #     source-hack    wired to the obsolete ~/.openwiki-main source build
 #     wired          a valid published-CLI entry
 openwiki_mcp_state() {
@@ -74,11 +78,15 @@ openwiki_mcp_state() {
 		;;
 	esac
 
-	# `.args // []` keeps a legitimately absent .args valid. Assert the type
-	# rather than trusting jq to error: `join` REJECTS a string but happily
-	# joins an OBJECT's values, so an rc check alone lets {"a":1} pass.
+	# An absent (or null) .args defaults to [] and stays valid. NOT `// []`:
+	# jq's `//` also fires on `false`, so `"args": false` defaulted to [] and
+	# read as wired (#1199). ONE expression for every read below, so the
+	# default cannot drift between them. Assert the type rather than trusting
+	# jq to error: `join` REJECTS a string but happily joins an OBJECT's
+	# values, so an rc check alone lets {"a":1} pass.
+	local args_of='.mcpServers.openwiki | (if .args == null then [] else .args end)'
 	rc=0
-	t=$(jq -r '.mcpServers.openwiki | (.args // []) | type' "$cfg" 2>/dev/null) || rc=$?
+	t=$(jq -r "$args_of | type" "$cfg" 2>/dev/null) || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		echo "bad-args:unreadable"
 		return 0
@@ -87,8 +95,28 @@ openwiki_mcp_state() {
 		echo "bad-args:$t"
 		return 0
 	fi
+	# Every element must be a string too (#1199): `[{}]` passed the array
+	# check and then made the join below error, and `["mcp",1]` joins
+	# cleanly (jq stringifies numbers) — neither is a launchable command line.
+	rc=0
+	t=$(jq -r "$args_of | map(type | select(. != \"string\")) | first // \"\"" "$cfg" 2>/dev/null) || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "bad-args:unreadable"
+		return 0
+	fi
+	if [ -n "$t" ]; then
+		echo "bad-args:element-$t"
+		return 0
+	fi
 
-	args=$(jq -r '.mcpServers.openwiki | (.args // []) | join(" ")' "$cfg" 2>/dev/null) || args=""
+	# A failed join is NOT an empty command line (#1199): `|| args=""` sent
+	# every jq error here straight to the *) wired arm.
+	rc=0
+	args=$(jq -r "$args_of | join(\" \")" "$cfg" 2>/dev/null) || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "bad-args:unreadable"
+		return 0
+	fi
 	case "$args" in
 	*openwiki-main*) echo "source-hack" ;;
 	*) echo "wired" ;;

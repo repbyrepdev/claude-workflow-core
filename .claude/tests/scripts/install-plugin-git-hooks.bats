@@ -189,3 +189,35 @@ FAIL
 	[ "$status" -eq 2 ]
 	[[ $output == *"source hook missing"* ]]
 }
+
+# --- #2667: the hook goes where git reads hooks, not <toplevel>/.git/hooks ---
+
+@test "install from a linked worktree wires the shared hooks dir, and --check passes there (#2667)" {
+	cd "$TEST_TMP" || return 1
+	git add -A
+	git -c user.email=t@t -c user.name=t commit -q -m fixture
+	git worktree add -q -b wt-branch "$TEST_TMP/wt"
+	# The shape under test: in a linked worktree `.git` is a FILE.
+	[ -f "$TEST_TMP/wt/.git" ] || return 1
+	cd "$TEST_TMP/wt" || return 1
+	run scripts/install-plugin-git-hooks.sh
+	[ "$status" -eq 0 ] || return 1
+	# Git reads a linked worktree's hooks from the main repo's common dir.
+	[ -x "$TEST_TMP/.git/hooks/post-merge" ] || return 1
+	grep -Fq "# wired-by: install-plugin-git-hooks" "$TEST_TMP/.git/hooks/post-merge" || return 1
+	run scripts/install-plugin-git-hooks.sh --check
+	[ "$status" -eq 0 ]
+}
+
+@test "install honors core.hooksPath, the dir git actually runs hooks from (#2667)" {
+	cd "$TEST_TMP" || return 1
+	# Relative, and not created yet: the installer must create it.
+	git config core.hooksPath .githooks
+	run scripts/install-plugin-git-hooks.sh
+	[ "$status" -eq 0 ] || return 1
+	[ -x .githooks/post-merge ] || return 1
+	# Nothing in .git/hooks, where git would never run it.
+	[ ! -e .git/hooks/post-merge ] || return 1
+	run scripts/install-plugin-git-hooks.sh --check
+	[ "$status" -eq 0 ]
+}

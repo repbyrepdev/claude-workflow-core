@@ -169,9 +169,20 @@ fi
 # CR-CI fix: diff against pinned SHA (or fall through to HEAD) rather than
 # always-HEAD. Preserves the hook-time commit semantics under detach.
 DIFF_REF="${SHA:-HEAD}"
-DIFF_FILES_JOINED=$(git diff --name-only "${BASE}..${DIFF_REF}" 2>"$_git_err" | tr '\n' ' ' | sed 's/ $//')
+# (#2665) ...and FROM the merge-base of that commit with the freshest ref
+# for $BASE (origin/<base> once fetched), not the local tip: after a squash
+# merge + rebase onto origin/main, a stale local main put the merged PR's
+# files in this diff. _lib/review-base.sh is the SSOT; DIFF_BASE stays
+# "$BASE" wherever that is already exact, and when nothing resolves.
+DIFF_BASE="$BASE"
+if [ -r "$PLUGIN_LIB/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$PLUGIN_LIB/review-base.sh"
+	DIFF_BASE=$(review_base_rev "$BASE" . "$DIFF_REF")
+fi
+DIFF_FILES_JOINED=$(git diff --name-only "${DIFF_BASE}..${DIFF_REF}" 2>"$_git_err" | tr '\n' ' ' | sed 's/ $//')
 [ -s "$_git_err" ] && echo "phase0.5: warning — git diff --name-only stderr: $(cat "$_git_err")" >&2
-DIFF_CONTENT=$(git diff "${BASE}..${DIFF_REF}" 2>"$_git_err")
+DIFF_CONTENT=$(git diff "${DIFF_BASE}..${DIFF_REF}" 2>"$_git_err")
 [ -s "$_git_err" ] && echo "phase0.5: warning — git diff stderr: $(cat "$_git_err")" >&2
 trap - EXIT
 rm -f "$_git_err"
@@ -197,17 +208,18 @@ elif [ -n "$COPILOT_HELPER" ] && [ ! -x "$COPILOT_HELPER" ]; then
 elif [ -z "$COPILOT_HELPER" ]; then
 	if [ "$_copilot_rc" -eq 1 ]; then
 		echo "phase0.5: Copilot helper absent from both $REPO_ROOT/.claude/scripts/copilot/ and the plugin cache (rc=1) — skipping optional pre-filter; Phase 1 Claude agents proceed" >&2
+		# [] first: the skip row is a run-proof terminal (#2665).
+		echo "[]"
 		jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$SHA" \
 			'{ts:$ts, sha:$sha, phase:"0.5", agent:"<all>", findings:0, status:"skipped-no-copilot-helper"}' \
 			>>"$LOG"
-		echo "[]"
 		exit 0
 	fi
 	echo "phase0.5: resolver returned empty path with unexpected rc=$_copilot_rc (rc=0 success-but-empty bug, or signal/crash e.g. 137/139) — plugin install likely broken; refusing to skip silently" >&2
 	exit 1
 fi
 if [ -z "$DIFF_CONTENT" ]; then
-	echo "phase0.5: empty ${BASE}..${DIFF_REF} diff — nothing to pre-filter" >&2
+	echo "phase0.5: empty ${DIFF_BASE}..${DIFF_REF} diff — nothing to pre-filter" >&2
 	echo "[]"
 	exit 0
 fi
@@ -219,12 +231,15 @@ DIFF_MAX_BYTES="${PHASE05_DIFF_MAX_BYTES:-102400}"
 diff_bytes=$(printf '%s' "$DIFF_CONTENT" | wc -c | tr -d ' ')
 if [ "$diff_bytes" -gt "$DIFF_MAX_BYTES" ]; then
 	echo "phase0.5: diff size ${diff_bytes}B exceeds PHASE05_DIFF_MAX_BYTES=${DIFF_MAX_BYTES} — skipping pre-filter (Phase 1 Claude agents handle large diffs)" >&2
-	# Log skip so scaler sees 0 findings but knows Phase 0.5 didn't run.
+	# Emit first, then log the skip so scaler sees 0 findings but knows
+	# Phase 0.5 didn't run. The row is a terminal the run-proof gates
+	# accept, so it is written only once the [] has been delivered (#2665);
+	# a failed echo exits here under set -e with no row.
+	echo "[]"
 	jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$SHA" \
 		--argjson bytes "$diff_bytes" --argjson max "$DIFF_MAX_BYTES" \
 		'{ts:$ts, sha:$sha, phase:"0.5", agent:"<all>", findings:0, status:"skipped-diff-too-large", diff_bytes:$bytes, max_bytes:$max}' \
 		>>"$LOG"
-	echo "[]"
 	exit 0
 fi
 
@@ -248,7 +263,7 @@ fi
 LIST_HOOK="$(dirname "${BASH_SOURCE[0]}")/list-phase1-agents.sh"
 LIST_ERR=$(mktemp)
 LIST_RC=0
-PHASE1_AGENTS=$("$LIST_HOOK" "$BASE" 2>"$LIST_ERR") || LIST_RC=$?
+PHASE1_AGENTS=$("$LIST_HOOK" "$DIFF_BASE" 2>"$LIST_ERR") || LIST_RC=$?
 
 if [ "$LIST_RC" -eq 2 ]; then
 	echo "phase0.5: list-phase1-agents.sh failed (rc=2 — tooling/config broken):" >&2
@@ -281,16 +296,17 @@ if [ -z "$PHASE1_AGENTS" ]; then
 	# v4.28-W3 r3 SFH: surface LIST_ERR (non-empty on rc=1) so operator sees
 	# the script's "no Phase 1 agents matched" diagnostic, not just our
 	# generic message.
-	echo "phase0.5: list-phase1-agents.sh returned no agents for diff vs $BASE — nothing to pre-filter" >&2
+	echo "phase0.5: list-phase1-agents.sh returned no agents for diff vs $DIFF_BASE — nothing to pre-filter" >&2
 	if [ -s "$LIST_ERR" ]; then
 		echo "phase0.5: list-phase1-agents.sh stderr:" >&2
 		cat "$LIST_ERR" >&2
 	fi
 	rm -f "$LIST_ERR"
+	# [] first: the skip row is a run-proof terminal (#2665).
+	echo "[]"
 	jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$SHA" --arg base "$BASE" \
 		'{ts:$ts, sha:$sha, phase:"0.5", agent:"<all>", findings:0, status:"skipped-no-agents-matched-diff", base:$base}' \
 		>>"$LOG"
-	echo "[]"
 	exit 0
 fi
 rm -f "$LIST_ERR"
@@ -340,7 +356,7 @@ for agent in $AGENTS; do
 	fi
 
 	# Placeholder substitution — matches phase1-launcher.sh semantics.
-	brief=${brief//\{BASE_REF\}/$BASE}
+	brief=${brief//\{BASE_REF\}/$DIFF_BASE}
 	brief=${brief//\{HEAD_SHA\}/${SHA:0:12}}
 	brief=${brief//\{ROUND\}/0.5}
 	brief=${brief//\{DIFF_FILES\}/$DIFF_FILES_JOINED}
@@ -413,16 +429,19 @@ done
 . "$(dirname "${BASH_SOURCE[0]}")/../_lib/phase05-auth-summary.sh"
 phase05_emit_auth_summary "copilot" "copilot login" "$ERRORED" "$ATTEMPTED" "$ERR_EXCERPTS"
 
-# (#2530) Backfill a run record when no copilot-callable agent ran (diff
-# matched only security-review — its unique .conf/.json extensions, e.g. a
-# version bump — which the loop skips above) so ship-pr-cycle's phase0.5
-# gate can advance. SHA normalization lives IN the helper (SSOT — every
-# prefilter gets it uniformly; #2530 CR), so pass $SHA through directly.
-phase05_log_no_reviewable_agents "copilot" "$SHA" "$LOG" "$TS" "$ATTEMPTED"
-
 # Two-stage dedup (#817 + #823 + #827): phase1-dedup → audit-dedup.
 # (#2563) Every terminal path must exit a DOCUMENTED code: the _logged
 # wrap in _lib/phase05-dedupe.sh collapses any dedup/emit failure to rc 1
 # with an errored-emit audit row (observed live pre-fix: jq's runtime
 # rc=5 leaked through pipefail with [] on stdout reading as "clean").
 phase05_emit_findings_logged "$TOTAL" "$ALL_FINDINGS" "$DEDUP_HOOK" "$LOG" "$SHA" "$TS" || exit 1
+
+# (#2530) Backfill a run record when no copilot-callable agent ran (diff
+# matched only security-review — its unique .conf/.json extensions, e.g. a
+# version bump — which the loop skips above) so ship-pr-cycle's phase0.5
+# gate can advance. SHA normalization lives IN the helper (SSOT — every
+# prefilter gets it uniformly; #2530 CR), so pass $SHA through directly.
+# AFTER the emit (#2665): phase0.5-before-{cr,phase1}.sh accept a
+# skipped-* row as proof of a run, so writing it first let a failed emit
+# unlock both gates.
+phase05_log_no_reviewable_agents "copilot" "$SHA" "$LOG" "$TS" "$ATTEMPTED"

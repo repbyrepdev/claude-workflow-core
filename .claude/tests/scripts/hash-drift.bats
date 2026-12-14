@@ -3,6 +3,8 @@
 #
 # Tests for the producer-consumer hash-drift gate (#90).
 
+load ../assert
+
 setup() {
 	SCRIPT="${BATS_TEST_DIRNAME}/../../../scripts/hash-drift.sh"
 	TEST_TMP=$(mktemp -d -t hash-drift.XXXXXX) || {
@@ -685,4 +687,231 @@ EOF
 	run scripts/hash-drift.sh --generate
 	[ "$status" -eq 2 ]
 	[[ $output == *"refusing a coverage hole for the coupled wrapper"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# #2664 — verify against the release the consumer last SYNCED, and as a
+# commit/push gate (--gate) block only a change that touches plugin-managed
+# files. Before this, --verify fell back to the newest INSTALLED cache when the
+# pinned version was not installed; the Desktop plugin cache auto-updates, so
+# one auto-update blocked every unrelated commit in every consumer.
+# ---------------------------------------------------------------------------
+
+# A plugin release laid out the way pre-commit clones it for a consumer's
+# `rev:` — its own scripts/hash-drift.sh, plugin.json, committed manifest and
+# consumer registry side by side. $1 = dir, $2 = version, $3 = hooks/foo.sh
+# body (the one file that differs between the releases built here).
+_make_release() {
+	local root=$1 ver=$2 foo=$3
+	mkdir -p "$root/hooks" "$root/_lib" "$root/scripts" "$root/.claude-plugin" \
+		"$root/.github" "$root/skills/ship-pr-cycle"
+	printf '%s\n' "$foo" >"$root/hooks/foo.sh"
+	printf 'echo hook2\n' >"$root/hooks/bar.sh"
+	printf 'echo lib1\n' >"$root/_lib/baz.sh"
+	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
+	cp "$SCRIPT" "$root/scripts/hash-drift.sh"
+	printf '#!/bin/bash\nexit 0\n' >"$root/scripts/refresh-from-source.sh"
+	chmod +x "$root/scripts/hash-drift.sh" "$root/scripts/refresh-from-source.sh"
+	printf '{"name":"claude-workflow-core","version":"%s"}\n' "$ver" >"$root/.claude-plugin/plugin.json"
+	printf 'schema_version: 1\nconsumers:\n  - name: alpha\n    local_path: %s\n' \
+		"$TEST_TMP/consumer" >"$root/.github/consumers.yml"
+	(cd "$root" && git init -q && bash scripts/hash-drift.sh --generate >/dev/null 2>&1) || return 1
+}
+
+_git_commit_all() { # $1 = repo, $2 = message
+	(cd "$1" && git -c core.excludesFile=/dev/null add -A &&
+		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+			-c core.hooksPath=/dev/null commit -qm "$2")
+}
+
+# A committed consumer whose mirrors are copies of release $1, pinning
+# claude-workflow-core at v$2, plus one unrelated file.
+_make_synced_consumer() {
+	local rel=$1 pin=$2 c="$TEST_TMP/consumer"
+	mkdir -p "$c/.claude/hooks" "$c/.claude/_lib" "$c/stacks"
+	cp "$rel/hooks/foo.sh" "$rel/hooks/bar.sh" "$c/.claude/hooks/"
+	cp "$rel/_lib/baz.sh" "$c/.claude/_lib/"
+	printf 'services: {}\n' >"$c/stacks/compose.yaml"
+	_write_pin "$pin"
+	(cd "$c" && git init -q) || return 1
+	_git_commit_all "$c" "consumer synced"
+}
+
+_write_pin() { # $1 = plugin version the consumer pins
+	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<EOF
+repos:
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+  - repo: https://github.com/repbyrepdev/claude-workflow-core
+    rev: v$1
+    hooks:
+      - id: hash-drift-verify
+EOF
+}
+
+# The Desktop cache after an auto-update: only a NEWER release is installed.
+_install_newer_cache() {
+	BASE="$TEST_TMP/cachebase"
+	_make_release "$TEST_TMP/rel307" 0.34.307 'echo v307' || return 1
+	mkdir -p "$BASE/0.34.307/.claude"
+	cp "$TEST_TMP/rel307/.claude/.source-hashes.json" "$BASE/0.34.307/.claude/"
+}
+
+# Run the pinned release's own hash-drift.sh from inside the consumer.
+_hd() { # args → hash-drift.sh
+	run env HASH_DRIFT_PLUGIN_CACHE_BASE="$BASE" bash -c \
+		'cd "$1" && shift && bash "$@" 2>&1' _ "$TEST_TMP/consumer" "$TEST_TMP/rel108/scripts/hash-drift.sh" "$@"
+}
+
+@test "--verify (#2664): uses its own release manifest when it IS the pinned version, not the newest cache" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_install_newer_cache || return 1
+	_hd --verify
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "clean" || return 1
+	assert_output_lacks "comparing against installed v0.34.307"
+}
+
+@test "--gate (#2664): drift in files the commit does not touch is an advisory, exit 0" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	# The mirrors were last synced at an OLDER release than the pin.
+	printf 'echo v55\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_git_commit_all "$TEST_TMP/consumer" "older mirror" || return 1
+	printf 'services: {a: {}}\n' >"$TEST_TMP/consumer/stacks/compose.yaml"
+	git -C "$TEST_TMP/consumer" add stacks/compose.yaml
+	_hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh" || return 1
+	assert_output_contains "not blocking" || return 1
+	assert_output_contains "scripts/refresh-from-source.sh --consumer alpha"
+}
+
+@test "--gate (#2664): a staged drifted mirror blocks with the exact refresh command" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	_hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh" || return 1
+	assert_output_contains "cd '$TEST_TMP/rel108' && scripts/refresh-from-source.sh --consumer alpha" || return 1
+	assert_output_contains "local-overrides.yml"
+}
+
+@test "--gate (#2664): it is the STAGED content that is checked, not the working tree" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	# Restoring the working copy without unstaging still commits the edit.
+	cp "$TEST_TMP/rel108/hooks/foo.sh" "$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): a staged deletion of a mirror is not drift" {
+	# Retiring a mirror the consumer does not use: absent from the commit, so
+	# "not installed", the same as --verify treats a missing file.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	git -C "$TEST_TMP/consumer" rm -q .claude/hooks/bar.sh
+	_hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	# bar.sh plus the skill wrapper this fixture consumer never mirrored.
+	assert_output_contains "2 not-installed"
+}
+
+@test "--gate (#2664): a declared local override still lets a staged mirror edit through" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	cat >"$TEST_TMP/consumer/.claude/local-overrides.yml" <<'EOF'
+schema_version: 1
+overrides:
+  - path: .claude/hooks/foo.sh
+    category: domain-extension
+    reason: consumer-specific tweak
+    added: "2026-12-13"
+EOF
+	git -C "$TEST_TMP/consumer" add .claude
+	_hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "1 overridden"
+}
+
+@test "--gate (#2664): moving the plugin rev re-checks EVERY managed path" {
+	# The pin moves to v0.34.307 but the mirrors stay at v0.34.108. pre-commit
+	# runs the hook from its clone of the NEW rev, so the gate is the 307
+	# release's script — and no mirror is staged.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_make_release "$TEST_TMP/rel307" 0.34.307 'echo v307' || return 1
+	_write_pin 0.34.307
+	git -C "$TEST_TMP/consumer" add .pre-commit-config.yaml
+	run bash -c 'cd "$1" && bash "$2" --verify --gate 2>&1' _ "$TEST_TMP/consumer" "$TEST_TMP/rel307/scripts/hash-drift.sh"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): a config edit that leaves the plugin rev alone does not re-baseline" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo v55\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_git_commit_all "$TEST_TMP/consumer" "older mirror" || return 1
+	/usr/bin/sed -i.bak 's/rev: v1.38.0/rev: v1.39.0/' "$TEST_TMP/consumer/.pre-commit-config.yaml"
+	git -C "$TEST_TMP/consumer" add .pre-commit-config.yaml
+	_hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "not blocking"
+}
+
+@test "--gate (#2664): a refresh commit (rev bump + refreshed mirrors) passes" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_make_release "$TEST_TMP/rel307" 0.34.307 'echo v307' || return 1
+	cp "$TEST_TMP/rel307/hooks/foo.sh" "$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_write_pin 0.34.307
+	git -C "$TEST_TMP/consumer" add -A
+	run bash -c 'cd "$1" && bash "$2" --verify --gate 2>&1' _ "$TEST_TMP/consumer" "$TEST_TMP/rel307/scripts/hash-drift.sh"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "drifted"
+}
+
+@test "--gate (#2664): at pre-push only the pushed range's paths can block" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	local base
+	base=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	printf 'services: {a: {}}\n' >"$TEST_TMP/consumer/stacks/compose.yaml"
+	_git_commit_all "$TEST_TMP/consumer" "unrelated" || return 1
+	# A drifted mirror that is NOT part of the pushed commits.
+	printf 'echo v55\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	# Now push a commit that drifts the mirror itself.
+	_git_commit_all "$TEST_TMP/consumer" "drift a mirror" || return 1
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains ".claude/hooks/foo.sh"
+}
+
+@test "--gate (#2664): another checkout of a registered consumer gets --consumer-path, not its name" {
+	# --consumer <name> refreshes the REGISTERED path, which for a linked
+	# worktree is a different checkout, so the command names this one.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	printf 'schema_version: 1\nconsumers:\n  - name: alpha\n    local_path: %s\n' \
+		"$TEST_TMP/elsewhere" >"$TEST_TMP/rel108/.github/consumers.yml"
+	mkdir -p "$TEST_TMP/elsewhere"
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	git -C "$TEST_TMP/consumer" add .claude/hooks/foo.sh
+	_hd --verify --gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "scripts/refresh-from-source.sh --consumer-path '" || return 1
+	assert_output_lacks "--consumer alpha"
 }

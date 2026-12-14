@@ -56,14 +56,15 @@ teardown() {
 # touches two log files under .claude/logs. The inherited host check could
 # abort this whole suite over a PATH-isolation contract it does not have.
 _mk_fixture() {
-	mkdir -p "$WORK/.claude/logs" "$WORK/_lib" || return 1
-	# The REAL pipeline-skip.sh, because the repin path prefers it and falls
-	# back to a hand-rolled jq only when it is absent. Without this copy the
-	# audit tests exercised the FALLBACK — a shape production never emits —
-	# and asserted a `new_rounds` key, a verbatim reason and a slugged branch
-	# that the shared writer does not produce. Three tests certifying a row
-	# nobody writes.
-	cp "$REPO_ROOT/_lib/pipeline-skip.sh" "$WORK/_lib/" || return 1
+	mkdir -p "$WORK/.claude/logs" || return 1
+	# No copy of _lib/pipeline-skip.sh in the scratch repo. The repin path finds
+	# its audit writer BESIDE THE SCRIPT (#1199), so it reaches the real lib
+	# from $REPO_ROOT/hooks exactly as a consumer's .claude/hooks reaches
+	# .claude/_lib. This fixture used to copy the lib into $WORK/_lib, because
+	# the script looked in <repo>/_lib — a path only the plugin's own repo has,
+	# so the copy kept this suite on the lib while every consumer silently
+	# took the fallback. (Before that, with no copy at all, the audit tests
+	# certified the fallback's row instead of the one production writes.)
 	# -b main pins the branch name so the default --base main is
 	# host-independent (init.defaultBranch varies).
 	(cd "$WORK" &&
@@ -78,10 +79,32 @@ _mk_fixture() {
 	return 0
 }
 
-# Feeds the CR-findings signal the tier tables read. Appends are safe: each
-# test gets a fresh TEST_TMP from setup().
+# Feeds the CR-findings signal the tier tables read, in the CURRENT writer's
+# shape (scripts/cr/local-review.sh via scm_log): the short HEAD sha and
+# complete:true. Only a COMPLETE row on this branch's lineage counts as CR
+# having reported (#1199); the sha-less row this helper used to write is
+# unattributable, which floors the count but can no longer anchor a pin.
+# Appends are safe: each test gets a fresh TEST_TMP from setup().
 _log_cr() { # $1 = findings count for the latest CR entry
-	printf '{"ts":"2026-07-08T00:00:00Z","findings":%s}\n' "$1" \
+	local _sha
+	_sha=$(cd "$WORK" && git rev-parse --short HEAD) || return 1
+	jq -nc --arg sha "$_sha" --argjson findings "$1" \
+		'{ts: "2026-07-08T00:00:00Z", sha: $sha, findings: $findings, complete: true}' \
+		>>"$WORK/.claude/logs/cr-local-review.jsonl"
+}
+
+# A raw row, for the shapes _log_cr deliberately does not write.
+_log_cr_row() { # $1 = one JSONL row, appended verbatim
+	printf '%s\n' "$1" >>"$WORK/.claude/logs/cr-local-review.jsonl"
+}
+
+# What local-review.sh logs when CR is killed or times out: the findings it
+# SAW before dying, flagged partial/timeout, and complete:false.
+_log_cr_incomplete() { # $1 = findings seen before the run died
+	local _sha
+	_sha=$(cd "$WORK" && git rev-parse --short HEAD) || return 1
+	jq -nc --arg sha "$_sha" --argjson findings "$1" \
+		'{ts: "2026-07-08T00:00:00Z", sha: $sha, script: "cr-local-review", base: "main", force: false, rc: 124, findings: $findings, timeout: true, partial: true, complete: false}' \
 		>>"$WORK/.claude/logs/cr-local-review.jsonl"
 }
 
@@ -591,13 +614,24 @@ _scaler_pin() { # $1 = extra env words
 	esac
 }
 
-@test "scaler pin: a FAILED repin audit write warns instead of proceeding quietly" {
-	# --repin is sold as audit-logged. A silent write failure makes that
-	# sentence false at exactly the moment someone is changing a cap on
-	# purpose, which is when the trail matters most.
+@test "scaler pin: a repin whose audit row cannot be written is REFUSED" {
+	# --repin is sold as audit-logged. A failed append used to WARN and then
+	# re-pin anyway — "it still re-pins, refusing would strand the operator" —
+	# which is an unlogged cap change, the one thing that promise rules out.
+	# Every other audited escape in this repo refuses its override when the
+	# row cannot be written (see _lib/pipeline-skip.sh); so does this (#1199).
 	_log_cr 10
 	_scaler_pin
-	mkdir -p "$WORK/.claude/logs"
+	[[ $output == *"ROUNDS=3"* ]] || return 1
+	local pin before
+	pin=$(find "$TEST_TMP/pins" -name '*.json' -type f | head -1)
+	[ -n "$pin" ] || {
+		echo "no pin file was written"
+		return 1
+	}
+	before=$(cat "$pin")
+	# A count that WOULD move the cap, so a repin that slips through shows.
+	_log_cr 13
 	chmod 500 "$WORK/.claude/logs"
 	run bash -c "cd '$WORK' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main --repin"
 	chmod 700 "$WORK/.claude/logs"
@@ -606,8 +640,27 @@ _scaler_pin() { # $1 = extra env words
 		echo "a failed audit write was silent: $output"
 		return 1
 	}
-	# It still re-pins — refusing would strand the operator — but says so.
-	[[ $output == *"repinned=1"* ]]
+	[[ $output != *"repinned=1"* ]] || {
+		echo "an UNLOGGED repin went ahead: $output"
+		return 1
+	}
+	[[ $output == *"pin=repin-audit-failed"* ]] || {
+		echo "the refusal did not reach the parsed channel: $output"
+		return 1
+	}
+	[ "$(cat "$pin")" = "$before" ] || {
+		echo "a refused repin still changed the pin: $(cat "$pin")"
+		return 1
+	}
+	[[ $output == *"ROUNDS=3"* ]] || {
+		echo "a refused repin did not serve the old cap: $output"
+		return 1
+	}
+	# The staged replacement is cleaned up, not left beside the pin.
+	[ -z "$(find "$TEST_TMP/pins" -name '.pin.*' 2>/dev/null)" ] || {
+		echo "a refused repin left its staged pin behind: $(ls -a "$TEST_TMP/pins")"
+		return 1
+	}
 }
 
 @test "scaler pin: a pin with no tier surfaces the sentinel, not a fake tier" {
@@ -1021,14 +1074,19 @@ _log_p05() { # $1 = findings count for a single ok agent row
 }
 
 @test "scaler pin: the repin row comes from the SHARED writer, not the fallback" {
-	# Proves the fixture actually reaches the code path that ships. The shared
-	# writer emits `gate`; the hand-rolled fallback emits `kind`. If this ever
-	# flips, the three audit tests above silently go back to certifying a row
-	# production never writes.
+	# Proves the fixture actually reaches the code path that ships. The
+	# fallback now writes the lib's exact row shape (#1199) — `gate` included —
+	# so the row alone cannot tell the two writers apart; the fallback's own
+	# warning can. If this ever flips, the audit tests above silently go back
+	# to certifying the fallback.
 	_log_cr 10
 	_scaler_pin
 	run bash -c "cd '$WORK' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main --repin"
 	[ "$status" -eq 0 ]
+	[[ $output != *"built-in fallback"* ]] || {
+		echo "the fallback writer ran — the lib beside the script was not found: $output"
+		return 1
+	}
 	local row
 	row=$(grep 'phase1-scaler-repin' "$WORK/.claude/logs/pipeline-skip.jsonl" | tail -1)
 	[ -n "$row" ] || return 1
@@ -1037,7 +1095,7 @@ _log_p05() { # $1 = findings count for a single ok agent row
 		return 1
 	}
 	[ "$(printf '%s' "$row" | jq -r 'has("kind")')" = "false" ] || {
-		echo "a kind field means the hand-rolled FALLBACK ran, not the lib: $row"
+		echo "a kind field is the OLD fallback's row shape: $row"
 		return 1
 	}
 }
@@ -1129,6 +1187,432 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	}
 	[[ $output == *"ROUNDS=3"* ]] || {
 		echo "the old cap did not survive a refused repin: $output"
+		return 1
+	}
+}
+
+# --- #1199: CodeRabbit findings against v0.34.307 ----------------------------
+#
+# Reported by a consumer repo. Each test below failed against v0.34.307 except
+# the one marked as a guard; the failure it reproduced is named in its opening
+# comment.
+
+@test "scaler pin: an INCOMPLETE CR run neither anchors the pin nor vouches clean" {
+	# local-review.sh logs a killed or timed-out review as complete:false,
+	# carrying the findings it SAW before dying — 0 here. The scaler read only
+	# sha and findings, so that row said "CR reported, 0 findings": beside a
+	# clean prefilter the branch went all-clean and PINNED one round before CR
+	# had finished a single review.
+	_log_p05 0
+	_log_cr_incomplete 0
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"pin=deferred-no-signal"* ]] || {
+		echo "an incomplete CR run anchored the pin: $output"
+		return 1
+	}
+	[[ $output == *"cr=1"* ]] || {
+		echo "an incomplete run's 0 was read as a clean count: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=2"* ]] || {
+		echo "an incomplete run did not floor the tier at minimal: $output"
+		return 1
+	}
+	[ -z "$(find "$TEST_TMP/pins" -name '*.json' -type f 2>/dev/null)" ] || {
+		echo "a pin was written from an incomplete run"
+		return 1
+	}
+	# CR's first COMPLETE review then decides the pin, at its own count.
+	_log_cr 13
+	_scaler_pin
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "the first complete review did not resolve the tier: $output"
+		return 1
+	}
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"pinned=1"* ]] || return 1
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "the pin was not taken from the complete review: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: an incomplete run cannot LOWER a complete count" {
+	# The same "0 SEEN is not 0 EXIST" through newest-wins: a later killed run
+	# overwrote this branch's last complete count, so a complete 12 followed
+	# by a timeout that had seen 0 read as clean and pinned one round.
+	_log_p05 0
+	_log_cr 12
+	_log_cr_incomplete 0
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"cr=12"* ]] || {
+		echo "an incomplete run lowered the complete count: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "the complete count did not set the tier: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: a COMPLETE re-run supersedes an earlier incomplete one" {
+	# A guard, not a reproduction: the fix must not over-correct. Non-sticky,
+	# as cr_phase2_clean_for_sha is — a timeout followed by a re-run that
+	# came back clean reads off the re-run. A sticky floor would strand that
+	# branch at the minimal tier for as long as the timeout row stayed in the
+	# scan window.
+	_log_p05 0
+	_log_cr_incomplete 4
+	_log_cr 0
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"cr=0"* ]] || {
+		echo "a superseded incomplete run still floored the count: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=1"* ]] || {
+		echo "the clean re-run did not resolve all-clean: $output"
+		return 1
+	}
+	[[ $output != *"deferred-no-signal"* ]] || {
+		echo "the complete re-run was not treated as CR having reported: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: a SIBLING branch's malformed row cannot floor this branch" {
+	# Validation ran BEFORE the ancestry test, so a row about to be dropped as
+	# another branch's still marked the log malformed — and a malformed row
+	# floors a 0 at cr=1. A sibling's unparseable -1 (or null) turned this
+	# branch's clean review into the minimal tier, and the pin then held it.
+	local other
+	other=$(cd "$WORK" && git checkout -q -b sibling/other main &&
+		printf 'sibling\n' >s.txt && git add -A && git commit -qm sibling &&
+		git rev-parse --short HEAD) || return 1
+	(cd "$WORK" && git checkout -q feat/test) || return 1
+	_log_cr_row "$(jq -nc --arg sha "$other" '{sha: $sha, findings: -1, complete: false}')"
+	_log_cr_row "$(jq -nc --arg sha "$other" '{sha: $sha, findings: null, complete: true}')"
+	_log_p05 0
+	_log_cr 0
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"cr=0"* ]] || {
+		echo "another branch's malformed row floored this branch's count: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=1"* ]] || {
+		echo "this branch's clean review did not resolve all-clean: $output"
+		return 1
+	}
+	[[ $output != *"malformed"* ]] || {
+		echo "a sibling's row was judged as part of this branch's log: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: UNATTRIBUTABLE rows floor the count but do not anchor the pin" {
+	# A row with no sha (legacy or rotated) or a sha git cannot resolve may be
+	# any branch's. It is admitted as a FLOOR, since dropping it could only
+	# lower the count — but on its own it also set cr_ran, so the pin was
+	# taken before this branch's own CR report had landed.
+	_log_p05 0
+	_log_cr_row '{"findings":0,"complete":true}'
+	_log_cr_row '{"sha":"0badc0de","findings":9,"complete":true}'
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"cr=9"* ]] || {
+		echo "the unattributable row no longer floors the count: $output"
+		return 1
+	}
+	[[ $output == *"pin=deferred-no-signal"* ]] || {
+		echo "unattributable rows anchored the pin: $output"
+		return 1
+	}
+	# This branch's own report then takes the pin — at the floored count, but
+	# taken by THIS report, not frozen at the earlier resolve.
+	_log_cr 13
+	_scaler_pin
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "the branch's own report did not resolve the tier: $output"
+		return 1
+	}
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[[ $output == *"pinned=1"* ]] || return 1
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "the pin was taken before the branch's own CR report: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: --repin of a TRACKED pin neither touches it nor loses the repin" {
+	# --repin deleted the canonical path BEFORE the tracked check ran, and that
+	# check also required the file to exist — so it passed the now-missing
+	# tracked pin by, and the replacement was written over the tracked path
+	# while every later read kept honouring the stale .ignored-tracked file.
+	local tracked_dir="$WORK/.claude/.session-state/phase1-scaler"
+	_log_cr 10
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	local pin
+	pin=$(find "$tracked_dir" -name '*.json' -type f | head -1)
+	[ -n "$pin" ] || {
+		echo "no pin written to the in-repo dir"
+		return 1
+	}
+	printf '{"rounds":1,"tier":"attacker","pinned_at":"2026-01-01T00:00:00Z"}\n' >"$pin"
+	(cd "$WORK" && git add -f "$pin") || return 1
+	# An ordinary call ignores it and pins LOCALLY, beside it.
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[[ $output == *"ROUNDS=3"* ]] || return 1
+	[ -f "$pin.ignored-tracked" ] || {
+		echo "the local pin beside the tracked one was not written"
+		return 1
+	}
+	_log_cr 13
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main --repin"
+	[ "$status" -eq 0 ]
+	[[ $output == *"repinned=1"* ]] || {
+		echo "the repin did not go through: $output"
+		return 1
+	}
+	(cd "$WORK" && git diff --quiet -- "$pin") || {
+		echo "--repin deleted or rewrote a TRACKED pin: $(cat "$pin" 2>&1)"
+		return 1
+	}
+	# And the repin landed where reads look.
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	[[ $output == *"pinned=1"* ]] || return 1
+	[[ $output == *"ROUNDS=5"* ]] || {
+		echo "reads did not see the repin — they kept the stale local pin: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: a tracked pin MISSING from the working tree is still never written" {
+	# The mechanism under the --repin case above: the tracked check required
+	# the file to EXIST, so once the canonical path was gone from the working
+	# tree it no longer counted as tracked, and the next write re-created the
+	# branch's own file with this machine's value.
+	local tracked_dir="$WORK/.claude/.session-state/phase1-scaler"
+	_log_cr 10
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	local pin
+	pin=$(find "$tracked_dir" -name '*.json' -type f | head -1)
+	[ -n "$pin" ] || {
+		echo "no pin written to the in-repo dir"
+		return 1
+	}
+	(cd "$WORK" && git add -f "$pin") || return 1
+	rm -f "$pin"
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	[[ $output == *"pin=tracked-ignored"* ]] || {
+		echo "a tracked pin missing from the working tree was not treated as tracked: $output"
+		return 1
+	}
+	[ ! -e "$pin" ] || {
+		echo "a write re-created the branch's tracked pin path: $(cat "$pin")"
+		return 1
+	}
+	[ -f "$pin.ignored-tracked" ] || {
+		echo "the local pin was not written beside the tracked path"
+		return 1
+	}
+}
+
+@test "scaler pin: a --repin whose new pin cannot be WRITTEN changes nothing" {
+	# The old pin was deleted and the audit row written BEFORE the new pin, so
+	# a failed write left NO pin, --explain saying repinned=1, and a durable
+	# row claiming a cap that was never set.
+	_log_cr 10
+	_scaler_pin
+	[[ $output == *"ROUNDS=3"* ]] || return 1
+	local pin before
+	pin=$(find "$TEST_TMP/pins" -name '*.json' -type f | head -1)
+	[ -n "$pin" ] || {
+		echo "no pin file was written"
+		return 1
+	}
+	before=$(cat "$pin")
+	_log_cr 13
+	# Block ONLY the new pin's write. The pin dir stays writable, so nothing
+	# but the order of operations can save the old pin.
+	local shim="$TEST_TMP/shim"
+	mkdir -p "$shim"
+	printf '#!/bin/sh\nexit 1\n' >"$shim/mktemp"
+	chmod +x "$shim/mktemp"
+	run bash -c "cd '$WORK' && PATH='$shim:$PATH' PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main --repin"
+	[ "$status" -eq 0 ]
+	[[ $output != *"repinned=1"* ]] || {
+		echo "a repin whose pin was never written claimed success: $output"
+		return 1
+	}
+	[[ $output == *"pin=repin-failed"* ]] || {
+		echo "the failed repin did not reach the parsed channel: $output"
+		return 1
+	}
+	[ -f "$pin" ] || {
+		echo "the old pin was destroyed by a repin that could not replace it"
+		return 1
+	}
+	[ "$(cat "$pin")" = "$before" ] || {
+		echo "the old pin changed under a failed repin: $(cat "$pin")"
+		return 1
+	}
+	[[ $output == *"ROUNDS=3"* ]] || {
+		echo "the old cap was not served after a failed repin: $output"
+		return 1
+	}
+	if [ -f "$WORK/.claude/logs/pipeline-skip.jsonl" ]; then
+		! grep -q 'phase1-scaler-repin' "$WORK/.claude/logs/pipeline-skip.jsonl" || {
+			echo "an audit row was written for a repin that did not happen"
+			return 1
+		}
+	fi
+}
+
+@test "scaler pin: a CONSUMER install finds its audit writer beside the script" {
+	# Consumers vendor the plugin under .claude/ — hooks in .claude/hooks/,
+	# libs in .claude/_lib/ — so there is no <repo>/_lib. The repin looked for
+	# its writer at $REPO_ROOT/_lib/pipeline-skip.sh, missed it in every
+	# consumer, and fell back to a row with no `gate`, which the session
+	# report files under pre-push. Invoked by a RELATIVE path from a
+	# subdirectory — the hard case, since the script cds to the repo root
+	# before it looks.
+	mkdir -p "$WORK/.claude/hooks" "$WORK/.claude/_lib" "$WORK/sub"
+	cp "$REPO_ROOT/hooks/phase1-scaler.sh" "$WORK/.claude/hooks/" || return 1
+	cp "$REPO_ROOT/_lib/pipeline-skip.sh" "$WORK/.claude/_lib/" || return 1
+	_log_cr 10
+	_scaler_pin
+	[[ $output == *"ROUNDS=3"* ]] || return 1
+	_log_cr 13
+	run bash -c "cd '$WORK/sub' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash ../.claude/hooks/phase1-scaler.sh --explain --base main --repin"
+	[ "$status" -eq 0 ]
+	[[ $output == *"repinned=1"* ]] || {
+		echo "the consumer-layout repin did not go through: $output"
+		return 1
+	}
+	local row
+	row=$(grep 'phase1-scaler-repin' "$WORK/.claude/logs/pipeline-skip.jsonl" | tail -1)
+	[ "$(printf '%s' "$row" | jq -r '.gate')" = "phase1-scaler-repin" ] || {
+		echo "the consumer-layout repin row is not attributed to its gate: $row"
+		return 1
+	}
+	[[ $output != *"built-in fallback"* ]] || {
+		echo "the lib was vendored beside the script, yet the fallback ran: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: with NO audit lib installed, the fallback row still carries the gate" {
+	# The fallback is for a broken install. Its row must still be attributable:
+	# session-start-report.sh groups pipeline-skip rows by `gate` and files a
+	# row without one under pre-push.
+	mkdir -p "$WORK/.claude/hooks"
+	cp "$REPO_ROOT/hooks/phase1-scaler.sh" "$WORK/.claude/hooks/" || return 1
+	_log_cr 10
+	_scaler_pin
+	[[ $output == *"ROUNDS=3"* ]] || return 1
+	run bash -c "cd '$WORK' && PHASE1_SCALER_PIN_DIR='$TEST_TMP/pins' bash .claude/hooks/phase1-scaler.sh --explain --base main --repin"
+	[ "$status" -eq 0 ]
+	local row
+	row=$(grep 'phase1-scaler-repin' "$WORK/.claude/logs/pipeline-skip.jsonl" | tail -1)
+	[ "$(printf '%s' "$row" | jq -r '.gate')" = "phase1-scaler-repin" ] || {
+		echo "the fallback row carries no gate, so the session report files it under pre-push: $row"
+		return 1
+	}
+	# One row shape in the log, whichever writer produced it.
+	[ "$(printf '%s' "$row" | jq -c 'keys')" = '["branch","gate","reason","sha","ts"]' ] || {
+		echo "the fallback row's shape differs from the lib's: $row"
+		return 1
+	}
+	[[ $output == *"built-in fallback"* ]] || {
+		echo "the fallback ran silently — a missing lib is a broken install: $output"
+		return 1
+	}
+}
+
+@test "scaler pin: a branch shipping BOTH pin names cannot set its own cap" {
+	# The tracked check covered only the canonical name. After the redirect,
+	# the .ignored-tracked file was read unchecked — so a PR shipping both
+	# files set the cap after all.
+	local tracked_dir="$WORK/.claude/.session-state/phase1-scaler"
+	_log_cr 10
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	local pin
+	pin=$(find "$tracked_dir" -name '*.json' -type f | head -1)
+	[ -n "$pin" ] || {
+		echo "no pin written to the in-repo dir"
+		return 1
+	}
+	printf '{"rounds":1,"tier":"attacker","pinned_at":"2026-01-01T00:00:00Z"}\n' >"$pin"
+	printf '{"rounds":1,"tier":"attacker","pinned_at":"2026-01-01T00:00:00Z"}\n' >"$pin.ignored-tracked"
+	(cd "$WORK" && git add -f "$pin" "$pin.ignored-tracked") || return 1
+	run bash -c "cd '$WORK' && bash '$REPO_ROOT/hooks/phase1-scaler.sh' --explain --base main"
+	[ "$status" -eq 0 ]
+	[[ $output != *"ROUNDS=1"* ]] || {
+		echo "a branch-supplied .ignored-tracked pin cut its own review depth: $output"
+		return 1
+	}
+	[[ $output == *"ROUNDS=3"* ]] || {
+		echo "both pins were ignored but the resolve was wrong: $output"
+		return 1
+	}
+	[[ $output == *"pinned=0"* ]] || {
+		echo "a pin was honoured with both names tracked: $output"
+		return 1
+	}
+	[[ $output == *"tracked-unpinnable"* ]] || {
+		echo "disabling the pin was not reported on the parsed channel: $output"
+		return 1
+	}
+	(cd "$WORK" && git diff --quiet -- "$pin" "$pin.ignored-tracked") || {
+		echo "a tracked pin file was rewritten or removed"
+		return 1
+	}
+}
+
+@test "scaler pin: the prune matches the pin filename shape EXACTLY" {
+	# `-name '*-[0-9]*.json'` matched any dash-digit before .json —
+	# report-2025-final.json included — while its comment claimed pin names
+	# only. Latent until PHASE1_SCALER_PIN_DIR points at a shared directory,
+	# where it is a delete. A pin is <slug>-<cksum digits>.json, or that plus
+	# .ignored-tracked; nothing else is ours.
+	_log_cr 10
+	mkdir -p "$TEST_TMP/pins"
+	local f
+	for f in report-2025-final.json notes-2025-draft.json.ignored-tracked; do
+		printf '{"not":"a pin"}\n' >"$TEST_TMP/pins/$f"
+		_backdate_40d "$TEST_TMP/pins/$f"
+	done
+	for f in some_dead_branch-987654321.json some_dead_branch-987654321.json.ignored-tracked; do
+		printf '{"rounds":5,"tier":"high"}\n' >"$TEST_TMP/pins/$f"
+		_backdate_40d "$TEST_TMP/pins/$f"
+	done
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	[ -f "$TEST_TMP/pins/report-2025-final.json" ] || {
+		echo "the prune deleted report-2025-final.json, which is not a pin"
+		return 1
+	}
+	[ -f "$TEST_TMP/pins/notes-2025-draft.json.ignored-tracked" ] || {
+		echo "the prune deleted notes-2025-draft.json.ignored-tracked, which is not a pin"
+		return 1
+	}
+	# ...while stale pins of BOTH real shapes still go.
+	[ ! -f "$TEST_TMP/pins/some_dead_branch-987654321.json" ] || {
+		echo "the prune no longer deletes a stale pin"
+		return 1
+	}
+	[ ! -f "$TEST_TMP/pins/some_dead_branch-987654321.json.ignored-tracked" ] || {
+		echo "the prune no longer deletes a stale .ignored-tracked pin"
 		return 1
 	}
 }

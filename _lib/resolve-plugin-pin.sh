@@ -1,4 +1,5 @@
 #!/bin/bash
+# set-u: opt-out — sourced library; inherits the caller's set -u/-e options.
 # v0.7.1 (#23): shared library to resolve the claude-workflow-core plugin pin
 # from a consumer's .pre-commit-config.yaml. Replaces byte-identical awk
 # parsers previously duplicated across:

@@ -60,6 +60,14 @@ command -v yq >/dev/null || {
 
 cd "$REPO_ROOT" || exit 2
 
+# (#2665) Same scope as list-phase1-agents.sh: the merge-base with the
+# freshest ref for $BASE, not a possibly stale local tip (_lib/review-base.sh).
+if [ -r "$PLUGIN_LIB/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$PLUGIN_LIB/review-base.sh"
+	BASE=$(review_base_rev "$BASE")
+fi
+
 if ! git rev-parse --verify "$BASE" >/dev/null 2>&1; then
 	echo "ERROR: base ref '$BASE' does not exist" >&2
 	exit 2

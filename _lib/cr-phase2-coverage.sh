@@ -24,6 +24,38 @@ set -u
 # missing audit log → rc 1 (never whitewash). REPO_ROOT honored if exported
 # (tests pre-set it); else derived from git.
 
+# jq defs shared by both coverage sums: a record pays a review's findings only
+# if it was WRITTEN AFTER that review ran.
+#
+# Why time and not sha alone: a record carries no review id, only covered_sha
+# (the HEAD current when it was written) and ts. Fixes for review A recorded
+# after A's fix commit B landed carry covered_sha=B, so by sha they are
+# indistinguishable from fixes for B's own review — and they paid B's
+# findings. A record written before a review ran cannot be answering that
+# review's findings, and both ledgers stamp ts from the same `date -u
+# +%Y-%m-%dT%H:%M:%SZ` clock, so the comparison is a plain string one. Strict
+# `>`: nothing legitimate is recorded within the second its review is logged,
+# while a stale record can land in it.
+#
+# A review row with no usable ts ("" here) keeps the sha-only scoping. The one
+# writer that omits it is ship-pr-cycle's cache-hit reconcile, which stands a
+# row in for a review of identical content: records already written at that
+# sha may be answering it, and refusing them would re-create the #284
+# deadlock that row exists to break. A RECORD with no usable ts, against a
+# dated review, does not count — the writer has always stamped it, so its
+# absence proves nothing (fail closed).
+#
+# What time cannot separate: a fix for an OLDER review recorded at HEAD after
+# the newer review ran. No writer-side stamp could either — "the review
+# current at write time" is the same inference — so that case is what
+# record-fix's --covered-sha (re-file against the older commit) is for.
+_cr_phase2_ts_jq() {
+	cat <<'JQ'
+  def canon_ts: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+  def after_review($rts): ($rts == "") or ((.ts | canon_ts) and .ts > $rts);
+JQ
+}
+
 _cr_phase2_branch_graduation() {
 	# #2545 (operator-flagged design bug): a fix commit necessarily orphans
 	# its review's sha — the row lives under the REVIEWED commit, the fixes
@@ -56,7 +88,7 @@ _cr_phase2_branch_graduation() {
 	branch_shas=$(git -C "$repo_root" rev-list "$base..HEAD" 2>/dev/null) || return 1
 	[ -n "$branch_shas" ] || return 1
 	local row
-	row=$(jq -rs --arg shas "$branch_shas" '
+	row=$(jq -rs --arg shas "$branch_shas" "$(_cr_phase2_ts_jq)"'
 		($shas | split("\n") | map(select(length > 0))) as $bs
 		| [.[] | select((.sha // "") as $s | ($s | length > 0) and ($bs | any(startswith($s))))]
 		| if length == 0 then empty else
@@ -66,10 +98,12 @@ _cr_phase2_branch_graduation() {
 		         or (($l | has("timeout")) and ($l.timeout != false)) then empty
 		       elif ($l.findings | type) != "number" then empty
 		       elif $l.findings < 0 then empty
-		       else "\($l.sha)\t\($l.findings)" end)
+		       else "\($l.sha)\t\($l.findings)\t\(if ($l.ts | canon_ts) then $l.ts else "" end)" end)
 		  end' "$cr_log" 2>/dev/null) || return 1
 	[ -n "$row" ] || return 1
-	local anc_sha="${row%%$'\t'*}" anc_findings="${row##*$'\t'}"
+	# sha <TAB> findings <TAB> ts — the ts may be empty (see _cr_phase2_ts_jq).
+	local anc_sha="${row%%$'\t'*}" anc_rest="${row#*$'\t'}"
+	local anc_findings="${anc_rest%%$'\t'*}" anc_ts="${anc_rest#*$'\t'}"
 	case "$anc_findings" in
 	'' | *[!0-9]*) return 1 ;;
 	esac
@@ -87,25 +121,34 @@ _cr_phase2_branch_graduation() {
 	# to and including the ancestor itself. Records land under the HEAD
 	# current at record time (fixing happens at-or-after the review), so
 	# legitimate coverage always qualifies; only pre-review leftovers drop.
+	# The ancestor itself is ALSO where the previous review's fixes land when
+	# they are recorded after their fix commit — hence after_review below.
 	local eligible_shas
 	eligible_shas=$(printf '%s\n' "$branch_shas" | awk -v anc="$anc_sha" '
 		{ print }
 		index($0, anc) == 1 { exit }')
 	[ -n "$eligible_shas" ] || return 1
 	local covered
-	covered=$(jq -rs --arg shas "$eligible_shas" '
+	covered=$(jq -rs --arg shas "$eligible_shas" --arg rts "$anc_ts" "$(_cr_phase2_ts_jq)"'
 		($shas | split("\n") | map(select(length > 0))) as $bs
 		| [.[] | select(.source == "cr")
-		       | select((.covered_sha // "") as $c | ($c | length > 0) and ($bs | any(startswith($c))))]
+		       | select((.covered_sha // "") as $c | ($c | length > 0) and ($bs | any(startswith($c))))
+		       | select(after_review($rts))]
 		| map(.covers_count // 1) | add // 0' "$audit_log" 2>/dev/null || echo 0)
 	case "$covered" in
 	'' | *[!0-9]*) return 1 ;;
 	esac
+	# Name the time rule only when it was applied (the row carried a ts).
+	local when="" when_hint=""
+	if [ -n "$anc_ts" ]; then
+		when=", written after its review"
+		when_hint=" (only records written after that review ran count)"
+	fi
 	if [ "$covered" -ge "$anc_findings" ]; then
-		echo "cr_phase2_clean_for_sha: HEAD has no review row — GRADUATED via branch ancestor $anc_sha ($anc_findings finding(s), covered $covered by prove-yourself records at-or-after the reviewed commit); the fix-delta defers to CR-in-CI." >&2
+		echo "cr_phase2_clean_for_sha: HEAD has no review row — GRADUATED via branch ancestor $anc_sha ($anc_findings finding(s), covered $covered by prove-yourself records at-or-after the reviewed commit$when); the fix-delta defers to CR-in-CI." >&2
 		return 0
 	fi
-	echo "cr_phase2_clean_for_sha: graduation candidate $anc_sha has $anc_findings finding(s) but at-or-after coverage is only $covered — record the missing fix/rejection records, then re-run." >&2
+	echo "cr_phase2_clean_for_sha: graduation candidate $anc_sha has $anc_findings finding(s) but at-or-after coverage is only $covered — record the missing fix/rejection records$when_hint, then re-run." >&2
 	return 1
 }
 
@@ -260,11 +303,24 @@ cr_phase2_clean_for_sha() {
 	# findings>0 → clean IFF every finding has a prove-yourself record scoped to
 	# THIS sha (by .covered_sha prefix). Sum .covers_count (default 1 — #238
 	# made the writer persist the real count so `--covers-count N` is honored).
+	# And written after THIS review ran: the previous review's fixes, recorded
+	# once their fix commit (this sha) landed, are scoped to this sha too.
 	local audit_log="$repo_root/.claude/audit/prove-yourself.jsonl"
 	[ -f "$audit_log" ] || return 1
+	# The same newest row whose findings are being covered. A jq failure here
+	# is a broken input, not a verdict, so it refuses LOUDLY (the read above
+	# just succeeded — a torn concurrent append is the likely cause).
+	local review_ts
+	review_ts=$(jq -rs --arg s "$short_sha" "$(_cr_phase2_ts_jq)"'
+		[.[] | select(.sha==$s)] | last | .ts | if canon_ts then . else "" end
+	' "$cr_log" 2>/dev/null) || {
+		echo "cr_phase2_clean_for_sha: jq failed re-reading $cr_log for the review's timestamp — refusing (not a clean verdict)" >&2
+		return 1
+	}
 	local cr_covered
-	cr_covered=$(jq -rs --arg s "$short_sha" '
-		[.[] | select(.source == "cr") | select((.covered_sha // "") | startswith($s))] |
+	cr_covered=$(jq -rs --arg s "$short_sha" --arg rts "$review_ts" "$(_cr_phase2_ts_jq)"'
+		[.[] | select(.source == "cr") | select((.covered_sha // "") | startswith($s))
+		     | select(after_review($rts))] |
 		map(.covers_count // 1) | add // 0
 	' "$audit_log" 2>/dev/null || echo 0)
 	[ "${cr_covered:-0}" -ge "${latest_findings:-0}" ] && return 0

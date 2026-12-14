@@ -52,6 +52,20 @@ _make_cache() {
 	[[ $output == *"Refresh"* ]]
 }
 
+@test "stale pin advice names the newest release's refresh command, which moves the rev itself (#2664)" {
+	# refresh-from-source.sh now moves the .pre-commit-config rev with the
+	# files, so the advice is that one command, run from the newest release.
+	_write_config_pinning "v0.34.40"
+	_make_cache 0.34.40 0.34.49
+	mkdir -p "$CACHE_DIR/0.34.49/scripts"
+	printf '#!/bin/bash\nexit 0\n' >"$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh"
+	chmod +x "$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh"
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh --consumer-path '$TEST_TMP'"* ]] || return 1
+	[[ $output != *"then bump"* ]] || return 1
+}
+
 @test "up-to-date (rev == cache max) → silent + exit 0 (#2280)" {
 	_write_config_pinning "v0.34.49"
 	_make_cache 0.34.49

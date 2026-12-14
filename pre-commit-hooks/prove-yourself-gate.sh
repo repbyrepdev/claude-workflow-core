@@ -102,15 +102,44 @@ ROUND_START_TS=$(jq -r --arg r "$LATEST_ROUND" \
 PSTATE_DIR="$REPO_ROOT/.claude/.session-state/prove-yourself"
 COVERS_TOTAL=0
 if [ -d "$PSTATE_DIR" ]; then
-	# v4.28-W3-C r5 (CR #3): filter records by source==phase1. Without
-	# the source filter, --source cr or --source phase0.5 records would
-	# falsely satisfy the Phase 1 coverage gate. Records without a source
-	# field (legacy, pre-W3-C) count as phase1 since that was the only
-	# source before the field was introduced.
-	COVERS_TOTAL=$(find "$PSTATE_DIR" -name '*.json' -exec cat {} \; 2>/dev/null |
-		jq -s --arg cutoff "$ROUND_START_TS" \
+	# (#2665) Count only THIS branch's records, through the same predicate
+	# check-commit just validated with (_lib/prove-yourself-scope.sh). The
+	# old recursive `find` over the whole state dir also counted records
+	# that check-commit never looked at: other branches', and any file in
+	# a subdirectory, which the validator's top-level glob skips. A record
+	# that counts must be a record that was validated.
+	SCOPE_LIB="$(dirname "$0")/../_lib/prove-yourself-scope.sh"
+	if [ ! -r "$SCOPE_LIB" ]; then
+		echo "prove-yourself-gate: cannot read $SCOPE_LIB — this branch's coverage cannot be counted, refusing (#2665)" >&2
+		exit 1
+	fi
+	# shellcheck source=../_lib/prove-yourself-scope.sh
+	. "$SCOPE_LIB"
+	SCOPE_RC=0
+	IN_SCOPE=$(prove_scope_records "$REPO_ROOT" "$PSTATE_DIR") || SCOPE_RC=$?
+	if [ "$SCOPE_RC" -ne 0 ]; then
+		echo "prove-yourself-gate: could not determine which records belong to this branch (rc=$SCOPE_RC) — refusing rather than counting zero or everything (#2665)" >&2
+		exit 1
+	fi
+	SCOPE_FILES=()
+	while IFS= read -r _f; do
+		[ -n "$_f" ] && SCOPE_FILES+=("$_f")
+	done <<EOF
+$IN_SCOPE
+EOF
+	if [ "${#SCOPE_FILES[@]}" -gt 0 ]; then
+		# v4.28-W3-C r5 (CR #3): filter records by source==phase1. Without
+		# the source filter, --source cr or --source phase0.5 records would
+		# falsely satisfy the Phase 1 coverage gate. Records without a source
+		# field (legacy, pre-W3-C) count as phase1 since that was the only
+		# source before the field was introduced.
+		COVERS_TOTAL=$(jq -s --arg cutoff "$ROUND_START_TS" \
 			'map(select(.ts >= $cutoff and ((.source // "phase1") == "phase1")) | .covers_count // 1) | add // 0' \
-			2>/dev/null || echo 0)
+			"${SCOPE_FILES[@]}" 2>/dev/null) || COVERS_TOTAL=0
+		# An unreadable count is no coverage, never a comparison that errors
+		# out of the `if` below and lets the commit through.
+		case "$COVERS_TOTAL" in '' | *[!0-9]*) COVERS_TOTAL=0 ;; esac
+	fi
 fi
 
 if [ "$COVERS_TOTAL" -lt "$ROUND_FINDINGS" ]; then

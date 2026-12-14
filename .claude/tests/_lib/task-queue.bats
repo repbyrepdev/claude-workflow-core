@@ -424,6 +424,136 @@ _state_json() { # $1 = session id
 	}
 }
 
+# ---- the INCREMENTAL task tools -------------------------------------------
+#
+# TodoWrite sends the whole list on every call. TaskCreate sends ONE new task
+# ({subject, description}; its id comes back in tool_response.task.id) and
+# TaskUpdate a DELTA ({taskId, status, ...}). Neither carries a list, so
+# reading them as one parsed to [] and every call replaced the snapshot with
+# an empty queue: no item could go stale, and the reconciler never saw work.
+
+_track_task() { # $1 = tool_name, $2 = tool_input JSON, $3 = tool_response JSON
+	run bash -c "printf '%s' \"\$1\" | TASK_QUEUE_STATE_DIR='$STATE_DIR' bash '$HOOK'" _ \
+		"$(jq -nc --arg t "$1" --argjson i "$2" --argjson r "${3:-null}" \
+			'{tool_name:$t, session_id:"sess-1", tool_input:$i, tool_response:$r}')"
+}
+
+_item_status() { # $1 = state JSON, $2 = content → that item's status
+	printf '%s' "$1" | jq -r --arg c "$2" '[.items[] | select(.content == $c)] | if length == 1 then .[0].status else "count=\(length)" end'
+}
+
+@test "track: TaskCreate ADDS and TaskUpdate CHANGES one task — neither wipes the queue" {
+	_track_task TaskCreate '{"subject":"write the parser","description":"long form"}' '{"task":{"id":"1","subject":"write the parser"}}'
+	_track_task TaskCreate '{"subject":"add tests","description":"x"}' '{"task":{"id":"2","subject":"add tests"}}'
+	_track_task TaskUpdate '{"taskId":"1","status":"in_progress"}' '{"success":true,"taskId":"1","updatedFields":["status"]}'
+	[ "$status" -eq 0 ]
+	local s
+	s=$(_state_json) || {
+		echo "no state written"
+		return 1
+	}
+	[ "$(printf '%s' "$s" | jq -r '.items | length')" = "2" ] || {
+		echo "the snapshot does not hold both created tasks: $s"
+		return 1
+	}
+	[ "$(_item_status "$s" "write the parser")" = "in_progress" ] || {
+		echo "the status delta did not reach task 1: $s"
+		return 1
+	}
+	[ "$(_item_status "$s" "add tests")" = "pending" ] || {
+		echo "task 2 was disturbed by an update to task 1: $s"
+		return 1
+	}
+	# The point of all of it: the in_progress task is now visible to the
+	# staleness check, and the clock restarted on the update.
+	[ "$(task_queue_state_stale_candidate "$s")" = "write the parser" ] || {
+		echo "the in_progress task is invisible to the staleness check: $s"
+		return 1
+	}
+	[ "$(printf '%s' "$s" | jq -r '.calls_since_update')" = "0" ] || {
+		echo "a task update did not reset the clock: $s"
+		return 1
+	}
+}
+
+@test "track: TaskUpdate can RE-SCOPE and DELETE a task" {
+	_track_task TaskCreate '{"subject":"first","description":"x"}' '{"task":{"id":"1","subject":"first"}}'
+	_track_task TaskCreate '{"subject":"second","description":"x"}' '{"task":{"id":"2","subject":"second"}}'
+	_track_task TaskUpdate '{"taskId":"1","subject":"first, narrowed"}' '{"success":true,"taskId":"1","updatedFields":["subject"]}'
+	_track_task TaskUpdate '{"taskId":"2","status":"deleted"}' '{"success":true,"taskId":"2","updatedFields":["status"]}'
+	local s
+	s=$(_state_json) || return 1
+	[ "$(printf '%s' "$s" | jq -c '[.items[].content]')" = '["first, narrowed"]' ] || {
+		echo "re-scope or delete was not applied: $s"
+		return 1
+	}
+}
+
+@test "track: an incremental call that names no task, or FAILED, leaves the snapshot ALONE" {
+	# Each of these used to replace the queue with []. A failed call's
+	# tool_response is its error text, not the documented object, and an
+	# update that could not apply says success:false: nothing changed, so
+	# nothing is applied — not even the clock reset.
+	_track_task TaskCreate '{"subject":"a","description":"x"}' '{"task":{"id":"1","subject":"a"}}'
+	_track_task TaskUpdate '{"taskId":"1","status":"in_progress"}' '{"success":true,"taskId":"1","updatedFields":["status"]}'
+	_track Bash '{}'
+	local before
+	before=$(_state_json) || return 1
+	_track_task TaskCreate '{}' '{"task":{"id":"2","subject":""}}'
+	_track_task TaskUpdate '{"status":"completed"}' '{"success":true,"taskId":"","updatedFields":[]}'
+	_track_task TaskCreate '{"subject":"b","description":"x"}' '"Error: could not create the task"'
+	_track_task TaskUpdate '{"taskId":"1","status":"completed"}' '{"success":false,"taskId":"1","updatedFields":[],"error":"boom"}'
+	[ "$status" -eq 0 ]
+	[ "$(_state_json)" = "$before" ] || {
+		echo "an inapplicable incremental call rewrote the state: $(_state_json)"
+		return 1
+	}
+	# A successful update for a task the snapshot never saw changes no item.
+	_track_task TaskUpdate '{"taskId":"99","status":"completed"}' '{"success":true,"taskId":"99","updatedFields":["status"]}'
+	[ "$(_state_json | jq -c '.items')" = "$(printf '%s' "$before" | jq -c '.items')" ] || {
+		echo "an update for an unknown task changed the items: $(_state_json)"
+		return 1
+	}
+}
+
+@test "track: a lock it could NOT acquire means NO write — the tick is skipped" {
+	# task-issue-reconcile.sh read-modify-writes ids_at_last_commit in this
+	# same file under this same lock. Writing after a lock timeout is an
+	# unlocked read-modify-write: it can put back the baseline it read before
+	# the sibling's write landed. Skipping one update is cheap; that is not.
+	local p before
+	p=$(TASK_QUEUE_STATE_DIR="$STATE_DIR" task_queue_state_path "sess-1")
+	TASK_QUEUE_STATE_DIR="$STATE_DIR" task_queue_state_write "sess-1" \
+		'{"open_ids":"x","calls_since_update":5,"ids_at_last_commit":"base","items":[{"content":"a","status":"in_progress","blocked":false}],"nudged_for":""}' || return 1
+	before=$(cat "$p")
+	# Held by "another hook" — fresh, so the stale-lock reclaim leaves it be.
+	mkdir "$p.lockdir" || return 1
+	_track Bash '{}'
+	[ "$status" -eq 0 ] || {
+		echo "a busy lock broke the tool call: $output"
+		return 1
+	}
+	[ "$(cat "$p")" = "$before" ] || {
+		echo "the state was written WITHOUT the lock: $(cat "$p")"
+		return 1
+	}
+	[[ $output == *"skip"* ]] || {
+		echo "the skipped update was not announced: $output"
+		return 1
+	}
+	_track TodoWrite "$(jq -nc '{todos:[{content:"b",status:"pending"}]}')"
+	[ "$(cat "$p")" = "$before" ] || {
+		echo "the snapshot was replaced WITHOUT the lock: $(cat "$p")"
+		return 1
+	}
+	# Never ours, so never released by us.
+	[ -d "$p.lockdir" ] || {
+		echo "the hook released a lock it never held"
+		return 1
+	}
+	rmdir "$p.lockdir"
+}
+
 @test "task-queue: stale session state is PRUNED, live state is not" {
 	# Real data-loss risk with zero coverage: a prune whose -mtime predicate
 	# is lost or inverted deletes every session's state, silently resetting

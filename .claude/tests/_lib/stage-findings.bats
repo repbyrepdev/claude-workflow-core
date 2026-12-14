@@ -101,6 +101,87 @@ _load() {
 	[ "$output" = "0" ]
 }
 
+# ---- phase0.5: a run-level skip is a terminal that found nothing (#2665) ---
+# Writers: the size guard / no-agents / absent-CLI exits of
+# hooks/phase0.5-{copilot,codex,gemini}-prefilter.sh and
+# _lib/phase05-auth-summary.sh's no-reviewable-agents backfill. Each writes
+# ONE {agent:"<all>", findings:0, status:"skipped-*"} row and NO emitted
+# aggregate. The authority (ship-pr-cycle.sh::_phase05_findings_for_sha)
+# reads a sha whose rows are all skips as 0; this arm read it as `unknown`,
+# so record-fix refused every record on a sha whose diff was too large for
+# the prefilter (#2665: re-encrypted .enc files routinely are).
+
+@test "phase0.5: a sha whose only row is the run-level skip is a definitive 0 (#2665)" {
+	_load
+	# Copied from the codex prefilter's PHASE05_DIFF_MAX_BYTES guard.
+	printf '{"ts":"2026-12-13T20:00:00Z","sha":"dddd444","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large","diff_bytes":250000,"max_bytes":102400}\n' \
+		>"$WORK/.claude/logs/phase0.5-run.jsonl"
+	run _stage_findings_count "$WORK" phase0.5 dddd444
+	[ "$status" -eq 0 ] || {
+		echo "a run-level skip was undeterminable (rc $status, output '$output') — the prefilter's own terminal row was rejected"
+		return 1
+	}
+	[ "$output" = "0" ] || {
+		echo "expected 0 from a skip-only sha, got '$output'"
+		return 1
+	}
+}
+
+@test "phase0.5: skip rows from all three prefilters, and nothing else, are still 0 (#2665)" {
+	_load
+	# copilot's rows carry no cli field; codex/gemini tag theirs.
+	{
+		printf '{"ts":"t","sha":"dddd555","phase":"0.5","agent":"<all>","findings":0,"status":"skipped-diff-too-large","diff_bytes":250000,"max_bytes":102400}\n'
+		printf '{"ts":"t","sha":"dddd555","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-no-reviewable-agents"}\n'
+		printf '{"ts":"t","sha":"dddd555","phase":"0.5","cli":"gemini","agent":"<all>","findings":0,"status":"skipped-no-gemini-cli"}\n'
+	} >"$WORK/.claude/logs/phase0.5-run.jsonl"
+	run _stage_findings_count "$WORK" phase0.5 dddd555
+	[ "$status" -eq 0 ] || {
+		echo "skip-only rows read as undeterminable (rc $status): $output"
+		return 1
+	}
+	[ "$output" = "0" ]
+}
+
+@test "phase0.5: a skip row does not launder a crashed emit — still 'unknown' (#2665)" {
+	# The other half of the authority's rule. A run that wrote per-agent
+	# rows and then failed to emit has findings that may or may not exist;
+	# a skip logged for the same sha by a later run must not turn that
+	# into a clean 0.
+	_load
+	{
+		printf '{"ts":"t","sha":"dddd666","phase":"0.5","agent":"code-reviewer","findings":4,"status":"ok","partial":false}\n'
+		printf '{"ts":"t","sha":"dddd666","phase":"0.5","agent":"<all>","findings":4,"status":"errored-emit","emit_rc":1}\n'
+		printf '{"ts":"t","sha":"dddd666","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large","diff_bytes":250000,"max_bytes":102400}\n'
+	} >"$WORK/.claude/logs/phase0.5-run.jsonl"
+	run _stage_findings_count "$WORK" phase0.5 dddd666
+	[ "$output" = "unknown" ] || {
+		echo "a crashed emit was read as '$output' because a skip row sat next to it"
+		return 1
+	}
+	[ "$status" -eq 2 ]
+}
+
+@test "stages_at: a skip-only phase0.5 sha still names phase1 (#2665)" {
+	# The record-fix path end to end at the library level: the Phase 0.5
+	# skip used to make the whole answer undeterminable, so a correct
+	# --source phase1 record was refused.
+	_load
+	printf '{"ts":"t","sha":"dddd777","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large","diff_bytes":250000,"max_bytes":102400}\n' \
+		>"$WORK/.claude/logs/phase0.5-run.jsonl"
+	printf '{"ts":"t","sha":"dddd777","phase":1,"round":1,"agent":"code-reviewer","findings":2,"status":"ok","diff_hash":"x"}\n' \
+		>"$WORK/.claude/review-log/dddd777.jsonl"
+	run _stage_findings_stages_at "$WORK" dddd777
+	[ "$status" -eq 0 ] || {
+		echo "stages_at failed (rc $status) on a skip-only phase0.5 sha: $output"
+		return 1
+	}
+	[ "$output" = "phase1" ] || {
+		echo "expected exactly 'phase1', got '$output'"
+		return 1
+	}
+}
+
 # ---- phase1: sum the latest round's per-agent rows ------------------------
 # Writer: hooks/review-log.sh, which emits
 # {ts,sha,phase,round,agent,findings,status,diff_hash} — NO finding_id.

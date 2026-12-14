@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # auto-register: false
 # (Invoked by .git/hooks/pre-push, not a Claude tool-use hook —
 #  install-hooks.sh skips opted-out files.)
@@ -26,7 +27,6 @@
 # Override: set PIPELINE_GATE_SKIP=1 to bypass (e.g., emergency hotfix,
 # docs-only touch-up, first-push-of-a-new-branch scratch). Recorded to
 # stderr for visibility.
-set -euo pipefail
 
 # Resolve THIS script's real directory even when git invokes us through a
 # `.git/hooks/pre-push` SYMLINK (one consumer install shape — install-hooks.sh
@@ -90,12 +90,24 @@ fi
 #
 # All helpers below are local to this script — not sourced elsewhere.
 
-# Pick the best available base ref for diffing. origin/main preferred (catches
-# locally-unpushed state). Returns the ref name on stdout, empty + rc=1 if
-# no usable base exists (e.g., fresh clone pre-first-fetch).
-# Takes one arg: the sha/ref being pushed (unused in this function but kept for signature consistency).
+# Pick the base for diffing. (#2665) The merge-base of the pushed sha with
+# the freshest main ref (origin/main once fetched), via _lib/review-base.sh —
+# not origin/main's TIP: `git diff origin/main..<sha>` is a tree compare, so
+# once origin/main moved on after the fork point it also carried the inverse
+# of every new main commit, inflating LOC (more rounds) and making check 5
+# demand bats passes for main's own scripts. Without the lib, or with no
+# merge-base (shallow / unrelated), the previous choice: origin/main
+# preferred (catches locally-unpushed state), else main. Returns the base on
+# stdout, empty + rc=1 if no usable base exists (e.g., fresh clone
+# pre-first-fetch).
+# Takes one arg: the sha/ref being pushed.
 _base_ref() {
-	# $1 = sha (unused here, base is always origin/main or main)
+	local _br_mb
+	if [ "$(type -t review_base_sha 2>/dev/null)" = "function" ] &&
+		_br_mb=$(review_base_sha main . "${1:-HEAD}"); then
+		echo "$_br_mb"
+		return 0
+	fi
 	if git rev-parse --verify origin/main >/dev/null 2>&1; then
 		echo origin/main
 	elif git rev-parse --verify main >/dev/null 2>&1; then
@@ -279,6 +291,11 @@ _ppg_cov_lib="$PPG_DIR/../_lib/cr-phase2-coverage.sh"
 if [ -r "$_ppg_cov_lib" ]; then
 	# shellcheck source=../_lib/cr-phase2-coverage.sh
 	. "$_ppg_cov_lib"
+fi
+# (#2665) review-scope SSOT for _base_ref. Absent → _base_ref's fallback.
+if [ -r "$PPG_DIR/../_lib/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$PPG_DIR/../_lib/review-base.sh"
 fi
 
 # v4.24-Q3 (#610): predicate form — rc 0 when this SHA's Phase 2 review is clean

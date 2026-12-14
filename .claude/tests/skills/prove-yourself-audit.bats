@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: skills/prove-yourself-audit/run.sh
+# covers: skills/prove-yourself-audit/run.sh _lib/prove-yourself-scope.sh
 # shellcheck disable=SC2030,SC2031  # each bats test runs in its own subshell — env exports (PROVE_RETEST_TIMEOUT) are deliberately per-test
 #
 # #2562: record-fix re-executes its retest evidence. These tests pin the
@@ -13,6 +13,8 @@
 # The suite runs the REAL skill inside a throwaway git repo so REPO_ROOT
 # (and therefore STATE_DIR + the tracked audit log) resolve to the sandbox,
 # never to this repo's live session state.
+
+load ../review-base-fixture
 
 setup() {
 	SKILL="${BATS_TEST_DIRNAME}/../../../skills/prove-yourself-audit/run.sh"
@@ -194,13 +196,138 @@ _record_fix() {
 @test "audit refuses a fix record lacking the retest_verified stamp" {
 	cd "$TEST_TMP" || return 1
 	mkdir -p .claude/.session-state/prove-yourself
-	jq -n '{finding_id: "forged", kind: "fix", finding_text: "x", ts: "2020-01-01T00:00:00Z",
-	        covers_count: 1, confidence: 5, source: "phase1", cited_files: [],
+	# (#2665) Stamped with THIS branch: the gate validates the current
+	# branch's records, and this one claims to be one.
+	jq -n --arg br "$(git symbolic-ref --short HEAD)" \
+		'{finding_id: "forged", kind: "fix", finding_text: "x", ts: "2020-01-01T00:00:00Z",
+	        branch: $br, covers_count: 1, confidence: 5, source: "phase1", cited_files: [],
 	        decision_data: {fix_summary: "s", retest_cmd: "true", retest_rc: 0}}' \
 		>.claude/.session-state/prove-yourself/forged.json
 	run "$SKILL" audit
 	[ "$status" -eq 1 ]
 	[[ $output == *"retest_verified"* ]]
+}
+
+# ---- #2665: the commit gate checks THIS branch's records only ------------
+# The state dir outlives the cycles that wrote it. After a consumer bumped
+# its pin, 330 records from finished PR cycles (written before
+# retest_verified / retest_actual_rc existed) failed the newer schema and
+# refused every commit.
+
+# A record in the pre-#2562 shape: no retest_verified, no retest_actual_rc.
+# $1 file stem, $2 extra top-level fields as a JSON object (optional).
+_legacy_fix() {
+	local extra="${2:-}"
+	[ -n "$extra" ] || extra='{}'
+	mkdir -p .claude/.session-state/prove-yourself
+	jq -n --arg id "$1" --argjson extra "$extra" \
+		'{finding_id: $id, kind: "fix", finding_text: "old", ts: "2026-05-10T00:00:00Z",
+		  covers_count: 1, confidence: 8, source: "phase1", cited_files: [],
+		  decision_data: {fix_summary: "s", retest_cmd: "true", retest_rc: 0}} + $extra' \
+		>".claude/.session-state/prove-yourself/$1.json"
+}
+
+@test "#2665: a finished cycle's old-schema records do not block this branch's commit" {
+	cd "$TEST_TMP" || return 1
+	# Shapes copied from the consumer's archive: a fix record with no branch
+	# and no sha (fix records were never stamped), a rejection stamped with
+	# another branch, and a fix whose ledger row names a commit that is not
+	# on this branch (a squash-merged branch's commit).
+	_legacy_fix old-unstamped
+	mkdir -p .claude/.session-state/prove-yourself
+	jq -n '{finding_id: "old-rej", kind: "rejection", finding_text: "old", ts: "2026-06-08T00:00:00Z",
+	        branch: "chore/v0.34.52/969-plugin-refresh", covers_count: 1, source: "phase1",
+	        decision_data: {dogfood_cmd: "true", dogfood_output: "", reason: "r"}}' \
+		>.claude/.session-state/prove-yourself/old-rej.json
+	_legacy_fix old-ledgered
+	local gone
+	gone=$(git commit-tree -m gone "$(git rev-parse 'HEAD^{tree}')") || return 1
+	mkdir -p .claude/audit
+	jq -nc --arg s "$gone" '{kind:"fix", finding_id:"old-ledgered", covered_sha:$s,
+	        evidence_path:".claude/.session-state/prove-yourself/old-ledgered.json"}' \
+		>>.claude/audit/prove-yourself.jsonl
+	# And one record of THIS branch, written by the current recorder.
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || return 1
+
+	run "$SKILL" check-commit
+	[ "$status" -eq 0 ] || {
+		echo "check-commit refused this branch's commit over other cycles' records: $output"
+		return 1
+	}
+	[[ $output == *"Fixes recorded:      1"* ]] || return 1
+	[[ $output == *"Not this branch's:   3"* ]] || {
+		echo "the skipped records were not reported: $output"
+		return 1
+	}
+}
+
+@test "#2665: THIS branch's old-schema record still blocks, attributed by stamp or ledger" {
+	cd "$TEST_TMP" || return 1
+	local br head
+	br=$(git symbolic-ref --short HEAD)
+	head=$(git rev-parse HEAD)
+	# (a) branch-stamped
+	_legacy_fix mine-stamped "$(jq -nc --arg b "$br" '{branch: $b}')"
+	run "$SKILL" check-commit
+	[ "$status" -eq 1 ] || {
+		echo "a branch-stamped malformed record was not validated: $output"
+		return 1
+	}
+	[[ $output == *"mine-stamped.json: fix record lacks .decision_data.retest_verified"* ]] || return 1
+	rm -f .claude/.session-state/prove-yourself/mine-stamped.json
+	# (b) unstamped, but the tracked ledger says it was recorded at HEAD:
+	# the shape of every fix record an older recorder wrote mid-cycle.
+	_legacy_fix mine-ledgered
+	mkdir -p .claude/audit
+	jq -nc --arg s "$head" '{kind:"fix", finding_id:"mine-ledgered", covered_sha:$s,
+	        evidence_path:".claude/.session-state/prove-yourself/mine-ledgered.json"}' \
+		>>.claude/audit/prove-yourself.jsonl
+	run "$SKILL" check-commit
+	[ "$status" -eq 1 ] || {
+		echo "a ledger-attributed malformed record of this branch was not validated: $output"
+		return 1
+	}
+	[[ $output == *"mine-ledgered.json: fix record lacks .decision_data.retest_verified"* ]]
+}
+
+@test "#2665: record-fix and record-rejection stamp branch and covered_sha" {
+	cd "$TEST_TMP" || return 1
+	local br head f
+	br=$(git symbolic-ref --short HEAD)
+	head=$(git rev-parse HEAD)
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || return 1
+	f=$(ls .claude/.session-state/prove-yourself/*.json)
+	[ "$(jq -r '.branch' "$f")" = "$br" ] || return 1
+	[ "$(jq -r '.covered_sha' "$f")" = "$head" ] || return 1
+	run "$SKILL" record-rejection --finding-id r1 --finding-text "a rejected finding" \
+		--dogfood-cmd "true" --dogfood-output "ok" --dogfood-rc 0 \
+		--external-authority "bash manual: true exits 0" --reason "not a bug" \
+		--source phase1 --confidence 5
+	[ "$status" -eq 0 ] || {
+		echo "record-rejection failed: $output"
+		return 1
+	}
+	f=$(ls .claude/.session-state/prove-yourself/r1-*.json)
+	[ "$(jq -r '.branch' "$f")" = "$br" ] || return 1
+	[ "$(jq -r '.covered_sha' "$f")" = "$head" ]
+}
+
+@test "#2665: a stale local main does not pull an already-merged PR's records into scope" {
+	# The squash commit that landed on origin/main IS in `main..HEAD` while
+	# local main is stale, but it precedes the merge-base with origin/main.
+	# A record covering it belongs to the merged PR's cycle.
+	mkdir -p "$TEST_TMP/rb"
+	review_base_fixture "$TEST_TMP/rb" || return 1
+	cd "$RB_REPO" || return 1
+	_legacy_fix merged-pr "$(jq -nc --arg s "$RB_MB" '{covered_sha: $s}')"
+	run "$SKILL" check-commit
+	[ "$status" -eq 0 ] || {
+		echo "a record of the already-merged PR was validated as this branch's: $output"
+		return 1
+	}
+	[[ $output == *"Not this branch's:   1"* ]]
 }
 
 @test "audit passes a record written by the current recorder" {

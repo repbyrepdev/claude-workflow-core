@@ -15,9 +15,15 @@ set -u
 # PR time.
 #
 # Decision (per branch_convention_validate):
-#   scratch   (no <type>/ prefix)            → allow (casual local branches)
+#   scratch   (no <type>/ prefix)            → allow (casual local branches, and
+#                                              where `[no-issue: …]` work lives)
 #   valid     (<type>/vX.Y.Z/<issue>-<slug>) → require issue exists + @me-assigned
 #   malformed (claims <type>/ but no match)  → DENY with convention guidance
+#                                              + the no-issue path (#2667)
+#
+# There is no no-issue work-branch form: a PR always needs an issue, so the
+# PR-time verify refuses a scratch branch until it is renamed. The rule and
+# its guidance text live in _lib/branch-convention.sh.
 #
 # Issue resolution: branch_convention_extract_issue (path-segment NNN, or an
 # explicit #NNN). `gh issue view NNN` must succeed (issue exists) and list @me
@@ -44,7 +50,13 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null || 
 # can't slip the gate. The separator is embedded per-verb (space for short
 # opts and --orphan, space-or-`=` for `--create`).
 # Type-agnostic — the precise convention check happens only after the SSOT loads.
-if [[ ! $CMD =~ ^([[:space:]]*[A-Za-z_][A-Za-z_0-9]*=[^[:space:]]*[[:space:]]+)*git[[:space:]]+(checkout[[:space:]]+(-[bB]|--orphan)[[:space:]]+|switch[[:space:]]+(-[cC]|--create|--orphan)[[:space:]]+|switch[[:space:]]+--create=)[^[:space:]] ]]; then
+# A prefix value may be quoted, spaces and all: an unquoted-only pattern let
+# `FOO="a b" git checkout -b <anything>` skip the gate entirely, and skipped
+# the documented bypass too whenever its _REASON had a space in it, so that
+# bypass was never logged.
+_q="'"
+_ibc_re="^([[:space:]]*[A-Za-z_][A-Za-z_0-9]*=(\"[^\"]*\"|${_q}[^${_q}]*${_q}|[^[:space:]\"${_q}])*[[:space:]]+)*git[[:space:]]+(checkout[[:space:]]+(-[bB]|--orphan)[[:space:]]+|switch[[:space:]]+(-[cC]|--create|--orphan)[[:space:]]+|switch[[:space:]]+--create=)[^[:space:]]"
+if [[ ! $CMD =~ $_ibc_re ]]; then
 	exit 0
 fi
 
@@ -125,7 +137,7 @@ case $? in
 1) exit 0 ;; # scratch name (no <type>/ prefix) — allowed, no issue lineage
 2)
 	hook_deny "issue-before-code" \
-		"branch '$BRANCH' is not per convention. Expected: $(branch_convention_expected). Rename it, or bypass: ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=\"...\" <cmd>"
+		"branch '$BRANCH' is not per convention. Expected: $(branch_convention_expected). $(branch_convention_no_issue_hint) Or bypass: ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=\"...\" <cmd>"
 	;;
 *) exit 0 ;; # unreachable (validate only returns 0/1/2) — fail-open defensively
 esac
@@ -150,7 +162,14 @@ fi
 # distinguish a genuine "not found" (deny) from transient auth/network (skip).
 gh_err=$(mktemp)
 gh_rc=0
-gh_out=$(gh issue view "$ISSUE_NUM" --json assignees 2>"$gh_err") || gh_rc=$?
+# `gh issue view N` resolves the repo from its working directory, and this
+# hook runs in the SESSION's start directory, not the command's. A session
+# that began in one repo and branched in another looked the issue up in the
+# wrong one: claude-workflow-core#2659 "did not exist" because gh asked
+# plex_arr_media_stack. The payload's cwd is where the command runs.
+GH_DIR=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || echo "")
+{ [ -n "$GH_DIR" ] && [ -d "$GH_DIR" ]; } || GH_DIR=.
+gh_out=$(cd "$GH_DIR" && gh issue view "$ISSUE_NUM" --json assignees 2>"$gh_err") || gh_rc=$?
 if [ "$gh_rc" -ne 0 ]; then
 	if gh_issue_view_missing "$gh_err"; then
 		# Issue genuinely doesn't exist — the branch references a phantom issue.

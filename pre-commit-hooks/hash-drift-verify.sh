@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # Pre-commit gate: verify consumer files match plugin SSOT via
-# scripts/hash-drift.sh --verify.
+# scripts/hash-drift.sh --verify --gate.
 #
 # Catches drift at commit time so a consumer can't accidentally land a
 # change to a byte-SSOT plugin-tracked file without explicitly declaring
@@ -20,10 +20,16 @@ set -euo pipefail
 #   - Locates scripts/hash-drift.sh relative to the script's own location
 #     (works in plugin repo AND when shipped via the .pre-commit-hooks.yaml
 #     manifest entry pinning consumers to vX.Y.Z).
-#   - Runs --verify ONLY. Extra args rejected with exit 2 — contract is
-#     locked-down (use scripts/hash-drift.sh directly for custom args).
-#   - Exit 0 = clean / hashes match. Exit 1 = drift found. Exit 2 = shim
-#     itself failed (sibling missing, layout drift, etc.).
+#   - Runs `--verify --gate` ONLY (#2664). Extra args rejected with exit 2 —
+#     contract is locked-down (use scripts/hash-drift.sh directly for custom
+#     args). --gate compares against the release this clone IS (the pinned
+#     `rev:`), not the auto-updating Desktop cache, and blocks only a commit
+#     or push that touches a drifted plugin-managed file (or moves the pin /
+#     the override list); other drift is printed as an advisory with the
+#     exact refresh-from-source.sh command.
+#   - Exit 0 = clean, or drift only outside the change. Exit 1 = drift in
+#     what is being committed/pushed. Exit 2 = shim itself failed (sibling
+#     missing, layout drift, etc.).
 #
 # Bypass: HASH_DRIFT_VERIFY_SKIP=1 (audit-logged to JSONL at
 # ~/.claude/logs/hash-drift-skip.jsonl per #148 spec AND stderr —
@@ -33,10 +39,10 @@ set -euo pipefail
 # preventing an unaudited bypass.
 
 # r2 silent-failure-hunter MEDIUM: reject extra args with clear message.
-# Contract is locked-down: this shim hardcodes --verify. Future custom
+# Contract is locked-down: this shim hardcodes --verify --gate. Future custom
 # args should invoke scripts/hash-drift.sh directly.
 if [ "$#" -gt 0 ]; then
-	echo "hash-drift-verify: this shim hardcodes --verify; extra args rejected: $*" >&2
+	echo "hash-drift-verify: this shim hardcodes --verify --gate; extra args rejected: $*" >&2
 	echo "  Invoke scripts/hash-drift.sh directly to pass custom args." >&2
 	exit 2
 fi
@@ -101,4 +107,4 @@ elif [ ! -x "$HASH_DRIFT_SH" ]; then
 	exit 2
 fi
 
-exec "$HASH_DRIFT_SH" --verify
+exec "$HASH_DRIFT_SH" --verify --gate
