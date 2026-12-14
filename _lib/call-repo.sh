@@ -39,11 +39,14 @@
 #                              directory exists but cannot be entered; the
 #                              caller picks its own fail-open or fail-closed.
 #                              Once it has moved, it also clears git's
-#                              repo-local variables (GIT_DIR, GIT_WORK_TREE, …;
-#                              see _call_repo_clear_git_env).
+#                              repo-local variables (call_repo_clear_git_env).
 #   call_repo_root <payload>   echo the git top level of call_repo_dir; rc 1
 #                              outside a repo. Leaves the caller's environment
 #                              alone.
+#   call_repo_clear_git_env    unset git's repo-local variables (GIT_DIR,
+#                              GIT_WORK_TREE, …), for a hook that enters the
+#                              call's directory by its own rule instead of
+#                              call_repo_enter (ship-cycle-guard.sh). Rc 0.
 #   call_repo_session_root     echo the git top level of the directory the
 #                              hook STARTED in — the session's start checkout,
 #                              where Claude Code runs it — even after
@@ -90,7 +93,7 @@ call_repo_dir() {
 # cross-repository calls. Only for a call that works somewhere else: in the
 # start directory an inherited GIT_DIR (a bare dotfiles repo, say) is the
 # session's own choice, and the hook judges there exactly as it always did.
-_call_repo_clear_git_env() {
+call_repo_clear_git_env() {
 	local _v
 	for _v in $(git rev-parse --local-env-vars 2>/dev/null); do
 		unset "$_v"
@@ -108,14 +111,14 @@ call_repo_enter() {
 		echo "call-repo: cannot enter the call's directory '$d' — staying in '$PWD'" >&2
 		return 1
 	}
-	_call_repo_clear_git_env
+	call_repo_clear_git_env
 }
 
 call_repo_root() {
 	local d
 	d=$(call_repo_dir "${1:-}")
 	(
-		[ "$d" = "$PWD" ] || _call_repo_clear_git_env
+		[ "$d" = "$PWD" ] || call_repo_clear_git_env
 		git -C "$d" rev-parse --show-toplevel 2>/dev/null
 	)
 }

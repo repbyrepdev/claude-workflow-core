@@ -181,6 +181,20 @@ _bash_post() { # $1 = command, $2 = exit code
 	_resolved_only_in_b 0 -
 }
 
+@test "ship-cycle-guard judges the call's active pipeline even with an inherited GIT_DIR (#2668)" {
+	# Git reads GIT_DIR before the working directory. With one inherited from
+	# the session (here a repo on main), the guard asked THAT repo whether the
+	# call's branch was a pipeline branch, fell back to the start checkout,
+	# found no active cycle there and let the merge through. B's cycle is
+	# active, so the merge must be refused.
+	git init -q -b main "$TEST_TMP/c" || return 1
+	mkdir -p "$B/.claude/.session-state/ship-cycle"
+	printf '{"stage":"phase1"}\n' >"$B/.claude/.session-state/ship-cycle/$(git -C "$B" rev-parse HEAD).json"
+	_run_from_a ship-cycle-guard.sh "$(_bash_pre 'gh pr merge 5 --squash')" "GIT_DIR=$TEST_TMP/c/.git"
+	_resolved_only_in_b 0 "raw 'gh pr merge' detected" || return 1
+	assert_output_contains '"permissionDecision":"deny"'
+}
+
 @test "test-sh-scope-nudge judges the call's repo (#2668)" {
 	_run_from_a test-sh-scope-nudge.sh "$(_bash_pre 'scripts/test.sh')"
 	_resolved_only_in_b 0 'BLOCKED: bare `scripts/test.sh` runs all'

@@ -140,6 +140,14 @@ _scg_start=$PWD
 # — the one place `.cwd` is read. This guard does NOT call call_repo_enter: it
 # keeps its own rule above, entering the call's directory only when that is a
 # pipeline branch. Without the lib it judges the start checkout, as before.
+#
+# Which branch the call's directory is on is asked with git's repo-local
+# variables cleared (call_repo_clear_git_env): git reads an inherited GIT_DIR
+# before the working directory, so the guard would otherwise ask the session's
+# repo, call the call's pipeline branch "not one", fall back to the start
+# checkout and let a gated command through. When the call's repo is the one
+# judged, they stay cleared; a fall back to the start checkout keeps the
+# session's own.
 _scg_cwd=""
 if [ -n "$_SCG_LIB_DIR" ] && [ -f "$_SCG_LIB_DIR/call-repo.sh" ]; then
 	# shellcheck source=../_lib/call-repo.sh
@@ -150,7 +158,14 @@ else
 fi
 if [ -n "$_scg_cwd" ] && [ "$_scg_cwd" != "$PWD" ]; then
 	cd "$_scg_cwd" || deny "cannot enter the payload cwd '$_scg_cwd' — failing closed"
-	_scg_branch_is_pipeline || cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
+	if (
+		call_repo_clear_git_env
+		_scg_branch_is_pipeline
+	); then
+		call_repo_clear_git_env
+	else
+		cd "$_scg_start" || deny "cannot return to the start checkout '$_scg_start' — failing closed"
+	fi
 fi
 
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
