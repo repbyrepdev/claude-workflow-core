@@ -146,19 +146,24 @@ fi
 # false positive. Bash regex matches against the whole string, so `^`
 # binds to the actual start of the command text only.
 _cmd_starts_with() {
-	local cmd=$1 needle=$2 re
-	# Anchored against the WHOLE string. Before the needle: leading
-	# whitespace, then the command's leading assignments, read the way
-	# skip-env-approval-gate reads them: NAME=VALUE for any name bash
-	# accepts, VALUE a "…" or '…' string (spaces allowed) or a run without
-	# whitespace, each followed by whitespace. (#2680) The narrower
-	# `[A-Z_]…=[^[:space:]]*` this replaces missed a push behind `X="a b"`,
-	# a lowercase name or a leading space, so the gate was never consulted
-	# for it. It still matches everything the old pattern did: matching more
-	# is the safe direction, since a command wrongly taken for a push is
-	# refused, visibly, while a missed push is silent. No `export` prefix:
-	# `export X=1 git push` runs no push.
-	re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]*)[[:space:]]+)*'"$needle"
+	local cmd=$1 needle=$2 nl=$'\n' sp val re
+	# Anchored against the WHOLE string. Before the needle: the command's
+	# leading assignments, NAME=VALUE for any name bash accepts, read the way
+	# bash reads the value: any run of unquoted characters, backslash
+	# escapes, "…" strings (escapes allowed inside) and '…' strings, so
+	# `X="a b"`, `X="a \"b\""` and `A="a b"c` all count. Between them, and
+	# before the first, whitespace or a backslash-newline continuation.
+	# (#2680) The narrower `[A-Z_]…=[^[:space:]]*` this replaces missed a
+	# push behind a quoted value with a space, a lowercase name, a leading
+	# space or a continued line, so the gate was never consulted for it.
+	# The old pattern's own value (any run without whitespace) stays as an
+	# alternative, so everything it matched still matches, an unbalanced
+	# quote included. Matching more is the safe direction: a command wrongly
+	# taken for a push is refused, visibly, while a missed push is silent.
+	# No `export` prefix: `export X=1 git push` runs no push.
+	sp="([[:space:]]|\\\\$nl)"
+	val='(([^[:space:]"'\''\\]|\\.|"([^"\\]|\\.)*"|'\''[^'\'']*'\'')*|[^[:space:]]*)'
+	re="^$sp*([A-Za-z_][A-Za-z0-9_]*=$val$sp+)*$needle"
 	[[ $cmd =~ $re ]]
 }
 CATEGORY=""

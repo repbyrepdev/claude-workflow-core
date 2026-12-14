@@ -49,10 +49,12 @@ setup() {
 	[ "$status" -ne 0 ]
 }
 
-@test "a quoted value with a space, a lowercase name or a leading space still matches (#2680)" {
+@test "a quoted value with a space, a lowercase name, a leading space or a continued line still matches (#2680)" {
 	local c
 	for c in 'X="a b" gh pr merge 5' "X='a b' gh pr merge 5" 'x=1 gh pr merge 5' \
-		' gh pr merge 5' $'X=1\ngh pr merge 5' 'A="x"y gh pr merge 5'; do
+		' gh pr merge 5' $'X=1\ngh pr merge 5' 'A="x"y gh pr merge 5' \
+		'X="a \"b c\"" gh pr merge 5' 'A="a b"c gh pr merge 5' 'A=a\ b gh pr merge 5' \
+		$'X=1 \\\ngh pr merge 5'; do
 		run _cmd_starts_with "$c" "gh pr merge"
 		[ "$status" -eq 0 ] || {
 			echo "no match: $c"
