@@ -2,18 +2,17 @@
 # covers: hooks/ship-cycle-director-gate.sh _lib/hook-inline-sentinel.sh
 #
 # Two kinds of test. The first exercise the _cmd_starts_with regex
-# (v0.27.0 #173 Layer 4) through a local copy of the function. The rest
+# (v0.27.0 #173 Layer 4), the REAL function read out of the hook. The rest
 # (#2659) run the real gate end to end, including the inline-bypass parse in
 # _lib/hook-inline-sentinel.sh that it shares with three other gates.
 
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/ship-cycle-director-gate.sh"
-	[ -f "$HOOK" ]
-}
-
-_cmd_starts_with() {
-	local cmd=$1 needle=$2
-	[[ $cmd =~ ^([A-Z_][A-Z0-9_]*=[^[:space:]]*[[:space:]]+)*$needle ]]
+	[ -f "$HOOK" ] || return 1
+	# (#2680) The function as the hook defines it. A copy pasted into this
+	# file went on passing whatever the hook itself did.
+	eval "$(sed -n '/^_cmd_starts_with() {$/,/^}$/p' "$HOOK")"
+	declare -F _cmd_starts_with >/dev/null || return 1
 }
 
 @test "matches bare needle at command start" {
@@ -48,6 +47,28 @@ _cmd_starts_with() {
 @test "different command does NOT match" {
 	run _cmd_starts_with "git push origin main" "gh pr merge"
 	[ "$status" -ne 0 ]
+}
+
+@test "a quoted value with a space, a lowercase name or a leading space still matches (#2680)" {
+	local c
+	for c in 'X="a b" gh pr merge 5' "X='a b' gh pr merge 5" 'x=1 gh pr merge 5' \
+		' gh pr merge 5' $'X=1\ngh pr merge 5' 'A="x"y gh pr merge 5'; do
+		run _cmd_starts_with "$c" "gh pr merge"
+		[ "$status" -eq 0 ] || {
+			echo "no match: $c"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
+	done
+}
+
+@test "an export prefix is not read as an assignment: export X=1 git push runs no push (#2680)" {
+	run _cmd_starts_with "export X=1 git push" "git push"
+	[ "$status" -ne 0 ] || return 1
+	[ -z "$output" ]
 }
 
 @test "REGRESSION (#224): deny message does not advertise SKILL_WRAPPER as a bypass" {
@@ -209,4 +230,26 @@ _refused() {
 	[ "$status" -eq 0 ] || return 1
 	run jq -sr 'map(.reason) | join("|")' "$G/.claude/logs/ship-cycle-gate-skip.jsonl"
 	[ "$output" = "owner approved|per call" ]
+}
+
+@test "a push, merge or CodeRabbit run behind a quoted, lowercase or indented prefix still reaches the gate (#2680)" {
+	# The category check read only `[A-Z_]…=` words without spaces, so each
+	# of these exited 0 before the gate looked at it: no refusal, no audit row.
+	_gate_repo
+	local c
+	for c in \
+		'X="a b" git push origin fix/v0.0.1/1-x' \
+		"X='a b' git push origin fix/v0.0.1/1-x" \
+		'git_ssh=1 git push origin fix/v0.0.1/1-x' \
+		' git push origin fix/v0.0.1/1-x' \
+		'X="a b" gh pr merge 5 --squash' \
+		'X="a b" coderabbit review --plain'; do
+		_gate "$c"
+		_refused "$status" "$output" || {
+			echo "not refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+	done
+	[ ! -e "$G/.claude/logs/ship-cycle-gate-skip.jsonl" ]
 }

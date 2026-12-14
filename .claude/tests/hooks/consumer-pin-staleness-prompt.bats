@@ -103,6 +103,18 @@ _prompt() { # $1 = session id, $2 = cwd
 	[ ! -e "$TEST_TMP/other/.claude" ]
 }
 
+@test "an inherited GIT_DIR does not make it judge another repo's pin (#2668)" {
+	# Git reads GIT_DIR and GIT_WORK_TREE before -C, so the session's repo
+	# (here one that pins nothing) answered for the consumer the call is in,
+	# and its stale pin went unreported.
+	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1
+	_make_repo "$TEST_TMP/other" "" || return 1
+	run bash -c 'jq -cn --arg c "$1" "{session_id:\"s1\", cwd:\$c, hook_event_name:\"UserPromptSubmit\", prompt:\"hi\"}" |
+		GIT_DIR="$2/.git" GIT_WORK_TREE="$2" bash "$3" 2>/dev/null' _ "$TEST_TMP/consumer" "$TEST_TMP/other" "$HOOK"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "pins claude-workflow-core v0.34.108 but v0.34.307 is installed"
+}
+
 @test "silent outside a git repo" {
 	mkdir -p "$TEST_TMP/plain"
 	_prompt s1 "$TEST_TMP/plain"

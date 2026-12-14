@@ -454,7 +454,11 @@ fi
 
 [ -n "$(printf '%s%s' "$TARGETS" "$PATTERNS" | tr -d '[:space:]')" ] || exit 0
 
-REPO_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=""
+# Through call_repo_root, not `git -C "$CWD"`: git reads an inherited GIT_DIR or
+# GIT_WORK_TREE before -C, so a work tree of /usr inherited from the session
+# made /usr/bin "inside this repo" and Rule B let a write into it through.
+# call_repo_root clears them when the call works somewhere else (#2668).
+REPO_ROOT=$(call_repo_root "$PAYLOAD") || REPO_ROOT=""
 
 _BYPASS_HINT='Bypass (audit-logged to .claude/logs/pipeline-skip.jsonl):
   SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON="why" <command>'

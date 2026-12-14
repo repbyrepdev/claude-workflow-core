@@ -668,6 +668,16 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 	_denied
 }
 
+@test "an inherited GIT_DIR/GIT_WORK_TREE cannot stretch 'this repo' over a PATH dir (#2668)" {
+	# Git reads GIT_DIR and GIT_WORK_TREE before -C. With a work tree of /usr
+	# inherited from the session, `git -C <call dir> rev-parse --show-toplevel`
+	# said /usr, Rule B took /usr/bin for "inside this repo", and let the
+	# write through.
+	_bash "$PLUG" "printf 'x' > /usr/bin/not-a-real-tool-xyz" "GIT_DIR='$PLUG/.git' GIT_WORK_TREE=/usr"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH and outside this repo"
+}
+
 @test "Rule B's denial gives Rule B's remedy, not the symlink one" {
 	_bash "$PLUG" "printf 'x' > /usr/bin/not-a-real-tool-xyz"
 	_denied
