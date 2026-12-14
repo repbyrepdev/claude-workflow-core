@@ -1259,3 +1259,121 @@ _upgrade_branch() {
 	[ "$status" -eq 0 ] || return 1
 	assert_output_lacks "comparing against installed"
 }
+
+# Install release dir $1's manifest as installed cache version $2 (BASE).
+_cache_release() {
+	BASE="$TEST_TMP/cachebase"
+	mkdir -p "$BASE/$2/.claude" || return 1
+	cp "$1/.claude/.source-hashes.json" "$BASE/$2/.claude/"
+}
+
+# Delete the loose object the consumer stores for spec $1 — a damaged object
+# store, as a disk fault or an interrupted copy leaves one.
+_drop_object() {
+	local oid
+	oid=$(git -C "$TEST_TMP/consumer" rev-parse --verify --quiet "$1") || return 1
+	rm -f "$TEST_TMP/consumer/.git/objects/${oid:0:2}/${oid:2}"
+	! git -C "$TEST_TMP/consumer" cat-file -e "$oid" 2>/dev/null
+}
+
+@test "--gate (#2664): a pushed config git cannot read exits 2, never falls back to another release" {
+	# Only the config's blob is lost; git still lists the range and the tree.
+	# Read as "no config", the push was judged against the newest installed
+	# release instead of the one it pins.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_cache_release "$TEST_TMP/rel108" 0.34.108 || return 1
+	local base
+	base=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	/usr/bin/sed -i.bak 's/rev: v1.38.0/rev: v1.39.0/' "$TEST_TMP/consumer/.pre-commit-config.yaml"
+	_git_commit_all "$TEST_TMP/consumer" "bump yamllint" || return 1
+	_drop_object HEAD:.pre-commit-config.yaml || return 1
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not read .pre-commit-config.yaml"
+}
+
+@test "--gate (#2664): a pushed override list git cannot read exits 2, never drops the declared override" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	local base
+	base=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	printf 'echo LOCAL EDIT\n' >"$TEST_TMP/consumer/.claude/hooks/foo.sh"
+	_override .claude/hooks/foo.sh
+	_git_commit_all "$TEST_TMP/consumer" "declared override" || return 1
+	_drop_object HEAD:.claude/local-overrides.yml || return 1
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not read .claude/local-overrides.yml"
+}
+
+@test "--gate (#2664): a pushed range whose history git cannot walk exits 2, never diffs from FROM instead" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	local base mid
+	base=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	printf 'services: {a: {}}\n' >"$TEST_TMP/consumer/stacks/compose.yaml"
+	_git_commit_all "$TEST_TMP/consumer" "middle" || return 1
+	mid=$(git -C "$TEST_TMP/consumer" rev-parse HEAD)
+	printf 'services: {b: {}}\n' >"$TEST_TMP/consumer/stacks/compose.yaml"
+	_git_commit_all "$TEST_TMP/consumer" "top" || return 1
+	_drop_object "$mid" || return 1
+	PRE_COMMIT_FROM_REF=$base PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "merge-base"
+}
+
+@test "--gate (#2664): a FROM with no common ancestor is diffed directly, as before" {
+	# merge-base's own "none" (exit 1) is an unrelated history, not an error:
+	# everything the pushed commit holds is in the range.
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	local orphan
+	orphan=$(git -C "$TEST_TMP/consumer" -c user.email=t@t -c user.name=t \
+		commit-tree "$(git -C "$TEST_TMP/consumer" hash-object -t tree /dev/null)" -m unrelated) || return 1
+	PRE_COMMIT_FROM_REF=$orphan PRE_COMMIT_TO_REF=HEAD _hd --verify --gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "drifted"
+}
+
+@test "--gate (#2664): a staged pin the reader cannot locate exits 2 and names it; no fallback release judges the commit" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.108 || return 1
+	_cache_release "$TEST_TMP/rel108" 0.34.108 || return 1
+	printf 'repos:\n  - {repo: https://github.com/repbyrepdev/claude-workflow-core, rev: v0.34.108}\n' \
+		>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	git -C "$TEST_TMP/consumer" add .pre-commit-config.yaml
+	_hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "the staged .pre-commit-config.yaml"
+}
+
+@test "--gate (#2664): a pinned release installed nowhere exits 2 and names it; plain --verify still falls back" {
+	_make_release "$TEST_TMP/rel108" 0.34.108 'echo v108' || return 1
+	_make_synced_consumer "$TEST_TMP/rel108" 0.34.55 || return 1
+	_cache_release "$TEST_TMP/rel108" 0.34.108 || return 1
+	_hd --verify --gate
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "v0.34.55" || return 1
+	_hd --verify
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "comparing against installed v0.34.108"
+}
+
+@test "--verify (#2664): a manifest that is not an object, or whose files is not one, exits 2, never 'clean'" {
+	# `files: null` used to yield no rows and an expected count of 0, which
+	# matched: a manifest listing nothing passed as clean.
+	CONSUMER="$TEST_TMP/consumer"
+	mkdir -p "$CONSUMER/plugin-cache/.claude"
+	(cd "$CONSUMER" && git init -q) || return 1
+	local doc
+	for doc in '{"schema_version":1,"files":null}' '{"schema_version":1,"files":[]}' \
+		'{"schema_version":1,"files":"x"}' '[]'; do
+		printf '%s\n' "$doc" >"$CONSUMER/plugin-cache/.claude/.source-hashes.json"
+		run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
+		[ "$status" -eq 2 ] || {
+			echo "accepted: $doc -> $status $output"
+			return 1
+		}
+	done
+}

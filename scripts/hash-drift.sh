@@ -401,18 +401,47 @@ _hash_blob() {
 	}
 }
 
-# The plugin rev one version of .pre-commit-config.yaml pins ($1 = git object
-# spec of it): nothing when that version does not exist or pins no plugin.
-# When it names the plugin but its rev: cannot be read, a value unique to the
-# spec, so the caller treats the pin as moved — the safe reading.
+# 0 when snapshot $1 ("" = the index, else a commit) has path $2; 1 when git
+# looked and found no such entry; 2 (diagnostic printed) when git could not
+# look. Presence comes from the index or tree listing: a lookup that FAILS
+# (a damaged index, a missing object) is no proof the file is absent.
+_snapshot_has() {
+	local out
+	if [ -z "$1" ]; then
+		out=$(git --literal-pathspecs ls-files -- "$2") || {
+			echo "hash-drift: git could not read the index for $2" >&2
+			return 2
+		}
+	else
+		out=$(git --literal-pathspecs ls-tree --name-only "$1" -- "$2") || {
+			echo "hash-drift: git could not list $2 in $1" >&2
+			return 2
+		}
+	fi
+	[ -n "$out" ]
+}
+
+# The plugin rev the .pre-commit-config.yaml of snapshot $1 ("" = the index,
+# else a commit) pins: nothing when the snapshot has no such file or it pins
+# no plugin. When it names the plugin but its rev: cannot be located, a value
+# unique to the snapshot, so the caller treats the pin as moved — the safe
+# reading. rc 2 (diagnostic printed) when git cannot list or read the file:
+# that is not "no pin", which would pick some other release as the baseline.
 _pin_in() {
-	git cat-file -e "$1" 2>/dev/null || return 0
-	local loc rc=0
-	loc=$(git cat-file blob "$1" | plugin_pin_locate -) || rc=$?
+	local has=0 text loc rc=0
+	_snapshot_has "$1" .pre-commit-config.yaml || has=$?
+	[ "$has" -ne 1 ] || return 0
+	[ "$has" -eq 0 ] || return 2
+	text=$(git cat-file blob "$1:.pre-commit-config.yaml") || {
+		echo "hash-drift: git could not read .pre-commit-config.yaml in ${1:-the index}" >&2
+		return 2
+	}
+	loc=$(printf '%s\n' "$text" | plugin_pin_locate -) || rc=$?
 	case "$rc" in
 	0) printf '%s' "${loc#*$'\t'}" ;;
 	1) ;;
-	*) printf 'unreadable:%s' "$1" ;;
+	3) printf 'unreadable:%s' "${1:-index}" ;;
+	*) return 2 ;;
 	esac
 }
 
@@ -428,13 +457,29 @@ _in() { # $1 = newline-framed list, $2 = path
 # .pre-commit-config.yaml says ($2 = "" for none) to what $3's says ($3 = ""
 # for the index). Either changes what every mirror is compared with — that
 # is how a pin bumped without refreshing the mirrors is caught. An edit to
-# the config that leaves the plugin rev alone does not.
+# the config that leaves the plugin rev alone does not. 1 when it does not
+# re-check them; 2 when a pin could not be read (_pin_in said why).
 _rebaselines() {
 	_in "$1" .claude/local-overrides.yml && return 0
 	_in "$1" .pre-commit-config.yaml || return 1
-	local old=""
-	[ -z "$2" ] || old=$(_pin_in "$2:.pre-commit-config.yaml")
-	[ "$old" != "$(_pin_in "$3:.pre-commit-config.yaml")" ]
+	local old="" new
+	if [ -n "$2" ]; then
+		old=$(_pin_in "$2") || return 2
+	fi
+	new=$(_pin_in "$3") || return 2
+	[ "$old" != "$new" ]
+}
+
+# Apply _rebaselines "$@": prints 1 when every managed path is re-checked, 0
+# when not; rc 2 when it could not tell.
+_rebaseline_all() {
+	local rc=0
+	_rebaselines "$@" || rc=$?
+	case "$rc" in
+	0) printf 1 ;;
+	1) printf 0 ;;
+	*) return 2 ;;
+	esac
 }
 
 # The commit pre-commit names in variable $1 (value $2), as a full object
@@ -476,13 +521,25 @@ if [ "$GATE" -eq 1 ]; then
 		_from=$(_gate_commit PRE_COMMIT_FROM_REF "$PRE_COMMIT_FROM_REF") || exit 2
 		PUSH_REV=$(_gate_commit PRE_COMMIT_TO_REF "$PRE_COMMIT_TO_REF") || exit 2
 		# FROM...TO: the range pre-commit itself hands to pre-push hooks.
-		_push_old=$(git merge-base "$_from" "$PUSH_REV" 2>/dev/null) || _push_old=$_from
+		# merge-base exits 1 for histories with no common ancestor — then
+		# the range is diffed from FROM itself. Any other failure is git
+		# unable to walk the history, which is no basis for a range.
+		_mb_rc=0
+		_push_old=$(git merge-base "$_from" "$PUSH_REV" 2>/dev/null) || _mb_rc=$?
+		case "$_mb_rc" in
+		0) ;;
+		1) _push_old=$_from ;;
+		*)
+			echo "hash-drift: git merge-base could not walk the pushed range's history (rc $_mb_rc) — refusing to guess its base" >&2
+			exit 2
+			;;
+		esac
 		if ! _names=$(git diff --name-only --no-renames -z "$_push_old" "$PUSH_REV" | tr '\0' '\n'); then
 			echo "hash-drift: git could not list the paths this push changes — refusing to guess its scope" >&2
 			exit 2
 		fi
 		PUSH_CHANGED="$PUSH_CHANGED$_names"$'\n'
-		if _rebaselines "$PUSH_CHANGED" "$_push_old" "$PUSH_REV"; then PUSH_ALL=1; fi
+		PUSH_ALL=$(_rebaseline_all "$PUSH_CHANGED" "$_push_old" "$PUSH_REV") || exit 2
 	fi
 	if [ "$GATE_PUSH" -eq 0 ] || [ -n "${GIT_INDEX_FILE:-}" ]; then
 		if [ "$GATE_PUSH" -eq 1 ]; then
@@ -496,15 +553,16 @@ if [ "$GATE" -eq 1 ]; then
 			exit 2
 		fi
 		IDX_CHANGED="$IDX_CHANGED$_names"$'\n'
-		if _rebaselines "$IDX_CHANGED" "$_idx_old" ""; then IDX_ALL=1; fi
+		IDX_ALL=$(_rebaseline_all "$IDX_CHANGED" "$_idx_old" "") || exit 2
 	fi
 fi
 
 # The plugin rev snapshot $1 ("" = the index, else a commit) pins, without a
-# leading `v`; "?" when it names the plugin but its rev: cannot be read.
+# leading `v`; "?" when it names the plugin but its rev: cannot be read; rc 2
+# when git could not read the snapshot (_pin_in said why).
 _baseline_pin() {
 	local p
-	p=$(_pin_in "$1:.pre-commit-config.yaml")
+	p=$(_pin_in "$1") || return 2
 	case "$p" in
 	unreadable:*) p="?" ;;
 	esac
@@ -521,16 +579,19 @@ if [ -z "$PLUGIN_CACHE" ]; then
 	PLUGIN_CACHE_BASE="${HASH_DRIFT_PLUGIN_CACHE_BASE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
 	_pin_where=".pre-commit-config.yaml"
 	if [ "$GATE_PUSH" -eq 1 ]; then
-		pinned=$(_baseline_pin "$PUSH_REV")
+		pinned=$(_baseline_pin "$PUSH_REV") || exit 2
 		_pin_where="the pushed commit's .pre-commit-config.yaml"
 		# Both checks run (refs inherited by a commit): one baseline judges
 		# both only when both snapshots pin the same release.
-		if [ "$GATE_IDX" -eq 1 ] && [ "$(_baseline_pin "")" != "$pinned" ]; then
-			echo "hash-drift: PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF name a range whose commit pins the plugin at '${pinned:-nothing}', but this commit stages a different pin — one baseline cannot judge both. They were inherited (pre-commit sets them only at pre-push): unset them and commit again." >&2
-			exit 2
+		if [ "$GATE_IDX" -eq 1 ]; then
+			_idx_pin=$(_baseline_pin "") || exit 2
+			if [ "$_idx_pin" != "$pinned" ]; then
+				echo "hash-drift: PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF name a range whose commit pins the plugin at '${pinned:-nothing}', but this commit stages a different pin — one baseline cannot judge both. They were inherited (pre-commit sets them only at pre-push): unset them and commit again." >&2
+				exit 2
+			fi
 		fi
 	elif [ "$GATE_IDX" -eq 1 ]; then
-		pinned=$(_baseline_pin "")
+		pinned=$(_baseline_pin "") || exit 2
 		_pin_where="the staged .pre-commit-config.yaml"
 	elif [ -f .pre-commit-config.yaml ]; then
 		_pin_rc=0
@@ -545,7 +606,15 @@ if [ -z "$PLUGIN_CACHE" ]; then
 		*) exit 2 ;; # unreadable; plugin_pin_locate said why
 		esac
 	fi
+	# (#2664) --gate judges a change only against the release it pins: an
+	# unreadable pin, or one installed nowhere, exits 2 naming it (below)
+	# rather than letting another release block or pass the change. Plain
+	# --verify is advisory and falls back to the newest installed release.
 	if [ "$pinned" = "?" ]; then
+		if [ "$GATE" -eq 1 ]; then
+			echo "hash-drift: $_pin_where names the plugin but its rev: could not be read — refusing to judge this change against any other release (give that entry block-style repo:/rev: lines)" >&2
+			exit 2
+		fi
 		echo "hash-drift: NOTE $_pin_where names the plugin but its rev: could not be read (give that entry block-style repo:/rev: lines) — comparing against the newest installed release" >&2
 		pinned=""
 	fi
@@ -571,6 +640,14 @@ if [ -z "$PLUGIN_CACHE" ]; then
 			PLUGIN_CACHE="$PLUGIN_CACHE_BASE/$pinned"
 			BASELINE_SYNCED=1
 		fi
+	fi
+	if [ -z "$PLUGIN_CACHE" ] && [ -n "$pinned" ] && [ "$GATE" -eq 1 ]; then
+		if [[ $pinned =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			echo "hash-drift: $_pin_where pins the plugin at v$pinned, and no installed release is v$pinned (nor is this script) — refusing to judge this change against another release. Install it (e.g. bootstrap-machine.sh --tag v$pinned) and retry." >&2
+		else
+			echo "hash-drift: $_pin_where pins the plugin at '$pinned', and this script is not running from that commit's clone — refusing to judge this change against another release." >&2
+		fi
+		exit 2
 	fi
 	if [ -z "$PLUGIN_CACHE" ] && [ -d "$PLUGIN_CACHE_BASE" ]; then
 		# Highest-semver installed release: a fallback, not the synced one.
@@ -624,6 +701,15 @@ BASELINE_VER=$(_plugin_version "$PLUGIN_CACHE") || exit 2
 # legacy bare-map form has {path: hash, path: hash, ...}. The bare-map form
 # never shipped to consumers (pre-v0.18.1 manifest was never produced); supporting
 # it here is defense against test fixtures that pre-date the schema-wrap.
+#
+# (#2664) The row and size queries below agree only on an object: on
+# `files: null` the row query fails unseen (it feeds a process substitution)
+# while the size query says 0, so a manifest listing nothing passed as clean.
+# Anything but an object is refused first.
+jq -e 'type == "object"' "$SOURCE_HASHES" >/dev/null 2>&1 || {
+	echo "hash-drift: $SOURCE_HASHES is not a JSON object — refusing to read it as a manifest" >&2
+	exit 2
+}
 SCHEMA_VERSION=$(jq -r '.schema_version // empty' "$SOURCE_HASHES" 2>/dev/null)
 if [ -n "$SCHEMA_VERSION" ]; then
 	# Wrapped schema. Validate schema_version is one we understand.
@@ -631,6 +717,10 @@ if [ -n "$SCHEMA_VERSION" ]; then
 		echo "hash-drift: $SOURCE_HASHES schema_version=$SCHEMA_VERSION not supported by this hash-drift.sh (expected 1)" >&2
 		exit 2
 	fi
+	jq -e '.files | type == "object"' "$SOURCE_HASHES" >/dev/null 2>&1 || {
+		echo "hash-drift: $SOURCE_HASHES has no .files object — refusing to report a manifest that lists nothing as clean" >&2
+		exit 2
+	}
 	HASHES_QUERY='.files | to_entries[] | "\(.key)\t\(.value)"'
 	HASHES_SIZE_QUERY='.files | length'
 else
@@ -657,14 +747,21 @@ fi
 # for the push check. An override that exists only in the checkout (unstaged,
 # or never committed) cannot exempt staged or pushed content.
 _overrides_in() { # $1 = wt, "" (the index) or a commit → one path per line
-	local text paths err where=".claude/local-overrides.yml"
+	local text paths err where=".claude/local-overrides.yml" has=0
 	if [ "$1" = wt ]; then
 		[ -f .claude/local-overrides.yml ] || return 0
 		text=$(cat .claude/local-overrides.yml) || return 2
 	else
+		# Absent only when git's listing says so; a lookup or read that fails
+		# would otherwise drop every override the snapshot declares.
 		where="$1:.claude/local-overrides.yml"
-		git cat-file -e "$where" 2>/dev/null || return 0
-		text=$(git cat-file blob "$where") || return 2
+		_snapshot_has "$1" .claude/local-overrides.yml || has=$?
+		[ "$has" -ne 1 ] || return 0
+		[ "$has" -eq 0 ] || return 2
+		text=$(git cat-file blob "$where") || {
+			echo "hash-drift: git could not read .claude/local-overrides.yml in ${1:-the index}" >&2
+			return 2
+		}
 	fi
 	command -v yq >/dev/null 2>&1 || {
 		echo "hash-drift: yq required to read structured .claude/local-overrides.yml overrides" >&2

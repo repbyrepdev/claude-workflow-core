@@ -15,6 +15,20 @@
 load ../assert
 
 setup() {
+	# FIRST, before any fixture or git call: clear git's repository-local
+	# variables (GIT_DIR, GIT_INDEX_FILE, ...). Inherited from a git hook,
+	# they point every git call here — _commit_consumer's init and commit,
+	# the refresh's own listings — at the caller's repository instead of the
+	# scratch one. git's own list, not a hand-kept one; refuse if it is empty,
+	# since then nothing was cleared.
+	local _git_env
+	_git_env=$(git rev-parse --local-env-vars) || return 1
+	[ -n "$_git_env" ] || {
+		echo "FATAL: git rev-parse --local-env-vars listed nothing to clear" >&2
+		return 1
+	}
+	# shellcheck disable=SC2086 # one variable name per word
+	unset $_git_env
 	# Hard-fail (not `skip`) on a missing prerequisite: a skipped bats test
 	# counts as passing, so skipping here would silently green the whole
 	# drift-gate suite in a lean env — the exact "bats skip = pass" trap
@@ -144,6 +158,18 @@ _commit_consumer() {
 		echo "could not commit the scratch consumer"
 		return 1
 	}
+}
+
+@test "setup leaves none of git's repository-local variables set (#2664)" {
+	# Run inside a git hook, any one of these would aim this suite's git
+	# calls at the caller's repository.
+	local v
+	for v in $(git rev-parse --local-env-vars); do
+		if [ -n "${!v+set}" ]; then
+			echo "still set after setup: $v"
+			return 1
+		fi
+	done
 }
 
 @test "gate: covering test matching the NEW contract → rc=0, verified" {
