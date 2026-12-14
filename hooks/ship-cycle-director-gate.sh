@@ -35,7 +35,8 @@ set -euo pipefail
 #
 # Bypasses (both audit-logged to .claude/logs/ship-cycle-gate-skip.jsonl
 # with the bypassed command captured):
-#   - SHIP_CYCLE_GATE_SKIP=1 — emergency override
+#   - SHIP_CYCLE_GATE_SKIP=1 — emergency override, in the hook's environment
+#     OR as a leading assignment of the command itself (the usual form)
 #   - SKILL_WRAPPER=1 — sanctioned skill-internal invocation
 #
 # Fail-open chosen for: jq missing, malformed PreToolUse stdin, git failure.
@@ -86,6 +87,25 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>"$jq_err") || {
 if [ "${SHIP_CYCLE_GATE_SKIP:-0}" = "1" ]; then
 	_audit "SHIP_CYCLE_GATE_SKIP" "$CMD"
 	exit 0
+fi
+# (#2659) ...and the INLINE form, `SHIP_CYCLE_GATE_SKIP=1 git push …`, which is
+# how the bypass is actually passed. A PreToolUse hook runs with the session's
+# environment, never the command's, so the check above cannot see a prefix:
+# the documented bypass never worked (the consumer's ship-cycle-gate-skip.jsonl
+# stayed empty), and an owner-approved push was refused after skip-env-approval-
+# gate had already spent that call's one-time approval. Read through the same
+# helper as issue-before-code, lint-gate-bash and pre-merge-cr-comments-gate:
+# only the command's LEADING assignments count, and the helper writes the audit
+# row (reason included) to this same log.
+LIB_SENTINEL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/hook-inline-sentinel.sh"
+if [ -f "$LIB_SENTINEL" ]; then
+	# shellcheck source=../_lib/hook-inline-sentinel.sh
+	source "$LIB_SENTINEL"
+	if hook_inline_sentinel_check "SHIP_CYCLE_GATE_SKIP" "$CMD" "ship-cycle-director-gate"; then
+		exit 0
+	fi
+else
+	echo "ship-cycle-director-gate: WARN — $LIB_SENTINEL missing; an inline SHIP_CYCLE_GATE_SKIP=1 prefix cannot be honored" >&2
 fi
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
 	# Sanctioned but still logged so 'why didn't the gate fire' is answerable.
