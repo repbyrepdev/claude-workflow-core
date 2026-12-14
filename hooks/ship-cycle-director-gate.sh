@@ -33,10 +33,14 @@ set -euo pipefail
 # Refusal stderr ALWAYS quotes the literal directive:
 #   Run `.claude/skills/ship-pr-cycle/run.sh next` first.
 #
-# Bypasses (both audit-logged to .claude/logs/ship-cycle-gate-skip.jsonl
-# with the bypassed command captured):
-#   - SHIP_CYCLE_GATE_SKIP=1 — emergency override
-#   - SKILL_WRAPPER=1 — sanctioned skill-internal invocation
+# Bypasses (all audit-logged to .claude/logs/ship-cycle-gate-skip.jsonl):
+#   - SHIP_CYCLE_GATE_SKIP=1 — emergency override, either
+#       * as a LEADING assignment of the command itself (the usual form):
+#         row {ts,label,reason,cmd_preview} from _lib/hook-inline-sentinel.sh,
+#         the command cut to 200 characters; or
+#       * in the hook's own environment: row {ts,event,cmd} from _audit below,
+#         the whole command
+#   - SKILL_WRAPPER=1 — sanctioned skill-internal invocation: an _audit row
 #
 # Fail-open chosen for: jq missing, malformed PreToolUse stdin, git failure.
 # Rationale: a security-adjacent hook that fails CLOSED on infra glitches
@@ -87,6 +91,36 @@ if [ "${SHIP_CYCLE_GATE_SKIP:-0}" = "1" ]; then
 	_audit "SHIP_CYCLE_GATE_SKIP" "$CMD"
 	exit 0
 fi
+# (#2659) The INLINE form of SHIP_CYCLE_GATE_SKIP, `SHIP_CYCLE_GATE_SKIP=1
+# git push …`, which is how the bypass is actually passed. A PreToolUse hook
+# runs with the session's environment, never the command's, so the environment
+# check above cannot see a prefix: the documented bypass never worked (the
+# consumer's ship-cycle-gate-skip.jsonl stayed empty), and an owner-approved
+# push was refused after skip-env-approval-gate had already spent that call's
+# one-time approval. Read through the same helper as issue-before-code,
+# lint-gate-bash and pre-merge-cr-comments-gate: only an assignment among the
+# command's LEADING ones counts, read exactly as skip-env-approval-gate reads
+# them — never a token after the command word (even past a `;` or a newline),
+# nor one inside a quoted value — and the helper writes the audit row, reason
+# included, to this same log (the header lists both row shapes).
+# Only when the token appears at all, which keeps the helper off every other
+# Bash call. It runs here, before the category check, like the environment
+# form: the category check misses a push behind a quoted value with a space
+# (`X_REASON="a b" git push`), and an approved bypass must still be audited.
+case "$CMD" in
+*SHIP_CYCLE_GATE_SKIP=*)
+	LIB_SENTINEL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/hook-inline-sentinel.sh"
+	if [ -f "$LIB_SENTINEL" ]; then
+		# shellcheck source=../_lib/hook-inline-sentinel.sh
+		source "$LIB_SENTINEL"
+		if hook_inline_sentinel_check "SHIP_CYCLE_GATE_SKIP" "$CMD" "ship-cycle-director-gate"; then
+			exit 0
+		fi
+	else
+		echo "ship-cycle-director-gate: WARN — $LIB_SENTINEL missing; an inline SHIP_CYCLE_GATE_SKIP=1 prefix cannot be honored" >&2
+	fi
+	;;
+esac
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
 	# Sanctioned but still logged so 'why didn't the gate fire' is answerable.
 	_audit "SKILL_WRAPPER" "$CMD"
