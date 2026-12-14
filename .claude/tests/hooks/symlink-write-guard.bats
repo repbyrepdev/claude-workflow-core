@@ -946,3 +946,52 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_denied
 	assert_output_contains "newline"
 }
+
+# --- CodeRabbit in CI (#2669), round 4 ------------------------------------------------
+
+@test "a glob word with a QUOTED wildcard character is refused, not guessed at" {
+	# The hook sees the word without its quotes: 'links[ab]' is a directory
+	# name to the shell but a character class to the expansion, which found
+	# nothing, so the write through links[ab]/tool went unchecked.
+	mkdir -p "$CONS/links[ab]"
+	ln -s /usr/bin/env "$CONS/links[ab]/tool"
+	_bash "$CONS" "printf x > 'links[ab]'/*"
+	_denied
+	assert_output_contains "QUOTED"
+	_bash "$CONS" 'printf x > links\[ab\]/*'
+	_denied
+	_bash "$CONS" "printf x > 'links[ab]'/\$name"
+	_denied
+	# The same for a quoted * or ?, a brace, and beside an expansion.
+	_bash "$CONS" "printf x > 'a*b'/*"
+	_denied
+	_bash "$CONS" "echo x | tee 'a{b,c}'/x*"
+	_denied
+	_bash "$CONS" "printf x > \"\$X\"'[ab]'"
+	_denied
+}
+
+@test "...while quoted wildcards with no unquoted one are a literal path, and plain globs are as before" {
+	mkdir -p "$CONS/links[ab]" "$CONS/out[1]" "$CONS/my dir" "$CONS/links"
+	ln -s /usr/bin/env "$CONS/links[ab]/tool"
+	ln -s /usr/bin/env "$CONS/my dir/tool"
+	ln -s /usr/bin/not-a-real-tool-xyz "$CONS/links/tool"
+	: >"$CONS/out[1]/a.log"
+	# A literal is checked as the path it is, symlink and all.
+	_bash "$CONS" "printf x > 'links[ab]/tool'"
+	_denied
+	assert_output_contains "'/usr/bin' is on \$PATH"
+	_bash "$CONS" "printf x > 'links[ab]'/tool"
+	_denied
+	_bash "$CONS" "printf x > 'out[1]'/a.log"
+	_allowed
+	_bash "$CONS" "printf x > 'a*b'/x"
+	_allowed
+	# A plain glob, also beside a quoted part with no wildcard in it.
+	_bash "$CONS" 'printf x > links/[t]ool'
+	_denied
+	_bash "$CONS" "printf x > 'my dir'/*"
+	_denied
+	_bash "$CONS" 'printf x > out*/*.log'
+	_allowed
+}

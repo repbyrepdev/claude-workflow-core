@@ -36,6 +36,13 @@ set -u
 #                  expansion, a glob, a newline), an expansion shown as `*`
 #   X  text        a write target containing a newline (\n shown escaped,
 #                  an expansion as `*`)
+#   Q  text        a write target that is a pattern (as for G) and ALSO holds
+#                  a quoted wildcard character (* ? [ {), which the shell
+#                  takes as a plain character: `'links[ab]'/*`. The quotes are
+#                  gone from the text, so a caller cannot tell which of its
+#                  wildcards the shell expands, and refuses it (#2669). An
+#                  expansion is shown as `*`. Without an unquoted wildcard or
+#                  an expansion the word stays T, a literal path
 #   S  code        shell code hidden in a string, to be lexed in its own
 #                  right (newlines as \036): the operand of a shell's -c
 #                  (`bash -c`, `sh -lc`, also after sudo/xargs), `eval`'s
@@ -75,11 +82,14 @@ _SHELL_WRITE_TARGETS_AWK='
 # ---- word buffer: pieces, joined pairwise once ---------------------------
 function wreset(   k) {
 	for (k = 1; k <= wn; k++) delete wp[k]
-	wn = 0; wlen = 0; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1; wglob = 0
+	wn = 0; wlen = 0; wstarted = 0; wdyn = 0; wtil = 0; wqpos = -1; wglob = 0; wqglob = 0
 }
+# wglob: an UNQUOTED wildcard character; wqglob: a quoted one, a plain
+# character to the shell (see the Q record).
 function wadd(x, quoted) {
 	if (!wstarted && !quoted && x == "~") wtil = 1
 	if (quoted && wqpos < 0) wqpos = wlen
+	if (quoted && !wqglob && (index(x, "*") || index(x, "?") || index(x, "[") || index(x, "{"))) wqglob = 1
 	wp[++wn] = x; wlen += length(x); wstarted = 1
 }
 function wtext(   m, k) {
@@ -97,7 +107,7 @@ function emit_word(   t) {
 	if (!wstarted) return
 	t = wtext()
 	ntok++; tt[ntok] = "W"; tv[ntok] = t; tdyn[ntok] = wdyn; ttil[ntok] = wtil
-	tqp[ntok] = wqpos; tglob[ntok] = wglob
+	tqp[ntok] = wqpos; tglob[ntok] = wglob; tqglob[ntok] = wqglob
 	# Any quoting in the delimiter (single quotes, <<"EOF", <<\EOF) makes the
 	# body literal; unquoted, the body is expanded.
 	if (want_delim) { hd_n++; hd_delim[hd_n] = t; hd_dash[hd_n] = want_dash; hd_q[hd_n] = (wqpos >= 0); want_delim = 0 }
@@ -140,6 +150,7 @@ function push_sub(kind) {
 	nest++; fs[nest] = kind; fdep[nest] = 0
 	sw[nest] = wtext(); swst[nest] = wstarted; swdyn[nest] = wdyn
 	swtil[nest] = wtil; swqp[nest] = wqpos; swglob[nest] = wglob; swlen[nest] = wlen
+	swqg[nest] = wqglob
 	wreset()
 	ntok++; tt[ntok] = "O"; tv[ntok] = "<SUB"
 }
@@ -149,7 +160,7 @@ function pop_sub() {
 	wreset()
 	if (swst[nest]) { wp[1] = sw[nest]; wn = 1 }
 	wstarted = swst[nest]; wdyn = swdyn[nest]; wtil = swtil[nest]
-	wqpos = swqp[nest]; wglob = swglob[nest]; wlen = swlen[nest]
+	wqpos = swqp[nest]; wglob = swglob[nest]; wlen = swlen[nest]; wqglob = swqg[nest]
 	nest--
 }
 function radix(s, base,   i, v) {
@@ -457,17 +468,18 @@ function resolve(k, s,   r) {
 	return r
 }
 # A write target keeps its \034 markers (see the G record); a cd target and
-# the X text show them as *.
+# the X and Q texts show them as *.
 function out(kind, k, s,   r, pattern) {
 	r = resolve(k, s)
 	pattern = (tglob[k] || index(r, "\034") > 0)
-	if (kind == "C" || index(r, "\n") > 0) gsub(/\034/, "*", r)
+	if (kind == "C" || index(r, "\n") > 0 || (pattern && tqglob[k])) gsub(/\034/, "*", r)
 	if (index(r, "\n") > 0) {
 		gsub(/\n/, "\\n", r)
 		print ((kind == "C") ? "CU" : "X") "\t" r
 		return
 	}
 	if (kind == "C") { print (pattern ? "CU" : "C") "\t" r; return }
+	if (pattern && tqglob[k]) { print "Q\t" r; return }
 	print (pattern ? "G" : "T") "\t" r
 }
 # An uninitialised awk variable compares as 0, not -1: without this the very

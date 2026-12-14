@@ -156,6 +156,24 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 	_expect 'cat > "$TEST_TMP/.claude/scripts/x.sh"' "G | <DYN>/.claude/scripts/x.sh"
 }
 
+@test "a glob word holding a QUOTED wildcard character is Q, for the caller to refuse" {
+	# Once the quotes are gone a caller cannot tell which characters the
+	# shell expands: quoted, links[ab] is a name; unquoted, a character class
+	# (CodeRabbit, #2669).
+	_expect "printf x > 'links[ab]'/*" "Q | links[ab]/*"
+	_expect 'printf x > links\[ab\]/*' "Q | links[ab]/*"
+	_expect "printf x > 'a*b'/*" "Q | a*b/*"
+	_expect "echo x | tee \$'a?'/* 'a{b,c}'/x*" "$(printf 'Q | a?/*\nQ | a{b,c}/x*')"
+	# ...and next to an expansion, shown as *.
+	_expect "printf x > \"\$d\"'[x]'" "Q | *[x]"
+	# With no unquoted wildcard the word is a literal path, as before...
+	_expect "printf x > 'links[ab]'/x" "T | links[ab]/x"
+	_expect "printf x > 'a*b'/x" "T | a*b/x"
+	# ...and a glob beside a quoted plain part stays G; a cd target is not Q.
+	_expect "echo x | tee 'my dir'/* \"\$PWD\"/*.log" "$(printf 'G | my dir/*\nG | *.log')"
+	_expect "cd 'a[b]'/* && cd 'c*'" "$(printf 'CU | a[b]/*\nC | c*')"
+}
+
 @test "in a write target an expansion stays distinct from a glob; elsewhere it is *" {
 	# The caller expands a glob against the filesystem, but an expansion it
 	# cannot evaluate can name anything, so the two must not look alike

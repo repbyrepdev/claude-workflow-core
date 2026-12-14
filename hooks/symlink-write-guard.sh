@@ -65,7 +65,9 @@ set -uo pipefail
 #      links/tool -> /usr/bin/tool, `> links/*` counts. Installing a tool is
 #      a job for a package manager, not a redirect.
 #   A file-tool path containing a newline is refused outright: it cannot be
-#   checked as one path.
+#   checked as one path. So is a command target that holds a QUOTED wildcard
+#   character next to an unquoted one or an expansion (`'links[ab]'/*`):
+#   without its quotes the hook cannot tell which the shell expands.
 #
 # Relative targets are checked against the payload cwd AND every directory
 # the command cd's/pushd's to (a chained `cd a && cd b` included; a cd
@@ -412,6 +414,14 @@ B_EOF
 	"X	"*)
 		hook_deny "symlink-write-guard" "REFUSED: a write target contains a newline ('${_rec#X	}'), so this hook cannot check where it lands. Rewrite the path, or use the audited bypass."
 		;;
+	"Q	"*)
+		# The tokenizer strips the quotes, so the text alone cannot say which
+		# wildcard the shell expands: 'links[ab]'/* expanded here as a
+		# character class matched nothing, and the write through
+		# links[ab]/tool went unchecked (#2669). Refused, never guessed at.
+		hook_deny "symlink-write-guard" "REFUSED a write to '${_rec#Q	}' — it holds a QUOTED wildcard character (* ? [ {, a plain character to the shell) next to a wildcard or expansion that is not quoted, and with the quotes gone this hook cannot tell which the shell expands, so it cannot check where the write lands. Name the files without quoted wildcard characters, or use the audited bypass:
+  SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON=\"why\" <command>"
+		;;
 	"E	"*) _incomplete=1 ;;
 	"D	"*)
 		hook_deny "symlink-write-guard" "REFUSED: the command nests shell code (bash -c, eval, a heredoc fed to a shell) more than 3 levels deep, deeper than this hook follows, so it cannot check what the innermost level writes — failing closed. Flatten the command, or use the audited bypass."
@@ -449,7 +459,7 @@ damage surfaced much later.
 
 If this is a TEST FIXTURE: build it where .claude/{scripts,hooks,_lib} are
 real directories, e.g. under \$TEST_TMP. (A path written as the literal
-\"\\\$TEST_TMP/...\" is never refused: it cannot be resolved here.)
+\"\\\$TEST_TMP/...\" is never refused for a symlink: it cannot be resolved here.)
 
 If you really mean to change the production file: edit the real path the
 symlink points to ('$3'), so the change shows up in the diff.
