@@ -70,6 +70,18 @@ _scope_self=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || _scope_self=""
 # $PATH would satisfy this guard and then BE the scope predicate — an
 # external program deciding what the gate enforces. Requiring a shell
 # function means only the sourced library can satisfy it.
+# An auto-run suite runs INSIDE `git commit`, where git exports GIT_DIR,
+# GIT_INDEX_FILE and friends. A suite that builds a scratch repo (`git init`,
+# `git config` in a temp dir) then acts on THIS repository instead: on
+# 2026-12-14 that re-initialised a consumer repo and this one as bare and
+# rewrote a repo's user identity. So a suite runs with them cleared; the gate
+# keeps them for its own reads of the staged content.
+_run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
+	(
+		unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+		scripts/test.sh "$1"
+	)
+}
 if ! [ "$(type -t bats_in_scope 2>/dev/null)" = "function" ]; then
 	echo "bats-gate: ERROR: _lib/bats-scope.sh did not load — refusing to run with an unknown scope (an empty scope would pass every commit silently). Fix the plugin install." >&2
 	exit 2
@@ -192,7 +204,7 @@ check_sh_gate() {
 		# Same accept/refuse pattern as below.
 		if [ "${BATS_GATE_AUTORUN:-1}" = "1" ]; then
 			echo "bats-gate: $sh edited but no bats log yet — auto-running scripts/test.sh $matching_bats" >&2
-			if scripts/test.sh "$matching_bats" >&2; then
+			if _run_suite "$matching_bats" >&2; then
 				echo "bats-gate: auto-run completed for $sh (log seeded)" >&2
 				# CR PR #799 r3 MAJOR: defensively verify the log was
 				# actually written. A stub or partial auto-run can exit 0
@@ -254,7 +266,7 @@ check_sh_gate() {
 			# exists. Surface auto-run stderr if it fails.
 			local autorun_err
 			autorun_err=$(mktemp -t bats-gate-autorun.XXXXXX) || autorun_err=/dev/null
-			if scripts/test.sh "$matching_bats" >&2 2>"$autorun_err"; then
+			if _run_suite "$matching_bats" >&2 2>"$autorun_err"; then
 				# Re-check; auto-run should have added a matching entry.
 				now_s=$(date -u +%s)
 				cutoff_s=$((now_s - 3600))

@@ -227,3 +227,29 @@ echo hi'
 		return 1
 	}
 }
+
+# ---- an auto-run suite gets a clean git environment ------------------------
+
+@test "an auto-run suite does not inherit the hook's GIT_DIR or GIT_INDEX_FILE" {
+	# Inside `git commit`, git exports both. A suite that builds a scratch
+	# repo would then act on THIS one: on 2026-12-14 that re-initialised real
+	# repos as bare and rewrote a repo's user identity.
+	_stage hooks/thing.sh '#!/bin/bash
+set -u
+echo hi'
+	_stage .claude/tests/hooks/thing.bats '#!/usr/bin/env bats
+# covers: hooks/thing.sh
+@test "x" { true; }'
+	# A stub runner that records which git variables it received.
+	printf '%s\n' '#!/bin/bash' 'printf "%s %s\n" "${GIT_DIR-unset}" "${GIT_INDEX_FILE-unset}" >"$(dirname "$0")/../seen-env"' 'exit 0' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+	run bash -c 'cd "$1" && GIT_DIR="$1/.git" GIT_INDEX_FILE="$1/.git/index" BATS_GATE_AUTORUN=1 "$2"' _ "$WORK" "$GATE"
+	[ -f "$WORK/seen-env" ] || {
+		echo "the covering suite was not auto-run: $output"
+		return 1
+	}
+	[ "$(cat "$WORK/seen-env")" = "unset unset" ] || {
+		echo "the auto-run suite inherited: $(cat "$WORK/seen-env")"
+		return 1
+	}
+}
