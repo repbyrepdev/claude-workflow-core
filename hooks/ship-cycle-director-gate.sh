@@ -99,9 +99,10 @@ fi
 # push was refused after skip-env-approval-gate had already spent that call's
 # one-time approval. Read through the same helper as issue-before-code,
 # lint-gate-bash and pre-merge-cr-comments-gate: only an assignment among the
-# command's LEADING ones counts — not a token after the command word, a `;` or
-# a newline, nor one inside a quoted value — and the helper writes the audit
-# row, reason included, to this same log (the header lists both row shapes).
+# command's LEADING ones counts, read exactly as skip-env-approval-gate reads
+# them — never a token after the command word (even past a `;` or a newline),
+# nor one inside a quoted value — and the helper writes the audit row, reason
+# included, to this same log (the header lists both row shapes).
 # Only when the token appears at all, which keeps the helper off every other
 # Bash call. It runs here, before the category check, like the environment
 # form: the category check misses a push behind a quoted value with a space

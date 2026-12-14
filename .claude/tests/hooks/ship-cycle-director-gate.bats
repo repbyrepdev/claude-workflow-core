@@ -98,10 +98,17 @@ _gate() { # $1 = command, [$2 = env assignments for the HOOK's own environment]
 		_ "$G" "${2:-}" "$HOOK" "$p"
 }
 
+# $1 = status, $2 = output. The gate's own refusal is exit 2 AND its message:
+# bash also exits 2 on a syntax error, which must not pass for a refusal.
+_refused() {
+	[ "$1" -eq 2 ] || return 1
+	[[ $2 == *"BLOCKED by ship-cycle-director-gate"* ]] || return 1
+}
+
 @test "baseline: a push with no bypass is refused here (#2659)" {
 	_gate_repo
 	_gate "git push -u origin fix/v0.0.1/1-x"
-	[ "$status" -eq 2 ]
+	_refused "$status" "$output"
 }
 
 @test "an INLINE SHIP_CYCLE_GATE_SKIP=1 prefix is honoured and audited (#2659)" {
@@ -136,8 +143,9 @@ _gate() { # $1 = command, [$2 = env assignments for the HOOK's own environment]
 		'A=x"Y SHIP_CYCLE_GATE_SKIP=1 B=" git push origin fix/v0.0.1/1-x' \
 		'gh pr merge 5 --squash --body="SHIP_CYCLE_GATE_SKIP=1"'; do
 		_gate "$c"
-		[ "$status" -eq 2 ] || {
-			echo "honoured as a bypass (rc=$status): $c"
+		_refused "$status" "$output" || {
+			echo "not refused by the gate (rc=$status): $c"
+			echo "$output"
 			return 1
 		}
 	done
@@ -149,9 +157,22 @@ _gate() { # $1 = command, [$2 = env assignments for the HOOK's own environment]
 	# and a PreToolUse hook that times out does not block the call.
 	_gate_repo
 	_gate "git push origin fix/v0.0.1/1-x"$'\n'"true x'=\"'"
-	[ "$status" -eq 2 ] || return 1
+	_refused "$status" "$output" || return 1
 	_gate 'SHIP_CYCLE_GATE_SKIP="unclosed git push'
-	[ "$status" -eq 2 ]
+	_refused "$status" "$output"
+}
+
+@test "a skip after nothing but assignments and a ; or newline is honoured (#2659)" {
+	# `A=1; SHIP_CYCLE_GATE_SKIP=1 git push` puts the token on the push itself,
+	# and skip-env-approval-gate asks the owner for it. Refusing it here would
+	# spend that approval and still block the push: the bug this fixes.
+	_gate_repo
+	_gate "A=1; SHIP_CYCLE_GATE_SKIP=1 git push origin fix/v0.0.1/1-x"
+	[ "$status" -eq 0 ] || return 1
+	_gate "A=1"$'\n'"SHIP_CYCLE_GATE_SKIP=1 git push origin fix/v0.0.1/1-x"
+	[ "$status" -eq 0 ] || return 1
+	run jq -s 'length' "$G/.claude/logs/ship-cycle-gate-skip.jsonl"
+	[ "$output" = "2" ]
 }
 
 @test "an approved bypass with a quoted, spaced reason is honoured with that reason (#2659)" {

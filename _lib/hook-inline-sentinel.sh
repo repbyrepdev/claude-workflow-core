@@ -38,11 +38,16 @@ hook_inline_sentinel_check() {
 	# asks the owner to approve (its SKIP_RE): after an optional `export`, each
 	# word is NAME=VALUE followed by whitespace, VALUE being "…", '…' or a run
 	# with no whitespace or quote. So no token that gate never asked about is a
-	# bypass here (#2659). The hand-rolled parse this replaces honoured
-	# `git push origin X_SKIP=1`, a token after `;` or a newline, and one
-	# inside a quoted value, and looped forever on an unclosed quote: a hook
-	# that times out does not block the call. Each match consumes at least
-	# `X= `, so this walk always ends.
+	# bypass here (#2659). The walk ends at the first word that is not an
+	# assignment, so a token after a command never counts, even past `;` or a
+	# newline (`git push; X_SKIP=1 true`). One after nothing but assignments
+	# still does (`A=1; X_SKIP=1 git push`): the approval gate reads it as
+	# leading and asks for it, and refusing it here would spend the owner's
+	# approval and still block the call. The hand-rolled parse this replaces
+	# honoured `git push origin X_SKIP=1`, a token after a command and `;` or
+	# a newline, and one inside a quoted value, and looped forever on an
+	# unclosed quote: a hook that times out does not block the call. Each match
+	# consumes at least `X= `, so this walk always ends.
 	local assign_re='^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]"'\'']*)[[:space:]]+'
 	local found=0 reason="" rest ident value
 	rest="${cmd#"${cmd%%[![:space:]]*}"}"
