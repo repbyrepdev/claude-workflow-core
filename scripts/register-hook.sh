@@ -174,6 +174,24 @@ JQ
 	fi
 }
 
+# The "is this registration ours?" jq def (#2659) — shared with --unregister and
+# hooks/install-hooks.sh through the lib. Same lib-first / inline-fallback shape
+# as _progtoken_jq above, for the same reason.
+_owned_jq() {
+	if declare -f pcr_owned_jq >/dev/null 2>&1; then
+		pcr_owned_jq
+	else
+		cat <<'JQ'
+  def owned($ld; $rr):
+    (type == "string")
+    and (progpath as $p
+         | (($ld != "") and ($p | startswith($ld + "/")))
+           or ($p | test("/claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/[^/]+$"))
+           or (($rr != "") and ($p | startswith($rr + "/hooks/"))));
+JQ
+	fi
+}
+
 # --- Frontmatter parsing ---------------------------------------------
 
 # Reads first 15 lines of $1 and prints `event=X matcher=Y` (matcher
@@ -213,24 +231,64 @@ _parse_frontmatter() {
 	echo "matcher=$matcher"
 }
 
+# Is the repo we register FROM this plugin's own checkout? Physical paths on
+# both sides: git reports the real top level, and PLUGIN_ROOT may have been
+# reached through a symlink (/tmp vs /private/tmp on macOS).
+_is_plugin_checkout() {
+	[ -f "$PLUGIN_ROOT/.claude-plugin/plugin.json" ] || return 1
+	[ "$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" = "$(cd "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ]
+}
+
 _resolve_hook_command() {
 	# The command string baked into settings.json for this hook.
 	#
-	# (#2536) PREFER the version-agnostic launcher. The two fallbacks below both
-	# bake an ABSOLUTE, version-pinned path, which is what left 51 registrations
-	# pointing at a pruned cache version on the operator's machine — 404'ing
-	# after GC, and silently running a stale build before it. A launcher
-	# re-resolves the newest cache version containing this hook at RUN TIME, so
-	# a cache bump plus GC has nothing to dangle.
-	#
-	# Falls through to the prior behavior when no launcher exists (fresh install
-	# before install-hook-launchers.sh has run, or the lib failed to source):
-	# version-pinned is worse, but it is better than refusing to register.
+	# (#2536) PREFER the version-agnostic launcher. The fallbacks at the end
+	# bake an ABSOLUTE path, which is what left 51 registrations pointing at a
+	# pruned cache version on the operator's machine — 404'ing after GC, and
+	# silently running a stale build before it. A launcher re-resolves the
+	# newest cache version containing this hook at RUN TIME, so a cache bump
+	# plus GC has nothing to dangle.
 	local path=$1
 	# Separate `local`: a same-statement `base=${path##*/}` reads the OUTER
 	# `path`, not the one being assigned beside it (SC2318).
 	local base=${path##*/}
-	local launcher
+	local launcher rc=0
+	# (#2659) A hook of THIS plugin, registered from the plugin's own checkout,
+	# always goes through its launcher, written here when it is missing or
+	# stale. The fallback below used to register "$REPO_ROOT/hooks/<name>.sh"
+	# whenever no launcher existed yet, and a hook added since the launchers
+	# were last generated never has one: symlink-write-guard, task-queue-track,
+	# task-issue-reconcile and next-task-stop-nudge were all registered that
+	# way, so every session on the machine ran whatever branch that working copy
+	# had checked out. A launcher for a hook no released version ships yet fails
+	# open, with a warning, until the release reaches the cache, which is the
+	# honest state of an unreleased hook.
+	if _is_plugin_checkout; then
+		if ! declare -f pcr_ensure_launcher >/dev/null 2>&1; then
+			echo "register-hook.sh: _lib/plugin-cache-resolve.sh did not load — refusing to register $path by its checkout path" >&2
+			return 3
+		fi
+		pcr_launcher_current "$base" || rc=$?
+		case "$rc" in
+		0) ;;
+		1)
+			if [ "$DRY_RUN" = "1" ]; then
+				echo "  [dry-run] would write launcher $(pcr_launcher_path "$base")" >&2
+			elif ! pcr_write_launcher "$base" >/dev/null; then
+				echo "register-hook.sh: could not write the launcher for $base — refusing to register its checkout path instead" >&2
+				return 3
+			fi
+			;;
+		*)
+			echo "register-hook.sh: no launcher can be generated for '$base' — refusing to register it" >&2
+			return 2
+			;;
+		esac
+		pcr_launcher_path "$base"
+		return 0
+	fi
+	# Not the plugin's checkout (a consumer's own hook, or a test repo): keep the
+	# launcher when one exists for this basename, else the hook's own path.
 	if declare -f pcr_launcher_path >/dev/null 2>&1; then
 		launcher=$(pcr_launcher_path "$base")
 		if [ -x "$launcher" ]; then
@@ -238,8 +296,8 @@ _resolve_hook_command() {
 			return 0
 		fi
 	fi
-	# Uses $PLUGIN_CACHE_DIR env if set (test mode); otherwise falls back to
-	# $REPO_ROOT/$path (works during dev / when the consumer repo IS the plugin).
+	# Uses $PLUGIN_CACHE_DIR env if set (test mode); otherwise the hook's own
+	# path in the repo it was registered from.
 	if [ -n "${PLUGIN_CACHE_DIR:-}" ]; then
 		echo "$PLUGIN_CACHE_DIR/$path"
 	else
@@ -255,12 +313,23 @@ _resolve_hook_command() {
 _register_one() {
 	local settings_json=$1 event=$2 matcher=$3 command=$4
 	# Build the new hook object
-	local new_hook
+	local new_hook ldir="" prune='.'
 	new_hook=$(jq -n --arg cmd "$command" '{type:"command", command:$cmd}')
+	if declare -f pcr_launcher_dir >/dev/null 2>&1; then ldir=$(pcr_launcher_dir); fi
+	# (#2659) A hook whose `# matcher:` changed must not keep its old entry:
+	# drop this hook's own registrations under a DIFFERENT matcher in the same
+	# event first (pcr_prune_stale_jq says why), then upsert as before. Only for
+	# a command that is itself ours, so a consumer's own hook that shares a
+	# basename with a plugin hook never evicts the plugin's registration.
+	if declare -f pcr_prune_stale_jq >/dev/null 2>&1; then
+		prune="if (\$cmd | owned(\$ld; \$rr)) then ((\$cmd | progbasename) as \$base | ($(pcr_prune_stale_jq))) else . end"
+	fi
 	# Use jq to upsert: find existing matcher entry, append the hook
 	# (de-duplicated by command); if no matcher entry exists, create one.
 	printf '%s' "$settings_json" | jq \
-		--arg ev "$event" --arg mt "$matcher" --argjson nh "$new_hook" '
+		--arg ev "$event" --arg mt "$matcher" --argjson nh "$new_hook" \
+		--arg cmd "$command" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" \
+		"$(_progtoken_jq)$(_owned_jq)($prune)"' |
 		.hooks //= {} |
 		.hooks[$ev] //= [] |
 		# locate matcher entry by exact matcher string ("" === no matcher)
@@ -300,7 +369,7 @@ _unregister_one() {
 	# back to "<plugin>/hooks/<name>.sh" in dev / when the consumer IS the plugin,
 	# so registrations of that shape are ours. Keyed on PLUGIN_ROOT (BASH_SOURCE-
 	# derived), NEVER on REPO_ROOT — see the PLUGIN_ROOT note above.
-	printf '%s' "$settings_json" | jq --arg base "$base" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" "$(_progtoken_jq)"'
+	printf '%s' "$settings_json" | jq --arg base "$base" --arg ld "$ldir" --arg rr "$PLUGIN_ROOT" "$(_progtoken_jq)$(_owned_jq)"'
 		if (.hooks // {}) == {} then
 			.
 		else
@@ -313,23 +382,16 @@ _unregister_one() {
 					# object/has("hooks") check the migrate path uses (CR-in-CI #2540).
 					if (type == "object" and (.hooks | type) == "array")
 					then .hooks |= map(
-						if (.command | type) == "string"
+						# Drop the entry when its basename is the target AND its
+						# path is PLUGIN-OWNED: one of the three shapes `owned`
+						# accepts (pcr_owned_jq in the lib lists them).
+						# A bare `/hooks/` test is NOT sufficient (CR-in-CI #2540):
+						# it matches any third-party layout that happens to use a
+						# hooks/ dir — an operator'"'"'s own ~/their-tool/hooks/foo.sh
+						# — and this is a DESTRUCTIVE edit to their global
+						# settings.json.
+						if ((.command // null) | owned($ld; $rr))
 						   and ((.command | progbasename) == $base)
-						   # …AND the path is PLUGIN-OWNED. Two shapes qualify:
-						   #   1. under the version-agnostic launcher dir, or
-						   #   2. a legacy VERSION-PINNED plugin-cache path, i.e.
-						   #      …/claude-workflow-core/claude-workflow-core/<semver>/hooks/<name>.sh
-						   # A bare `/hooks/` test is NOT sufficient (CR-in-CI #2540): it
-						   # matches any third-party layout that happens to use a hooks/
-						   # dir — an operator'"'"'s own ~/their-tool/hooks/foo.sh — and this
-						   # is a DESTRUCTIVE edit to their global settings.json. Anchor
-						   # on the doubled plugin-cache segment + semver, the same shape
-						   # install-hook-launchers.sh migrates.
-						   #   3. this repo'"'"'s own hooks/ dir (the dev fallback).
-						   and ((.command | progpath) as $p
-						        | (($ld != "") and ($p | startswith($ld + "/")))
-						          or ($p | test("/claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/[^/]+$"))
-						          or (($rr != "") and ($p | startswith($rr + "/hooks/"))))
 						then empty else . end
 					)
 					else . end
@@ -525,7 +587,7 @@ for hook in "${HOOK_PATHS[@]}"; do
 	fm=$(_parse_frontmatter "$abs") || exit 2
 	event=$(printf '%s' "$fm" | grep '^event=' | sed 's/^event=//')
 	matcher=$(printf '%s' "$fm" | grep '^matcher=' | sed 's/^matcher=//')
-	command=$(_resolve_hook_command "$rel")
+	command=$(_resolve_hook_command "$rel") || exit $?
 	echo "  registering $rel → event=$event matcher=${matcher:-<none>} command=$command"
 	settings=$(_register_one "$settings" "$event" "$matcher" "$command")
 done

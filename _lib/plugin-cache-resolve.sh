@@ -253,3 +253,126 @@ LAUNCHER
 	)
 	printf '%s\n' "${tmpl//@@HOOK@@/$base}"
 }
+
+# pcr_launcher_current <hook_basename>
+#   rc 0 when <launcher-dir>/<base> exists, is an executable regular file, and
+#   holds exactly the body pcr_launcher_body emits today. rc 1 when it is
+#   missing, stale or not executable; rc 2 for a basename pcr_launcher_body
+#   refuses. The SAME comparison install-hook-launchers.sh --generate uses
+#   (both sides lose their trailing newline to $( )), so the two can never
+#   disagree about whether a launcher needs rewriting.
+pcr_launcher_current() {
+	local base=$1 want target
+	want=$(pcr_launcher_body "$base") || return 2
+	target=$(pcr_launcher_path "$base")
+	[ -f "$target" ] && [ -x "$target" ] || return 1
+	[ "$(cat "$target" 2>/dev/null)" = "$want" ]
+}
+
+# pcr_write_launcher <hook_basename>
+#   (Re)write that hook's launcher: the body goes to a mktemp file INSIDE the
+#   launcher dir (same filesystem, so the rename is atomic), is chmod'ed 755 and
+#   only then renamed over the target, so a hook firing mid-write runs the old
+#   launcher or the new one, never half of either. Prints the launcher path.
+#   rc 0 ok · 2 unsafe basename · 3 the dir, the temp file, the chmod or the
+#   rename failed (the target is untouched and no temp file is left behind).
+pcr_write_launcher() {
+	local base=$1 want dir target tmp
+	want=$(pcr_launcher_body "$base") || return 2
+	dir=$(pcr_launcher_dir)
+	target="$dir/$base"
+	mkdir -p "$dir" 2>/dev/null || {
+		echo "pcr_write_launcher: cannot create $dir" >&2
+		return 3
+	}
+	tmp=$(mktemp "$dir/.${base}.XXXXXX") || {
+		echo "pcr_write_launcher: mktemp failed in $dir" >&2
+		return 3
+	}
+	if ! printf '%s\n' "$want" >"$tmp"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: write failed for $target" >&2
+		return 3
+	fi
+	if ! chmod 755 "$tmp"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: chmod failed for $target" >&2
+		return 3
+	fi
+	if ! mv -f "$tmp" "$target"; then
+		rm -f "$tmp"
+		echo "pcr_write_launcher: rename failed for $target" >&2
+		return 3
+	fi
+	printf '%s\n' "$target"
+}
+
+# pcr_ensure_launcher <hook_basename>
+#   Print the hook's launcher path, writing the launcher first when it is
+#   missing or stale. Registration goes through this (#2659): a plugin hook
+#   registered while no launcher existed used to be written into settings.json
+#   as the CHECKOUT path (<plugin checkout>/hooks/<name>.sh), so every session
+#   on the machine ran whatever branch that working copy had checked out.
+#   rc as pcr_write_launcher; nothing is printed on failure.
+pcr_ensure_launcher() {
+	local base=$1 rc=0
+	pcr_launcher_current "$base" || rc=$?
+	case "$rc" in
+	0) ;;
+	1) pcr_write_launcher "$base" >/dev/null || return $? ;;
+	*) return "$rc" ;;
+	esac
+	pcr_launcher_path "$base"
+	printf '\n'
+}
+
+# pcr_owned_jq — the jq def `owned($ld; $rr)`: is this hook command one of the
+# plugin's own registrations? Use with pcr_progtoken_jq (it calls progpath).
+# Three shapes qualify, and nothing else: a bare basename match would also hit
+# an operator's own ~/tool/hooks/<same name>.sh (CR-in-CI #2540).
+#   1. under the version-agnostic launcher dir ($ld)
+#   2. a version-pinned plugin-cache path
+#      …/claude-workflow-core/claude-workflow-core/<semver>/hooks/<name>.sh
+#   3. the plugin checkout's own hooks/ dir ($rr/hooks/…, the old dev fallback)
+# Shared by register-hook.sh (--unregister, and the stale-matcher prune) and
+# hooks/install-hooks.sh, so what counts as "ours" cannot drift between them.
+pcr_owned_jq() {
+	cat <<'JQ'
+  def owned($ld; $rr):
+    (type == "string")
+    and (progpath as $p
+         | (($ld != "") and ($p | startswith($ld + "/")))
+           or ($p | test("/claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/[^/]+$"))
+           or (($rr != "") and ($p | startswith($rr + "/hooks/"))));
+JQ
+}
+
+# pcr_prune_stale_jq — the jq program behind a re-registration (#2659). Given
+# $ev, $mt, $base, $ld, $rr: drop every plugin-owned entry for hook $base in
+# event $ev whose group matcher is NOT $mt, then drop the groups that emptied.
+#
+# Why: both writers upsert by (event, matcher, command). When a release changes
+# a hook's `# matcher:` frontmatter, re-registering it ADDED an entry under the
+# new matcher and kept the old one, so the hook ran twice and still fired on
+# the tools the new matcher drops. #2660 gave symlink-write-guard a matcher;
+# its matcher-less registration kept it running on every Read, and
+# check-hook-ack-wiring reported the hook missing (it compares exact matchers).
+# Other events are left alone: a hook registered under a second event was put
+# there on purpose. Prepend pcr_progtoken_jq and pcr_owned_jq.
+pcr_prune_stale_jq() {
+	cat <<'JQ'
+  if ((.hooks // {}) | has($ev)) and ((.hooks[$ev] | type) == "array") then
+    .hooks[$ev] |= (
+      map(
+        if type == "object" and (.hooks | type) == "array" and ((.matcher // "") != $mt)
+        then (.hooks | length) as $n
+             | .hooks |= map(
+                 select((((.command // null) | owned($ld; $rr))
+                         and ((.command | progbasename) == $base)) | not))
+             # drop a group only when THIS prune emptied it; one that was
+             # already empty is somebody else's and stays as it was
+             | if $n > 0 and (.hooks | length) == 0 then empty else . end
+        else . end))
+  else . end
+JQ
+}

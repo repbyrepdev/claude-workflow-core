@@ -151,6 +151,13 @@ fi
 # Both fields, from whichever inspected tool sends them (an empty tool_name
 # is inspected rather than waved through: it may still carry either).
 CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // "" | if type == "string" then . else "" end')
+# A newline is refused while the path is still JSON: $( ) drops TRAILING
+# newlines, so `.../scripts/x<LF>` reached the check below as `.../scripts/x`
+# and the guard judged a different leaf than the one the tool writes — a
+# symlink named `x<LF>` beside a plain `x` went through (CR on consumer PR #1249).
+if printf '%s' "$PAYLOAD" | jq -e '(.tool_input.file_path // .tool_input.notebook_path // "") | type == "string" and test("\n")' >/dev/null 2>&1; then
+	hook_deny "symlink-write-guard" "REFUSED: the file path contains a newline, so this hook cannot check where it lands. Rewrite the path."
+fi
 FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input.notebook_path // "" | if type == "string" then . else "" end')
 CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""')
 [ -n "$CWD" ] || CWD=$PWD
@@ -555,15 +562,25 @@ _leaf_dest() { # $1 = a path that is a symlink
 _PATH_REAL=""
 _PATH_REAL_DONE=0
 _path_real() {
-	local d d_real old_ifs=$IFS
+	local d d_real rest
 	[ "$_PATH_REAL_DONE" = "0" ] || return 0
-	IFS=:
-	for d in $PATH; do
-		[ -n "$d" ] || continue
+	# Split PATH by hand, not with `for d in $PATH`: that drops empty entries,
+	# and it glob-expands the rest. An EMPTY entry (`::`, or a leading or
+	# trailing `:`) is the current directory, and a relative one is searched
+	# from it, so both resolve against the tool's cwd; skipping them let a
+	# write into a directory the shell searches through (CR on consumer PR #1249).
+	rest="$PATH:"
+	while [ -n "$rest" ]; do
+		d=${rest%%:*}
+		rest=${rest#*:}
+		case "$d" in
+		/*) ;;
+		"") d=$CWD ;;
+		*) d="$CWD/$d" ;;
+		esac
 		d_real=$(cd "$d" 2>/dev/null && pwd -P) || continue
 		_PATH_REAL="$_PATH_REAL$_nl$d_real"
 	done
-	IFS=$old_ifs
 	_PATH_REAL="$_PATH_REAL$_nl"
 	_PATH_REAL_DONE=1
 }
@@ -574,8 +591,15 @@ _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
 	# tool -> /usr/local/bin/tool, rewrites the binary while /repo itself is
 	# exempt. So the check is made where the write LANDS.
 	if [ -L "$dest" ]; then
-		dest=$(_leaf_dest "$dest") || return 0
 		via=$2
+		# No destination (a loop, or the link vanished before readlink): judge
+		# the link's own directory, never skip the check. Allowing there let a
+		# write go through unchecked into a PATH dir whose symlink was removed
+		# mid-check; for a loop, the write fails with ELOOP either way.
+		dest=$(_leaf_dest "$dest") || {
+			dest=$2
+			via=""
+		}
 	fi
 	t_dir=$(dirname "$dest")
 	# A missing directory cannot be written into by a redirect at all.

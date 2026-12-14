@@ -13,6 +13,8 @@ set -euo pipefail
 # Idempotent: skips consumers whose pinned_version == NEW; skips
 # consumers that already have an open auto:plugin-release-cascade
 # issue with this exact (NEW, OLD) pair (search via gh issue list).
+# Skips consumers whose repo GitHub reports as archived, or that no
+# longer resolve (deleted, renamed, not visible) — read live per run.
 #
 # Usage:
 #   scripts/cascade-to-consumers.sh                # cascade all consumers, version from plugin.json
@@ -24,14 +26,15 @@ set -euo pipefail
 #
 # Exit codes:
 #   0 — every targeted consumer had a cascade issue opened, skipped
-#       (already current OR existing-issue idempotency), or dry-runned
-#       cleanly
+#       (already current, existing-issue idempotency, or an archived /
+#       missing repo), or dry-runned cleanly
 #   2 — precondition error (consumers.yml/plugin.json missing, yq/jq/gh
 #       missing, schema invalid, --version not X.Y.Z, --consumer not
 #       found, unknown arg)
-#   3 — partial failure: at least one consumer's gh issue create OR gh
-#       issue list (idempotency check) failed; worst rc across all
-#       consumers, not last. Audit log records per-consumer status.
+#   3 — partial failure: at least one consumer's gh repo view (archive
+#       probe), gh issue create OR gh issue list (idempotency check)
+#       failed; worst rc across all consumers, not last. Audit log
+#       records per-consumer status.
 
 DRY_RUN=0
 VERSION_OVERRIDE=""
@@ -291,6 +294,7 @@ total=0
 created=0
 skipped_current=0
 skipped_exists=0
+skipped_inactive=0
 failed=0
 # r2 silent-failure-hunter HIGH: surface dedup activity in summary.
 # Counters track BOTH successful supersedes AND failed close-attempts
@@ -349,6 +353,54 @@ for ((i = 0; i < n; i++)); do
 		skipped_current=$((skipped_current + 1))
 		continue
 	fi
+
+	# (#2659) Skip a consumer that can no longer take an issue: an ARCHIVED repo
+	# is read-only (every write is HTTP 403) and a deleted, renamed or no longer
+	# visible one does not resolve at all. Both used to fail the cascade with
+	# rc 3 on every release: pricing-team-toolkit was archived, and each release
+	# logged "[FAIL] ... HTTP 403: Repository was archived so is read-only".
+	# The state is read from GitHub on each run rather than by deleting the
+	# entry from consumers.yml, so a repo that is unarchived or restored gets
+	# its cascades again with no edit here. Read-only, so --dry-run asks too.
+	# A probe that fails for any OTHER reason (network, auth, rate limit) is a
+	# failure, never a skip: a live consumer must not silently stop hearing
+	# about releases because GitHub was briefly unreachable.
+	: >"$yq_err"
+	repo_rc=0
+	repo_json=$(gh repo view "$repo" --json isArchived 2>"$yq_err") || repo_rc=$?
+	if [ "$repo_rc" -ne 0 ]; then
+		# GraphQL's own wording for a repo that does not resolve. Anchored on
+		# "to a repository": the transport error for a network outage is
+		# "Could not resolve host", which must stay a failure.
+		if grep -qi 'could not resolve to a repository' "$yq_err" 2>/dev/null; then
+			echo "[SKIP-MISSING] $name ($repo) — repository not found on GitHub; no cascade issue"
+			_log "$name" "$repo" "$old_ver" "skip-missing" "" "$(head -c 300 "$yq_err")"
+			skipped_inactive=$((skipped_inactive + 1))
+			continue
+		fi
+		echo "[FAIL] $name ($repo) — gh repo view failed (rc=$repo_rc):" >&2
+		cat "$yq_err" >&2
+		_log "$name" "$repo" "$old_ver" "fail-repo-probe" "" "$(cat "$yq_err")"
+		failed=$((failed + 1))
+		worst_rc=3
+		continue
+	fi
+	case "$(jq -r '.isArchived' <<<"$repo_json" 2>/dev/null)" in
+	true)
+		echo "[SKIP-ARCHIVED] $name ($repo) — repository is archived (read-only); no cascade issue"
+		_log "$name" "$repo" "$old_ver" "skip-archived"
+		skipped_inactive=$((skipped_inactive + 1))
+		continue
+		;;
+	false) ;;
+	*)
+		echo "[FAIL] $name ($repo) — gh repo view returned no isArchived field: $(printf '%s' "$repo_json" | head -c 200)" >&2
+		_log "$name" "$repo" "$old_ver" "fail-repo-probe" "" "unparsable gh repo view output"
+		failed=$((failed + 1))
+		worst_rc=3
+		continue
+		;;
+	esac
 
 	title="feat: refresh from plugin v$NEW_VER (was v$old_ver)"
 
@@ -534,6 +586,7 @@ echo "  total:           $total"
 echo "  created:         $created"
 echo "  skipped current: $skipped_current"
 echo "  skipped exists:  $skipped_exists"
+echo "  skipped archived or missing: $skipped_inactive"
 echo "  failed:          $failed"
 echo "  superseded:      $superseded"
 echo "  supersede fails: $supersede_failed"

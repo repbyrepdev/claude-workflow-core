@@ -72,6 +72,23 @@ else
 	echo "install-hooks: WARN: plugin-cache-resolve.sh not found in either layout — registrations will be version-pinned" >&2
 fi
 
+# (#2659) Is this installer running from the plugin itself (its source checkout
+# or a cache copy, both of which carry the manifest one level up)? Then every hook
+# it registers is a plugin hook, and goes through its launcher — never this
+# file's own path. The fallback below registered "$hook" whenever no launcher
+# existed yet, which in the source checkout is the WORKING COPY: every session
+# on the machine then ran whatever branch it had checked out.
+_IH_PLUGIN_DIR=0
+_IH_RR=""
+if [ -f "$SCRIPT_DIR/../.claude-plugin/plugin.json" ]; then
+	_IH_PLUGIN_DIR=1
+	_IH_RR=$(cd "$SCRIPT_DIR/.." && pwd)
+	if ! declare -f pcr_ensure_launcher >/dev/null 2>&1; then
+		echo "install-hooks: plugin-cache-resolve.sh did not load — refusing to register the plugin's hooks by their checkout paths" >&2
+		exit 1
+	fi
+fi
+
 # ---- preflight -----------------------------------------------------------
 
 [ -f "$USER_SETTINGS" ] || {
@@ -156,8 +173,18 @@ for hook in "$HOOKS_DIR"/*.sh; do
 	# cache had advanced to 0.34.121. A launcher re-resolves at RUN TIME instead.
 	# Falls back to $hook when no launcher is present (fresh install before
 	# install-hook-launchers.sh has run) — version-pinned, but registered.
+	# (#2659) From the plugin itself the launcher is REQUIRED: written now when
+	# missing or stale (outside the settings transaction, which is harmless —
+	# a launcher nothing references does nothing). Anywhere else (a consumer's
+	# own .claude/hooks/) an existing launcher is still preferred, else the
+	# hook's own path, as before.
 	_reg="$hook"
-	if declare -f pcr_launcher_path >/dev/null 2>&1; then
+	if [ "$_IH_PLUGIN_DIR" -eq 1 ]; then
+		if ! _reg=$(pcr_ensure_launcher "$base"); then
+			echo "install-hooks: could not write the launcher for $base — refusing to register its checkout path instead" >&2
+			exit 1
+		fi
+	elif declare -f pcr_launcher_path >/dev/null 2>&1; then
 		_cand=$(pcr_launcher_path "$base")
 		[ -x "$_cand" ] && _reg="$_cand"
 	fi
@@ -174,11 +201,37 @@ trap 'rm -f "$WORKING" "${WORKING}.next" 2>/dev/null || true' EXIT
 cp "$USER_SETTINGS" "$WORKING"
 
 NEW_COUNT=0
+PRUNED=0
 
 for i in "${!TGT_HOOK[@]}"; do
 	event="${TGT_EVENT[$i]}"
 	matcher="${TGT_MATCHER[$i]}"
 	hook="${TGT_HOOK[$i]}"
+
+	# (#2659) Drop this hook's own registrations under a DIFFERENT matcher in
+	# the same event before anything else, so a `# matcher:` change in a release
+	# replaces the old entry instead of running the hook twice (and still on
+	# the tools the new matcher drops). pcr_prune_stale_jq says why; it only
+	# ever touches plugin-owned commands, and only when $hook is one itself.
+	if declare -f pcr_prune_stale_jq >/dev/null 2>&1; then
+		_ih_ld=$(pcr_launcher_dir)
+		if ! jq --arg ev "$event" --arg mt "$matcher" --arg cmd "$hook" \
+			--arg ld "$_ih_ld" --arg rr "$_IH_RR" \
+			"$(pcr_progtoken_jq)$(pcr_owned_jq)"'
+			if ($cmd | owned($ld; $rr))
+			then (($cmd | progbasename) as $base | ('"$(pcr_prune_stale_jq)"'))
+			else . end' "$WORKING" >"$WORKING.next"; then
+			echo "install-hooks: pruning stale matchers for $(basename "$hook") failed — $USER_SETTINGS untouched" >&2
+			exit 1
+		fi
+		# Compare the JSON, not the bytes: jq re-indents the file on its first
+		# pass, and a byte compare would report that as a replacement.
+		if [ "$(jq -cS . "$WORKING")" != "$(jq -cS . "$WORKING.next")" ]; then
+			echo "~ replaced a registration of $(basename "$hook") under a stale matcher"
+			PRUNED=$((PRUNED + 1))
+		fi
+		mv "$WORKING.next" "$WORKING"
+	fi
 
 	# Idempotency check: is this exact (event, matcher, command) already there?
 	# Matcher-isolated: matcherless hooks ONLY match groups that ALSO have no
@@ -249,12 +302,12 @@ done
 
 # ---- atomic commit ------------------------------------------------------
 
-if [ "$NEW_COUNT" -gt 0 ]; then
+if [ "$NEW_COUNT" -gt 0 ] || [ "$PRUNED" -gt 0 ]; then
 	mv "$WORKING" "$USER_SETTINGS"
 	# Clear the cleanup trap so the EXIT handler can't delete the moved file.
 	trap - EXIT
 	echo
-	echo "install-hooks complete: $NEW_COUNT new registration(s)"
+	echo "install-hooks complete: $NEW_COUNT new registration(s), $PRUNED stale-matcher registration(s) replaced"
 else
 	rm -f "$WORKING"
 	trap - EXIT

@@ -466,3 +466,43 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 	[ "$status" -eq 2 ]
 	[[ $output == *"no '# event:' frontmatter"* ]]
 }
+
+# --- a hook whose matcher changed (#2659) ---------------------------------
+
+@test "re-registering after a matcher change REPLACES the stale entry in that event (#2659)" {
+	# symlink-write-guard was registered before #2660 gave it a `# matcher:`.
+	# Re-registering added the matcher entry and KEPT the matcher-less one, so
+	# the guard still ran on every Read, and check-hook-ack-wiring (which
+	# compares exact matchers) kept reporting the wiring incomplete.
+	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
+	printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"%s"},{"type":"command","command":"/opt/other/symlink-write-guard.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' \
+		"$l" "$l" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" hooks/symlink-write-guard.sh
+	[ "$status" -eq 0 ] || return 1
+	# one PreToolUse registration of ours, under the frontmatter matcher
+	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(any(.hooks[]?; .command == $l)) | .matcher // "<none>"] | join(",")' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "Bash|Monitor|mcp__terminal__run_in_terminal|Write|Edit|MultiEdit|NotebookEdit" ] || return 1
+	# a third-party hook that merely shares the name is not ours: kept
+	run jq -r '[.hooks.PreToolUse[] | .hooks[]? | .command | select(startswith("/opt/other/"))] | length' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "1" ] || return 1
+	# a registration under ANOTHER event was put there on purpose: kept
+	run jq -r '.hooks.Stop[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$l" ]
+}
+
+@test "a consumer's own hook that shares a plugin hook's name never evicts the plugin's entry (#2659)" {
+	local l="$PLUGIN_LAUNCHER_DIR/real-hook.sh"
+	printf '{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$l" >"$CLAUDE_SETTINGS_FILE"
+	mkdir -p "$TEST_TMP/consumer/hooks"
+	printf '#!/bin/bash\n# event: PreToolUse\n# matcher: Bash\nexit 0\n' >"$TEST_TMP/consumer/hooks/real-hook.sh"
+	chmod +x "$TEST_TMP/consumer/hooks/real-hook.sh"
+	(cd "$TEST_TMP/consumer" && git init -q) || return 1
+	run bash -c 'cd "$1" && "$2" hooks/real-hook.sh' _ "$TEST_TMP/consumer" "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	# git reports the PHYSICAL top level (/private/var/... on macOS)
+	local c
+	c=$(cd "$TEST_TMP/consumer" && pwd -P) || return 1
+	# the plugin-owned Edit entry survives beside the consumer's Bash entry
+	run jq -r '[.hooks.PreToolUse[] | "\(.matcher)=\(.hooks[0].command)"] | join(" ")' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "Edit=$l Bash=$c/hooks/real-hook.sh" ]
+}
