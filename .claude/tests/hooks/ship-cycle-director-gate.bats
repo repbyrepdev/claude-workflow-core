@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
-# covers: hooks/ship-cycle-director-gate.sh
+# covers: hooks/ship-cycle-director-gate.sh _lib/hook-inline-sentinel.sh
 #
-# Tests for _cmd_starts_with regex (v0.27.0 #173 Layer 4).
-# Exercises the bash-regex helper directly via a local copy of the
-# function definition.
+# Two kinds of test. The first exercise the _cmd_starts_with regex
+# (v0.27.0 #173 Layer 4) through a local copy of the function. The rest
+# (#2659) run the real gate end to end, including the inline-bypass parse in
+# _lib/hook-inline-sentinel.sh that it shares with three other gates.
 
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/ship-cycle-director-gate.sh"
@@ -72,9 +73,12 @@ _cmd_starts_with() {
 # it from the command: until #2659 it only checked its environment, the
 # documented bypass never worked, and an owner-approved push was refused.
 
-_gate_repo() { # a repo on a pipeline branch with no cycle state: push is refused
+_gate_repo() { # a repo with no cycle state, so the gate refuses a push
 	G="$BATS_TEST_TMPDIR/repo"
 	mkdir -p "$G"
+	# The gate reads _lib/phase-graduation.sh from the repo, else from a plugin
+	# cache; link this tree's _lib so the test needs no cache on the machine.
+	ln -s "$(cd "${BATS_TEST_DIRNAME}/../../../_lib" && pwd)" "$G/_lib"
 	git -C "$G" init -q
 	git -C "$G" config user.email t@t
 	git -C "$G" config user.name t
@@ -87,8 +91,10 @@ _gate_repo() { # a repo on a pipeline branch with no cycle state: push is refuse
 _gate() { # $1 = command, [$2 = env assignments for the HOOK's own environment]
 	local p
 	p=$(jq -nc --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}')
-	# env -u: an override in the environment running the suite must not leak in
-	run bash -c 'cd "$1" && env -u SHIP_CYCLE_GATE_SKIP -u SKILL_WRAPPER $2 bash "$3" <<<"$4"' \
+	# env -u: an override in the environment running the suite must not leak in.
+	# perl's alarm: a gate that hangs is a FAILED test (rc 142), not a stuck run
+	# — and in production a hook that times out does not block the call.
+	run bash -c 'cd "$1" && env -u SHIP_CYCLE_GATE_SKIP -u SKILL_WRAPPER $2 perl -e "alarm 20; exec @ARGV" bash "$3" <<<"$4"' \
 		_ "$G" "${2:-}" "$HOOK" "$p"
 }
 
@@ -116,9 +122,47 @@ _gate() { # $1 = command, [$2 = env assignments for the HOOK's own environment]
 }
 
 @test "the token anywhere but the leading assignments is NOT a bypass (#2659)" {
+	# skip-env-approval-gate asks for the owner's approval only for a LEADING
+	# assignment, so a token honoured anywhere else would skip the gate with no
+	# approval. The old parse took each of these as a bypass.
 	_gate_repo
-	# a push whose ARGUMENTS carry the token: not a leading assignment
-	_gate "git push -u origin fix/v0.0.1/1-x -o SHIP_CYCLE_GATE_SKIP=1"
-	[ "$status" -eq 2 ] || return 1
+	local c
+	for c in \
+		"git push -u origin fix/v0.0.1/1-x -o SHIP_CYCLE_GATE_SKIP=1" \
+		"git push origin SHIP_CYCLE_GATE_SKIP=1" \
+		"git push origin fix/v0.0.1/1-x; SHIP_CYCLE_GATE_SKIP=1 true" \
+		"git push origin fix/v0.0.1/1-x"$'\n'"SHIP_CYCLE_GATE_SKIP=1" \
+		'FOO="x SHIP_CYCLE_GATE_SKIP=1" git push origin fix/v0.0.1/1-x' \
+		'A=x"Y SHIP_CYCLE_GATE_SKIP=1 B=" git push origin fix/v0.0.1/1-x' \
+		'gh pr merge 5 --squash --body="SHIP_CYCLE_GATE_SKIP=1"'; do
+		_gate "$c"
+		[ "$status" -eq 2 ] || {
+			echo "honoured as a bypass (rc=$status): $c"
+			return 1
+		}
+	done
 	[ ! -e "$G/.claude/logs/ship-cycle-gate-skip.jsonl" ]
+}
+
+@test "an unclosed quote in a would-be assignment cannot hang the gate (#2659)" {
+	# The parse never advanced past `x'="'` and looped until the hook timed out,
+	# and a PreToolUse hook that times out does not block the call.
+	_gate_repo
+	_gate "git push origin fix/v0.0.1/1-x"$'\n'"true x'=\"'"
+	[ "$status" -eq 2 ] || return 1
+	_gate 'SHIP_CYCLE_GATE_SKIP="unclosed git push'
+	[ "$status" -eq 2 ]
+}
+
+@test "an approved bypass with a quoted, spaced reason is honoured with that reason (#2659)" {
+	# The approval gate accepts '…' and "…" values in the leading assignments,
+	# so a reason with spaces in either quote style must keep working, and
+	# reach the audit row whole.
+	_gate_repo
+	_gate "SHIP_CYCLE_GATE_SKIP_REASON='owner approved' SHIP_CYCLE_GATE_SKIP=1 git push origin fix/v0.0.1/1-x"
+	[ "$status" -eq 0 ] || return 1
+	_gate 'export SHIP_CYCLE_GATE_SKIP=1 SHIP_CYCLE_GATE_SKIP_REASON="per call" && git push origin fix/v0.0.1/1-x'
+	[ "$status" -eq 0 ] || return 1
+	run jq -sr 'map(.reason) | join("|")' "$G/.claude/logs/ship-cycle-gate-skip.jsonl"
+	[ "$output" = "owner approved|per call" ]
 }
