@@ -38,6 +38,7 @@ setup() {
 		cp "$REPO/_lib/resolve-plugin-helper.sh" _lib/
 		cp "$REPO/_lib/phase05-dedupe.sh" _lib/
 		cp "$REPO/_lib/phase05-auth-summary.sh" _lib/
+		cp "$REPO/_lib/review-base.sh" _lib/
 		# Stub: agent selection (diff-aware scoping is not under test here).
 		printf '#!/bin/bash\necho code-reviewer\n' >hooks/list-phase1-agents.sh
 		# Stub: the Copilot CLI helper — emits whatever the test staged.

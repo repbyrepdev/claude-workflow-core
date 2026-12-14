@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/meta-bootstrap.sh
+# covers: scripts/meta-bootstrap.sh _lib/git-hooks-dir.sh
 
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
@@ -15,6 +15,9 @@ teardown() {
 	cd /tmp
 	if [ -n "${TEST_TMP:-}" ] && [ -d "$TEST_TMP" ] && [[ $TEST_TMP == */meta-bootstrap-fb.* ]]; then
 		rm -rf "$TEST_TMP"
+	fi
+	if [ -n "${SHARED:-}" ] && [ -d "$SHARED" ] && [[ $SHARED == */meta-bootstrap-fb-shared.* ]]; then
+		rm -rf "$SHARED"
 	fi
 }
 
@@ -237,4 +240,110 @@ YAML
 	# assertion — meta-bootstrap.sh never emits "not yet wired", so it could never
 	# fail. The success-path assertion below is the meaningful check.
 	[[ $output == *"all manifest rules pass"* ]]
+}
+
+# --- #2667: Rule 4 asks git where the hooks live ---
+#
+# A main checkout at $TEST_TMP/main on a convention branch with a stub
+# pre-commit hook where `pre-commit install` puts it, plus a linked worktree
+# at $TEST_TMP/wt on its own convention branch. In the worktree `.git` is a
+# FILE, and git reads hooks from the main repo's common dir.
+_repo_with_worktree() {
+	git init -q "$TEST_TMP/main" || return 1
+	git -C "$TEST_TMP/main" -c user.email=t@t -c user.name=t commit --allow-empty -q -m init || return 1
+	git -C "$TEST_TMP/main" checkout -q -b feat/v0.1.0/999-test-slug || return 1
+	mkdir -p "$TEST_TMP/main/.git/hooks" || return 1
+	printf '#!/bin/sh\n' >"$TEST_TMP/main/.git/hooks/pre-commit" || return 1
+	chmod +x "$TEST_TMP/main/.git/hooks/pre-commit" || return 1
+	git -C "$TEST_TMP/main" worktree add -q -b feat/v0.1.0/998-worktree-slug "$TEST_TMP/wt" || return 1
+	# The shape under test: without it these tests prove nothing.
+	[ -f "$TEST_TMP/wt/.git" ]
+}
+
+@test "feature-branch in a linked worktree finds the hook in the common hooks dir (#2667)" {
+	_repo_with_worktree || return 1
+	cd "$TEST_TMP/wt" || return 1
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[[ $output != *"pre-commit hook not installed"* ]] || return 1
+	# gh is stripped from PATH, so a clean run is PARTIAL with rc 0.
+	[ "$status" -eq 0 ]
+}
+
+@test "feature-branch in a linked worktree still fails when the common hooks dir has no hook (#2667)" {
+	_repo_with_worktree || return 1
+	rm -f "$TEST_TMP/main/.git/hooks/pre-commit"
+	local hooks
+	hooks="$(cd "$TEST_TMP/main/.git/hooks" && pwd -P)" || return 1
+	cd "$TEST_TMP/wt" || return 1
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || return 1
+	# Names the file git would run, not the worktree's nonexistent .git/hooks.
+	[[ $output == *"pre-commit hook not installed ($hooks/pre-commit missing)"* ]]
+}
+
+@test "feature-branch honors core.hooksPath: a hook only in the configured dir counts (#2667)" {
+	_minimal_repo || return 1
+	rm -f .git/hooks/pre-commit
+	mkdir -p .githooks
+	printf '#!/bin/sh\n' >.githooks/pre-commit
+	chmod +x .githooks/pre-commit
+	git config core.hooksPath .githooks
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[[ $output != *"pre-commit hook not installed"* ]] || return 1
+	[ "$status" -eq 0 ]
+}
+
+@test "feature-branch honors core.hooksPath: a hook git will not run does not count (#2667)" {
+	_minimal_repo || return 1
+	# .git/hooks/pre-commit exists, but core.hooksPath sends git elsewhere.
+	mkdir -p .githooks
+	git config core.hooksPath .githooks
+	local hooks
+	hooks="$(cd .githooks && pwd -P)" || return 1
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"pre-commit hook not installed ($hooks/pre-commit missing)"* ]] || return 1
+	# `pre-commit install` refuses while core.hooksPath is set; the fix says so.
+	[[ $output == *"core.hooksPath is set, so pre-commit install refuses"* ]]
+}
+
+@test "feature-branch: a pre-commit in a hooks dir outside the repo does not count (#2667)" {
+	# A global or system core.hooksPath names a dir every repo shares. A
+	# pre-commit there is that dir's, not this repo's installed hook.
+	_minimal_repo || return 1
+	SHARED=$(mktemp -d -t meta-bootstrap-fb-shared.XXXXXX) || return 1
+	printf '#!/bin/sh\n' >"$SHARED/pre-commit"
+	chmod +x "$SHARED/pre-commit"
+	# The env form of `git -c core.hooksPath=...`.
+	run env PATH="/usr/bin:/bin" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+		"GIT_CONFIG_VALUE_0=$SHARED" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || {
+		echo "a shared dir's pre-commit passed as this repo's (rc $status): $output"
+		return 1
+	}
+	[[ $output == *"git runs this repo's hooks from $SHARED, outside this repository"* ]] || return 1
+	[[ $output == *"git config --show-origin --get core.hooksPath"* ]]
+}
+
+# --- #2667: no-issue work has no work-branch form; say where it goes ---
+
+@test "feature-branch on a scratch branch spells out the no-issue path (#2667)" {
+	_minimal_repo || return 1
+	git branch -m statusline-payload-tap
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"branch name not per convention: statusline-payload-tap"* ]] || return 1
+	[[ $output == *"scratch branch (no <type>/ prefix)"* ]] || return 1
+	[[ $output == *"[no-issue: <reason>]"* ]]
+}
+
+@test "feature-branch on a <type>/vX.Y.Z/<slug> branch (no issue number) spells out the no-issue path (#2667)" {
+	# The consumer's PR #1226 shape: a type prefix claims an issue, so this is
+	# malformed, and the operator needs the same guidance as on a scratch name.
+	_minimal_repo || return 1
+	git branch -m chore/v4.33.0/statusline-payload-tap
+	run env PATH="/usr/bin:/bin" "$SCRIPT" --target feature-branch
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"branch name not per convention: chore/v4.33.0/statusline-payload-tap"* ]] || return 1
+	[[ $output == *"scratch branch (no <type>/ prefix)"* ]]
 }

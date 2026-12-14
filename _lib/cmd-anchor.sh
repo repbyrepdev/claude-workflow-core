@@ -1,4 +1,5 @@
 #!/bin/bash
+# set-u: opt-out — sourced library; options are the caller's (see #748 below).
 # auto-register: false
 # v4.28-W4 (#677): canonical command-anchor regex shared across hooks.
 # v4.28-W4 #748: removed `set -euo pipefail` from this lib — sourcing

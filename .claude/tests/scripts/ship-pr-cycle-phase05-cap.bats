@@ -297,6 +297,42 @@ _seed_cover() { # $1 = sha, $2 = covers_count, $3 = source (default phase0.5)
 	esac
 }
 
+@test "a row whose status is EMPTY is undeterminable, not a clean 0" {
+	# `.status // "?"` keeps "" (// replaces only null and false), and jq -r
+	# prints it as an empty line, which the command substitution strips when
+	# it is the sha's last row. As the ONLY row the sha then read as having
+	# no rows at all; after a skip row it read as skip-only. Both are a clean
+	# 0, which let an unreadable round satisfy the cap by contributing
+	# nothing. A status ending in a newline lost its last line the same way.
+	local case_
+	cd "$TEST_TMP" || return 1
+	export PHASE05_ROUND_CAP=1
+	for case_ in only last-after-a-skip; do
+		rm -f "$P05_LOG" "$AUDIT" "$STATE_DIR/$SHA.json"
+		_seed_stage_phase05
+		_seed_p05_round "$SHA_PREV" 4
+		_seed_cover "$SHA_PREV" 4
+		if [ "$case_" = last-after-a-skip ]; then
+			printf '{"ts":"2026-01-01T00:00:00Z","sha":"%s","phase":"0.5","agent":"<all>","findings":0,"status":"skipped-diff-too-large"}\n' \
+				"$SHA_PREV2" >>"$P05_LOG"
+		fi
+		printf '{"ts":"2026-01-01T00:00:00Z","sha":"%s","phase":"0.5","agent":"code-reviewer","findings":3,"status":""}\n' \
+			"$SHA_PREV2" >>"$P05_LOG"
+		run bash "$SCRIPT" next
+		[ "$status" -eq 2 ] || {
+			echo "$case_: an empty-status row let the branch graduate (rc $status): $output"
+			return 1
+		}
+		case "$output" in
+		*UNDETERMINABLE*"${SHA_PREV2:0:7}"*) ;;
+		*)
+			echo "$case_: the empty-status sha was not named undeterminable: $output"
+			return 1
+			;;
+		esac
+	done
+}
+
 @test "at the cap with NO findings at all, it refuses rather than graduating" {
 	# All-zero at the cap means the panels errored or never ran. Silence is
 	# not coverage, and this is the door an errored pipeline would otherwise

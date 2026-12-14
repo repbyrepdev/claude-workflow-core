@@ -70,11 +70,13 @@ cd "$REPO_ROOT"
 
 _log() { echo "[install-hooks] $*" >&2; }
 
-# Worktree-safe hook dir: git rev-parse --git-path resolves the per-
-# worktree hooks dir (.git/hooks for plain clones, .git/worktrees/<name>/
-# hooks for `git worktree add` checkouts, .git/modules/<name>/hooks for
-# submodules). Avoid the ../../ hardcode that Phase 1 code-reviewer
-# flagged (#47 sub-issue 1 r1).
+# Worktree-safe hook dir: git rev-parse --git-path resolves the dir git
+# actually reads hooks from (.git/hooks for plain clones; the main repo's
+# COMMON dir for `git worktree add` checkouts, since worktrees share hooks;
+# .git/modules/<name>/hooks for submodules; core.hooksPath when set). The
+# answer is relative to the cwd unless absolute, and this script has cd'd to
+# REPO_ROOT. Avoid the ../../ hardcode that Phase 1 code-reviewer flagged
+# (#47 sub-issue 1 r1).
 HOOKS_DIR=$(git rev-parse --git-path hooks)
 
 # --- 1. pre-commit framework hooks --------------------------------------

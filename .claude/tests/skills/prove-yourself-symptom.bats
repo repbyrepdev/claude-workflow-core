@@ -62,6 +62,16 @@ _base_args() {
 --cited-files scripts/thing.sh --retest-cmd 'bash scripts/thing.sh' --retest-rc 0"
 }
 
+# (#2665) audit / check-commit look only at THIS branch's records. A
+# hand-written fixture claims to be one with the branch stamp the recorder
+# writes; without it the record is another cycle's and is not examined, so
+# a test of how a forged record is judged would pass without judging it.
+_this_branch() {
+	local f="$1" br
+	br=$(git -C "$WORK" symbolic-ref --short HEAD) || return 1
+	jq --arg b "$br" '. + {branch: $b}' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
 # ---- the claim is a DIFFERENCE -------------------------------------------
 
 @test "#2643: a genuine differential is CONFIRMED and recorded" {
@@ -807,6 +817,7 @@ _base_args() {
                   "retest_verified":true,"retest_actual_rc":0,
                   "symptom_verified":true}}
 JSON
+	_this_branch "$sd/forged-abc123.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[ "$status" -eq 0 ] || {
 		echo "audit failed: $output"
@@ -913,6 +924,7 @@ JSON
  "decision_data":{"reason":"t","dogfood_cmd":"true","dogfood_output":"o","dogfood_rc":0,
                   "external_authority":"a"}}
 JSON
+	_this_branch "$sd/rej-zzz999.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[[ $output == *"unproven (no symptom differential): 0"* ]] || {
 		echo "a rejection was counted as an unproven fix: $output"
@@ -993,6 +1005,49 @@ JSON
 		--symptom-cmd 'bash scripts/thing.sh' --symptom-baseline-rc 1 --symptom-fixed-rc 0"
 	[ "$status" -eq 0 ] || {
 		echo "a clean sha was blocked by the reconciliation guard: $output"
+		return 1
+	}
+}
+
+@test "#2665: a Phase 0.5 SKIP row does not make the stage undeterminable" {
+	# The consumer's v4.33.0 release: the diff carried re-encrypted .enc
+	# files, the prefilter skipped it as too large, and every
+	# `record-fix --source phase1` was refused with "could not determine
+	# which stage" — the owner approved PROVE_SOURCE_CHECK_SKIP=1 twice.
+	# REAL rows: the codex prefilter's size-guard skip and a
+	# hooks/review-log.sh phase-1 row.
+	_make_fix
+	mkdir -p "$WORK/.claude/logs" "$WORK/.claude/review-log"
+	local sha
+	sha=$(git -C "$WORK" rev-parse HEAD)
+	printf '{"ts":"2026-12-13T20:00:00Z","sha":"%s","phase":"0.5","cli":"codex","agent":"<all>","findings":0,"status":"skipped-diff-too-large","diff_bytes":250000,"max_bytes":102400}\n' \
+		"$sha" >"$WORK/.claude/logs/phase0.5-run.jsonl"
+	printf '{"ts":"2026-12-13T20:05:00Z","sha":"%s","phase":1,"round":1,"agent":"code-reviewer","findings":2,"status":"ok","diff_hash":"x"}\n' \
+		"$sha" >"$WORK/.claude/review-log/$sha.jsonl"
+
+	run bash -c "cd '$WORK' && '$RUN' record-fix --source phase1 --confidence 8 \
+		--finding-id t --finding-text t --fix-summary t \
+		--cited-files scripts/thing.sh --retest-cmd 'bash scripts/thing.sh' --retest-rc 0"
+	[ "$status" -eq 0 ] || {
+		echo "a phase1 record was refused on a sha whose prefilter skipped: $output"
+		return 1
+	}
+	case "$output" in *"could not determine which stage"*)
+		echo "recorded, but only after the undeterminable-stage path ran: $output"
+		return 1
+		;;
+	esac
+	# And the skip did not become a vouch for phase0.5: the same sha still
+	# refuses a record that claims Phase 0.5 found something.
+	run bash -c "cd '$WORK' && '$RUN' record-fix --source phase0.5 --confidence 8 \
+		--finding-id t2 --finding-text t2 --fix-summary t \
+		--cited-files scripts/thing.sh --retest-cmd 'bash scripts/thing.sh' --retest-rc 0"
+	[ "$status" -ne 0 ] || {
+		echo "a phase0.5 record was accepted on a sha where only phase1 found anything: $output"
+		return 1
+	}
+	[[ $output == *"SOURCE/STAGE MISMATCH"* ]] || {
+		echo "refused, but not as a source/stage mismatch: $output"
 		return 1
 	}
 }
@@ -1359,6 +1414,7 @@ JSON
                   "symptom_baseline_rc":"bad-a",
                   "symptom_fixed_rc":"bad-b"}}
 JSON
+	_this_branch "$sd/forged-types.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[ "$status" -eq 0 ] || {
 		echo "audit failed: $output"
@@ -1407,6 +1463,7 @@ JSON
                   "symptom_verified":true,"symptom_cmd":"false",
                   "symptom_baseline_rc":-1,"symptom_fixed_rc":0.5}}
 JSON
+	_this_branch "$sd/forged-rcs.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[ "$status" -eq 0 ] || {
 		echo "audit exited $status: $output"
@@ -1434,6 +1491,7 @@ JSON
                   "symptom_verified":true,"symptom_cmd":"false",
                   "symptom_baseline_rc":9999,"symptom_fixed_rc":256}}
 JSON
+	_this_branch "$sd/forged-high.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[ "$status" -eq 0 ] || {
 		echo "audit exited $status: $output"
@@ -1459,6 +1517,7 @@ JSON
                   "symptom_verified":true,"symptom_cmd":"false",
                   "symptom_baseline_rc":255,"symptom_fixed_rc":0}}
 JSON
+	_this_branch "$sd/edge-255.json" || return 1
 	run bash -c "cd '$WORK' && '$RUN' audit"
 	[ "$status" -eq 0 ] || {
 		echo "audit exited $status: $output"

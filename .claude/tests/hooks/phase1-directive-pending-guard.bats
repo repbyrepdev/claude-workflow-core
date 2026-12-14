@@ -705,6 +705,44 @@ HASH64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	[ "$rc" = allow ]
 }
 
+@test "#2535: a QUOTED absolute approval path containing SPACES is ALLOWED" {
+	# skip-env-approval-gate prints `touch "$APPROVAL_FILE"`, an absolute path
+	# under the repo root. The prefix class excluded spaces even inside the
+	# quotes, so a repo under e.g. "My Projects" got the deadlock back while
+	# the relative form of the same file was admitted.
+	_setup_pending_repo
+	local c="touch \"$TDIR/My Projects/repo/.claude/.session-state/skip-approvals/$HASH64.txt\""
+	rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+	[ "$rc" = allow ] || {
+		echo "the quoted spaced path was refused (got $rc): $c"
+		return 1
+	}
+	rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+	[ "$rc" = allow ] || {
+		echo "the lib-independent escape refused the quoted spaced path (got $rc)"
+		return 1
+	}
+}
+
+@test "#2535: a spaced approval path is still EXACTLY ONE argument" {
+	# The space is only admissible INSIDE quotes. Unquoted, it splits the path
+	# into two touch targets; a trailing word after the closing quote is a
+	# second target; an unterminated quote is not one argument at all (the
+	# old `"?…"?` pair admitted that last one, spaces or not).
+	_setup_pending_repo
+	local seg=".claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in \
+		"touch $TDIR/My Projects/repo/$seg" \
+		"touch \"$TDIR/My Projects/repo/$seg\" /tmp/evil.txt" \
+		"touch \"$TDIR/repo/$seg"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "expected deny for: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
 @test "#2535: a NON-hash approval basename is DENIED (only sha256 names)" {
 	# skip-env-approval-gate keys on sha256("$SKIP_VAR|$CMD"), so nothing but a
 	# 64-hex name is a real approval file. A loose name is not the sanctioned form.
@@ -758,6 +796,50 @@ HASH64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
 		[ "$rc" = deny ] || {
 			echo "expected deny for: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
+@test "#2535: an approval path that EXPANDS is DENIED, quoted or bare (#2659)" {
+	# zsh — the Bash tool's shell here — evaluates `${(e)…}`, and the string it
+	# evaluates is assembled from parts that never spell `$(`: `${(#):-36}` is
+	# the character `$`. So the launder screen calls this clean, and a path
+	# class that admits `$ { } ( )` let `git commit` run while a directive is
+	# pending. The bare form never needs a space. Only the guard's DECISION is
+	# tested; nothing here evaluates the payload.
+	_setup_pending_repo
+	local seg=".claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in \
+		"touch \"/\${(e)\${:-\${(#):-36}(git commit -am x)}}/$seg\"" \
+		"touch /\${(e)\${:-\${(#):-36}(git\${IFS}commit\${IFS}-am\${IFS}x)}}/$seg"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "expected deny for: $c (got $rc)"
+			return 1
+		}
+		rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = deny ] || {
+			echo "the lib-independent escape admitted: $c (got $rc)"
+			return 1
+		}
+	done
+}
+
+@test "#2535: plain quoted and bare absolute approval touches stay ALLOWED (#2659)" {
+	# The other side of the character restriction: the gate's own
+	# `touch "$APPROVAL_FILE"`, and the same path unquoted, still pass.
+	_setup_pending_repo
+	local f="$TDIR/.claude/.session-state/skip-approvals/$HASH64.txt" c
+	for c in "touch \"$f\"" "touch $f"; do
+		rc=$(_run_guard "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = allow ] || {
+			echo "expected allow for: $c (got $rc)"
+			return 1
+		}
+		rc=$(_run_guard_no_lib "$(jq -nc --arg c "$c" '{tool_name:"Bash",tool_input:{command:$c}}')")
+		[ "$rc" = allow ] || {
+			echo "the lib-independent escape refused: $c (got $rc)"
 			return 1
 		}
 	done

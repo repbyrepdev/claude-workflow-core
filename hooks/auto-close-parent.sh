@@ -1,4 +1,6 @@
 #!/bin/bash
+set -euo pipefail
+# auto-register: false
 # v4.5.E (#389): local equivalent of .github/workflows/auto-close-parent.yml.
 # When a sub-issue is closed, check if its parent epic has any remaining
 # open sub-issues; if none, auto-close the parent.
@@ -20,7 +22,6 @@
 #   * Paginates sub-issues up to 100 (warn + skip close on hasNextPage,
 #     safe no-op on truncated state — parent stays open, never falsely
 #     closed). Upgrade to real pagination if any epic approaches the cap.
-set -euo pipefail
 
 # v4.7.F (#413): respect mode toggle via the safe reader.
 _REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
@@ -73,7 +74,7 @@ fi
 
 # v4.5 Phase 2 round 2 (CR): strict numeric validation of PARENT_NUM
 # before using it in gh issue close. Mirror the OPEN_SUBS check below.
-if ! [[ "$PARENT_NUM" =~ ^[0-9]+$ ]]; then
+if ! [[ $PARENT_NUM =~ ^[0-9]+$ ]]; then
 	echo "ERROR: parent number for #$NUMBER is not numeric: '$PARENT_NUM'" >&2
 	exit 2
 fi
@@ -125,7 +126,7 @@ OPEN_SUBS=$(echo "$SUBS_RESP" | jq -r '[.data.repository.issue.subIssues.nodes[]
 # Strict numeric validation — never let garbage fall into a `-gt 0` test
 # where suppressed errors could make the "greater than 0" branch look false
 # and trigger a destructive close.
-if ! [[ "$OPEN_SUBS" =~ ^[0-9]+$ ]]; then
+if ! [[ $OPEN_SUBS =~ ^[0-9]+$ ]]; then
 	echo "ERROR: sub-issue count for #$PARENT_NUM is not numeric: '$OPEN_SUBS'" >&2
 	exit 2
 fi

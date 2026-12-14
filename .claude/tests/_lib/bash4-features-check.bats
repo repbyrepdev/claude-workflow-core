@@ -24,6 +24,10 @@ _chk() {
 	bash4_features_check_content "fixture.sh" "$1"
 }
 
+# assert_output_contains / assert_output_lacks: .claude/tests/assert.bash
+# (#2631 — a bare [[ ]] cannot fail on bash 3.2).
+load ../assert
+
 @test "safe shebang (#!/usr/bin/env bash) exempts even declare -A" {
 	run _chk $'#!/usr/bin/env bash\ndeclare -A m=()'
 	[ "$status" -eq 0 ] || return 1
@@ -195,6 +199,58 @@ _chk() {
 	[[ $output == *"nameref"* ]] || return 1
 	run _chk $'#!/bin/bash\nf() { local -i n=5; echo "$n"; }'
 	[ "$status" -eq 0 ]
+}
+
+@test "a bash-4 flag in a LATER option cluster flags: -r -A, -x -g, -r -n (plex_arr_media_stack#1199)" {
+	# The -A/-g/-n rules only read the FIRST cluster after the builtin, so
+	# one harmless flag in front (`declare -r -A m`) walked past all three.
+	# Every line below is an `invalid option` error on bash 3.2.
+	local c
+	for c in 'declare -r -A m' 'typeset -i -A m' 'declare +x -A m' 'f() { local -r -A m; }'; do
+		run _chk "#!/bin/bash"$'\n'"$c"
+		[ "$status" -eq 1 ] || {
+			echo "not flagged: $c"
+			return 1
+		}
+		assert_output_contains "declare -A" || return 1
+	done
+	for c in 'declare -x -g v=1' 'typeset -r -g v=1' 'f() { local -x -g v=1; }'; do
+		run _chk "#!/bin/bash"$'\n'"$c"
+		[ "$status" -eq 1 ] || {
+			echo "not flagged: $c"
+			return 1
+		}
+		assert_output_contains "declare -g" || return 1
+	done
+	for c in 'declare -r -n ref=x' 'f() { local -r -n ref=$1; }' 'typeset -x -rn ref=x'; do
+		run _chk "#!/bin/bash"$'\n'"$c"
+		[ "$status" -eq 1 ] || {
+			echo "not flagged: $c"
+			return 1
+		}
+		assert_output_contains "nameref" || return 1
+	done
+}
+
+@test "local -A and local -g flag like their declare forms (plex_arr_media_stack#1199)" {
+	# `local` takes declare's options; bash 5 accepts both, 3.2 rejects
+	# both as invalid options. Only the -n rule listed `local` before.
+	run _chk $'#!/bin/bash\nf() { local -A m; }'
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "declare -A" || return 1
+	run _chk $'#!/bin/bash\nf() { local -g v=1; }'
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "declare -g"
+}
+
+@test "later-cluster scan adds no false positives: flag letters as names or inside values (plex_arr_media_stack#1199)" {
+	# Only a contiguous run of option words after the builtin is read. A
+	# variable that happens to be named A/g/n, flag text inside a quoted
+	# value, and option-looking array elements all stay clean — each of
+	# these parses and runs on bash 3.2.
+	run _chk $'#!/bin/bash\ndeclare -r A=1\ndeclare -x g=1\ntypeset -i -r A\ndeclare -r msg="use -A, -g or -n"\necho "declare -r -A m"\nf() { local -r n=1; local -a opts=(-n -g -A); }'
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ]
 }
 
 @test "negative subscript arr[-1] flags while positional-default stays clean (#2645 new)" {

@@ -9,6 +9,10 @@
 # - No .pre-commit-config / no cache dir → silent pass
 # - SESSION_START_CONSUMER_PIN_SKIP=1 → silent
 # - Non-semver cache subdirs filtered out by the regex
+# - (#2664) The pin is read by the shared plugin_pin_locate, in every repo:
+#   URL form it accepts; a plugin entry whose rev: it cannot locate is reported
+
+load ../assert
 
 setup() {
 	SCRIPT="${BATS_TEST_DIRNAME}/../../../hooks/session-start-consumer-pin-staleness.sh"
@@ -50,6 +54,27 @@ _make_cache() {
 	[ "$status" -eq 0 ]
 	[[ $output == *"pins claude-workflow-core v0.34.40 but v0.34.49 is installed"* ]] || return 1
 	[[ $output == *"Refresh"* ]]
+}
+
+@test "stale pin advice names the newest release's refresh command, which moves the rev itself (#2664)" {
+	# refresh-from-source.sh now moves the .pre-commit-config rev with the
+	# files, so the advice is that one command, run from the newest release.
+	_write_config_pinning "v0.34.40"
+	_make_cache 0.34.40 0.34.49
+	mkdir -p "$CACHE_DIR/0.34.49/scripts"
+	printf '#!/bin/bash\nexit 0\n' >"$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh"
+	chmod +x "$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh"
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"'$CACHE_DIR/0.34.49/scripts/refresh-from-source.sh' --consumer-path '$TEST_TMP'"* ]] || return 1
+	[[ $output != *"then bump"* ]] || return 1
+	# Both paths are shell-quoted, so the command pastes as printed even
+	# from a directory whose name holds a quote.
+	mkdir -p "$TEST_TMP/it's here"
+	_write_config_pinning "v0.34.40" "$TEST_TMP/it's here/.pre-commit-config.yaml"
+	SESSION_START_CONSUMER_PIN_CONFIG="$TEST_TMP/it's here/.pre-commit-config.yaml" run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "--consumer-path '$TEST_TMP/it'\\''s here'"
 }
 
 @test "up-to-date (rev == cache max) → silent + exit 0 (#2280)" {
@@ -117,15 +142,44 @@ _make_cache() {
 	[ -z "$output" ]
 }
 
-@test "unpinned claude-workflow-core block + later pinned repo → silent (#2280)" {
+@test "unpinned claude-workflow-core block + later pinned repo → the rev is reported unreadable, never leaked (#2280, #2664)" {
 	# Regression for the awk cross-block rev leak: the claude-workflow-core
 	# block has no rev:; the following pre-commit-hooks block does. The hook
-	# must NOT grab v4.0.0 for claude-workflow-core.
+	# must NOT grab v4.0.0 for claude-workflow-core. (#2664) Nor may it stay
+	# silent: the entry names the plugin, and refresh-from-source.sh refuses to
+	# move a pin it cannot locate, so the operator is told why.
 	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    hooks:\n      - id: bash-safety\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: v4.0.0\n' >"$CONFIG"
 	_make_cache 0.34.49
 	run bash "$SCRIPT"
-	[ "$status" -eq 0 ]
-	[ -z "$output" ]
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "4.0.0" || return 1
+	assert_output_contains "rev: line could not be located"
+}
+
+@test "a quoted or commented repo: URL is the plugin too, so a stale pin warns (#2664)" {
+	# The shared reader (_lib/resolve-plugin-pin.sh) is the one refresh-from-
+	# source.sh moves the pin with: what it reads, this check reads.
+	printf 'repos:\n  - repo: "https://github.com/repbyrepdev/claude-workflow-core"  # the plugin\n    rev: v0.34.40\n' >"$CONFIG"
+	_make_cache 0.34.49
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "pins claude-workflow-core v0.34.40 but v0.34.49 is installed"
+}
+
+@test "an SSH-form repo: URL is the plugin too (#2664)" {
+	printf 'repos:\n  - repo: git@github.com:repbyrepdev/claude-workflow-core.git\n    rev: v0.34.40\n' >"$CONFIG"
+	_make_cache 0.34.49
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "pins claude-workflow-core v0.34.40 but v0.34.49 is installed"
+}
+
+@test "a flow-style plugin entry is reported, not skipped as unpinned (#2664)" {
+	printf 'repos:\n  - {repo: https://github.com/repbyrepdev/claude-workflow-core, rev: v0.34.40, hooks: [{id: bash-safety}]}\n' >"$CONFIG"
+	_make_cache 0.34.49
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "rev: line could not be located"
 }
 
 @test "fork repo (...claude-workflow-core-fork) → NOT matched, silent (#2280)" {

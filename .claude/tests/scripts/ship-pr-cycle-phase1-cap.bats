@@ -18,6 +18,8 @@
 # REAL _lib/phase1-round-coverage.sh.
 # shellcheck disable=SC2030,SC2031
 
+load ../review-base-fixture
+
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
 	SCRIPT="${REPO_ROOT}/scripts/ship-pr-cycle.sh"
@@ -618,6 +620,29 @@ SHIM
 		return 1
 		;;
 	esac
+}
+
+@test "#2665: rounds logged on a commit already merged to origin/main are not this branch's" {
+	# After a squash merge + rebase onto origin/main a stale local main puts
+	# the squash commit inside `main..HEAD`, so its rounds counted against
+	# this branch's cap. The branch starts at the merge-base with origin/main.
+	review_base_fixture "$TEST_TMP/rb" || return 1
+	ROOT="$RB_REPO"
+	SHA=$(git -C "$ROOT" rev-parse HEAD)
+	STATE_DIR="$ROOT/.claude/.session-state/ship-cycle"
+	mkdir -p "$STATE_DIR" "$ROOT/.claude/hooks" "$ROOT/.claude/_lib" "$ROOT/.claude/review-log" "$ROOT/.claude/audit"
+	cp "$TEST_TMP/.claude/hooks/phase1-scaler.sh" "$ROOT/.claude/hooks/"
+	cp "$TEST_TMP/.claude/_lib/phase-graduation.sh" "$ROOT/.claude/_lib/"
+	_seed_stage_phase1
+	_seed_rounds "$RB_MB" 1 2 0
+	cd "$ROOT" || return 1
+	export STUB_ROUNDS=3
+	run bash "$SCRIPT" status
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"P1 cap:      0/3"* ]] || {
+		echo "the merged PR's rounds were counted against this branch: $output"
+		return 1
+	}
 }
 
 # The phase-0.5 round-cap tests live in ship-pr-cycle-phase05-cap.bats —

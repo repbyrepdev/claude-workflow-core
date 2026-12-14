@@ -485,6 +485,39 @@ _stock_cache_hook() {
 	[ "$output" = "ran-0.34.108" ] || return 1
 }
 
+@test "pcr_newest_complete SKIPS a version where the hook path is a DIRECTORY" {
+	# -x alone does not mean "runnable file": a directory with its search bit
+	# set passes it, which is every directory mkdir makes. The probe stopped on
+	# the newer version below and the launcher then exec'd a directory.
+	mkdir -p "$PLUGIN_CACHE_ROOT/0.9.5/hooks" "$PLUGIN_CACHE_ROOT/0.10.0/hooks/x.sh"
+	touch "$PLUGIN_CACHE_ROOT/0.9.5/hooks/x.sh"
+	chmod +x "$PLUGIN_CACHE_ROOT/0.9.5/hooks/x.sh"
+	. "$LIB"
+	run pcr_newest_complete "$PLUGIN_CACHE_ROOT" hooks/x.sh
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == */0.9.5 ]] || {
+		echo "resolved to a version whose hooks/x.sh is a directory: $output"
+		return 1
+	}
+}
+
+@test "generated launcher also skips a DIRECTORY named like its hook and falls back" {
+	# The launcher carries its own copy of the probe (it cannot source the lib),
+	# so the same directory case is pinned here separately.
+	mkdir -p "$CR/0.34.121/hooks/demo.sh" # newer, a directory
+	printf '#!/usr/bin/env bash\necho ran-0.34.108\n' >"$CR/0.34.108/hooks/demo.sh"
+	chmod +x "$CR/0.34.108/hooks/demo.sh"
+	. "$LIB"
+	pcr_launcher_body demo.sh >"$TEST_TMP/demo.sh"
+	chmod +x "$TEST_TMP/demo.sh"
+	run "$TEST_TMP/demo.sh"
+	[ "$status" -eq 0 ] || {
+		echo "the launcher exec'd the directory instead of falling back (rc $status): $output"
+		return 1
+	}
+	[ "$output" = "ran-0.34.108" ] || return 1
+}
+
 @test "pcr_newest_complete returns rc 1 when no version satisfies the probe" {
 	mkdir -p "$PLUGIN_CACHE_ROOT/0.9.5/hooks"
 	. "$LIB"

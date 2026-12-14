@@ -8,6 +8,8 @@
 # SOURCED_FOR_TEST so the function is exercised in isolation. Contract: WARN on
 # orphans, NEVER block (always rc 0), respect the skip env + an absent detector.
 
+load ../review-base-fixture
+
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/pre-push-pipeline-gate.sh"
 	[ -f "$HOOK" ]
@@ -546,4 +548,31 @@ _GRAD_LIB="${BATS_TEST_DIRNAME}/../../../_lib/phase-graduation.sh"
 	[ "$status" -eq 1 ]                                # blocks the push: no review log for c2 ⇒ FAILED=1
 	[[ $output == *"no review log for"* ]] || return 1 # reached the log walk ⇒ survived the probe
 	[[ $output != *"force-push detected"* ]]           # fast-forward is NOT a force-push
+}
+
+@test "#2665: _base_ref is the fork point, not the tip of an origin/main that moved on" {
+	# `git diff origin/main..<sha>` is a TREE compare: once origin/main gains
+	# a commit the branch has not rebased onto, the diff also carries that
+	# commit's inverse — more LOC (more rounds) and check 5 demanding bats
+	# passes for main's own scripts. The scope is the merge-base.
+	review_base_fixture "$TMP/rb" || return 1
+	(
+		cd "$RB_REPO" &&
+			git checkout -q --detach origin/main &&
+			printf 'z\n' >z.txt &&
+			git add -A &&
+			git commit -qm 'main moves on' &&
+			git push -q origin HEAD:main &&
+			git fetch -q origin &&
+			git checkout -q feat/b
+	) || return 1
+	cd "$RB_REPO" || return 1
+	run _base_ref HEAD
+	[ "$status" -eq 0 ] || return 1
+	local files
+	files=$(_diff_files "$output" HEAD | tr '\n' ' ')
+	[ "$files" = "b.txt " ] || {
+		echo "push scope from '$output' was '$files' — z.txt is origin/main's, not this branch's"
+		return 1
+	}
 }

@@ -88,6 +88,13 @@ if [ -n "$PLUGIN_LIB" ] && [ -f "$PLUGIN_LIB/resolve-plugin-helper.sh" ]; then
 		# shellcheck source=../_lib/cr-phase2-coverage.sh
 		. "$PLUGIN_LIB/cr-phase2-coverage.sh"
 	fi
+	# (#2665) review-scope SSOT: where this branch's commits start (see
+	# _review_base). Absent → the local $BASE_BRANCH, the pre-#2665 scope.
+	if [ -r "$PLUGIN_LIB/review-base.sh" ]; then
+		# shellcheck source=../_lib/review-base.sh
+		. "$PLUGIN_LIB/review-base.sh" ||
+			echo "ship-pr-cycle: WARN: review-base.sh source returned non-zero — branch scope falls back to the local $BASE_BRANCH" >&2
+	fi
 	# v0.34.122 (#2535): the phase-1 sibling of the coverage SSOT above —
 	# provides phase1_round_has_unapplied_findings + _summary, used by the
 	# phase1 re-arm site to avoid re-arming the directive marker while the
@@ -1263,7 +1270,7 @@ _phase2_branch_run_count() {
 		return 0
 	fi
 	local p2runs_err_file p2runs_rc=0 branch_shas branch_shas_rc=0
-	local branch_shas_err_file branch_shas_err=""
+	local branch_shas_err_file branch_shas_err="" base
 	# #2354: resolve the branch commit list fail-LOUD too (mirror the
 	# head_sha + jq fail-closed idiom). The cap counts CR-CLI runs whose
 	# recorded short .sha prefixes ANY branch commit, so a silently-swallowed
@@ -1271,15 +1278,19 @@ _phase2_branch_run_count() {
 	# EMPTY commit set → every run filtered out → p2runs=0, vacuously
 	# (mis)driving the cap. Capture rc AND stderr so the diagnostic surfaces
 	# git's own message.
+	# (#2665) From _review_base, as the phase-1 count is (_p1_branch_shas):
+	# with a stale local main, `$BASE_BRANCH..HEAD` held an already-merged
+	# PR's commits, and their CR-CLI runs were spent against this branch.
+	base=$(_review_base)
 	branch_shas_err_file=$(mktemp -t ship-cycle-p2-revshas-err.XXXXXX) ||
 		scm_fail "mktemp for phase2 round-cap rev-list stderr failed"
-	branch_shas=$(git rev-list "$BASE_BRANCH..HEAD" 2>"$branch_shas_err_file") || branch_shas_rc=$?
+	branch_shas=$(git rev-list "$base..HEAD" 2>"$branch_shas_err_file") || branch_shas_rc=$?
 	if [ -s "$branch_shas_err_file" ]; then
 		branch_shas_err=$(cat "$branch_shas_err_file")
 	fi
 	rm -f "$branch_shas_err_file"
 	if [ "$branch_shas_rc" -ne 0 ]; then
-		echo "ship-pr-cycle: ERROR: phase2 round-cap — git rev-list \"$BASE_BRANCH..HEAD\" failed (rc=$branch_shas_rc): ${branch_shas_err:-<no stderr>}; cannot count this-branch CR-CLI runs (is $BASE_BRANCH a local ref?)" >&2
+		echo "ship-pr-cycle: ERROR: phase2 round-cap — git rev-list \"$base..HEAD\" failed (rc=$branch_shas_rc): ${branch_shas_err:-<no stderr>}; cannot count this-branch CR-CLI runs (is $BASE_BRANCH a local ref?)" >&2
 		return 2
 	fi
 	p2runs_err_file=$(mktemp -t ship-cycle-p2runs-err.XXXXXX) ||
@@ -1312,20 +1323,36 @@ _phase2_branch_run_count() {
 	printf '%s\n' "$p2runs"
 }
 
+_review_base() {
+	# (#2665) The revision this branch's commits start after. After a squash
+	# merge + rebase onto origin/main, a stale local main put the merged
+	# PR's commits inside `$BASE_BRANCH..HEAD`: their review rounds counted
+	# against this branch's cap, and an empty branch read as "1 commit
+	# ahead". _lib/review-base.sh resolves the merge-base with the freshest
+	# ref; it echoes $BASE_BRANCH itself wherever that is already exact or
+	# nothing resolves, so the rev-list diagnostics below still name it.
+	if [ -n "$BASE_BRANCH" ] && [ "$(type -t review_base_rev 2>/dev/null)" = "function" ]; then
+		review_base_rev "$BASE_BRANCH"
+	else
+		printf '%s\n' "$BASE_BRANCH"
+	fi
+}
+
 _p1_branch_shas() {
 	# #2575 (r1 simplifier #2): the ONE loud branch-commit enumeration the
 	# phase-1 counter AND the cap gate's coverage walk both consume — the
 	# fail-LOUD contract (#2354 class) must not exist in divergent copies.
 	# Echoes newest-first full shas. git failure is rc 2 with stderr, never
 	# a silent empty set (which would vacuously satisfy or bypass the cap).
-	local shas rc=0 err_file err=""
+	local shas rc=0 err_file err="" base
+	base=$(_review_base)
 	err_file=$(mktemp -t ship-cycle-p1-revshas-err.XXXXXX) ||
 		scm_fail "mktemp for phase1 rev-list stderr failed"
-	shas=$(git rev-list "$BASE_BRANCH..HEAD" 2>"$err_file") || rc=$?
+	shas=$(git rev-list "$base..HEAD" 2>"$err_file") || rc=$?
 	[ -s "$err_file" ] && err=$(cat "$err_file")
 	rm -f "$err_file"
 	if [ "$rc" -ne 0 ]; then
-		echo "ship-pr-cycle: ERROR: phase1 round-cap — git rev-list \"$BASE_BRANCH..HEAD\" failed (rc=$rc): ${err:-<no stderr>}; cannot enumerate this-branch commits (is $BASE_BRANCH a local ref?)" >&2
+		echo "ship-pr-cycle: ERROR: phase1 round-cap — git rev-list \"$base..HEAD\" failed (rc=$rc): ${err:-<no stderr>}; cannot enumerate this-branch commits (is $BASE_BRANCH a local ref?)" >&2
 		return 2
 	fi
 	printf '%s\n' "$shas"
@@ -1506,7 +1533,14 @@ _phase05_findings_for_sha() {
 	local _any_err _any_rc=0
 	_any_err=$(mktemp -t ship-cycle-p05-any-err.XXXXXX) ||
 		scm_fail "mktemp for phase0.5 status-scan jq stderr failed"
-	_any=$(jq -r -R --arg s "$_sha" 'fromjson? | select(.sha == $s) | .status // "?"' \
+	# A status that is "" or ends in a newline prints an empty line, which
+	# the command substitution strips when that row comes last: as the only
+	# row the sha read as having no rows (0), after a skip as skip-only (0).
+	# Such a status becomes "?" like a missing one — the same mapping as
+	# _lib/stage-findings.sh's phase0.5 fallback.
+	_any=$(jq -r -R --arg s "$_sha" '
+		fromjson? | select(.sha == $s) | (.status // "?")
+		| if type == "string" and (. == "" or endswith("\n")) then "?" else . end' \
 		"$jsonl" 2>"$_any_err") || _any_rc=$?
 	if [ "$_any_rc" -ne 0 ]; then
 		echo "ship-pr-cycle: ERROR: phase0.5 round-cap — jq failed scanning statuses in $jsonl: $(head -c 300 "$_any_err"); refusing to score ${_sha:0:7}" >&2
@@ -2036,15 +2070,19 @@ _cmd_next_once() {
 		# git failure mode (whitespace in BASE_BRANCH, permission
 		# errors, corrupt .git) surfaces with the underlying message
 		# instead of collapsing to "branch does not exist".
-		local rev_err rev_rc=0
-		rev_err=$(git rev-parse --verify "$BASE_BRANCH" 2>&1 >/dev/null) || rev_rc=$?
+		# (#2665) Counted from _review_base, not the local tip: with a stale
+		# local main, a branch with no commits of its own counted the merged
+		# PR's squash commit and advanced into review.
+		local rev_err rev_rc=0 _br_base
+		_br_base=$(_review_base)
+		rev_err=$(git rev-parse --verify "$_br_base" 2>&1 >/dev/null) || rev_rc=$?
 		if [ "$rev_rc" -ne 0 ]; then
 			echo "ship-pr-cycle: ERROR: cannot resolve base branch '$BASE_BRANCH' (rc=$rev_rc): $rev_err" >&2
 			echo "  hint: set BASE_BRANCH=<ref> or check 'git branch -a'" >&2
 			return 2
 		fi
 		local commits
-		if ! commits=$(git rev-list --count "${BASE_BRANCH}..HEAD" 2>&1); then
+		if ! commits=$(git rev-list --count "${_br_base}..HEAD" 2>&1); then
 			echo "ship-pr-cycle: ERROR: git rev-list --count failed: $commits" >&2
 			return 2
 		fi
@@ -3808,9 +3846,18 @@ cmd_install_hook() {
 	# temp file (no shell interpolation of untrusted symlink-target
 	# strings into shell code, mitigating SF-02/H1).
 	#
-	# Hook dir is resolved via `git rev-parse --git-path hooks` so
-	# worktrees + core.hooksPath users land in the right place (SF-11).
+	# Hook dir comes from _lib/git-hooks-dir.sh (`git rev-parse --git-path
+	# hooks`, made absolute) so worktrees + core.hooksPath users land in the
+	# right place (SF-11). It also reports a dir outside this repo, which a
+	# global or system core.hooksPath is: every repo uses that dir, and the
+	# wiring below runs .claude/hooks/post-commit-ship-cycle.sh from
+	# whichever repo commits. Refused, never written.
 	local hooks_dir hook_path marker wiring_marker_re wiring_call_re
+	local ghd_lib="$SCRIPT_DIR/../_lib/git-hooks-dir.sh"
+	[ -r "$ghd_lib" ] ||
+		scm_fail "cannot read $ghd_lib — refusing to install a hook without checking that it lands in this repo"
+	# shellcheck source=../_lib/git-hooks-dir.sh
+	. "$ghd_lib"
 	# Capture stderr separately so a real git error (corrupt HEAD,
 	# permission denied on .git, broken worktree gitlink, malformed
 	# core.hooksPath) surfaces in the diagnostic instead of being
@@ -3818,15 +3865,14 @@ cmd_install_hook() {
 	local hp_err hp_err_file hp_rc=0
 	hp_err_file=$(mktemp -t ship-cycle-rev-parse-err.XXXXXX) ||
 		scm_fail "mktemp for git rev-parse stderr capture failed"
-	hooks_dir=$(git -C "$REPO_ROOT" rev-parse --git-path hooks 2>"$hp_err_file") || hp_rc=$?
+	hooks_dir=$(git_hooks_dir "$REPO_ROOT" 2>"$hp_err_file") || hp_rc=$?
 	[ -s "$hp_err_file" ] && hp_err=$(cat "$hp_err_file")
 	rm -f "$hp_err_file"
-	if [ "$hp_rc" -ne 0 ]; then
-		scm_fail "git rev-parse --git-path hooks failed (rc=$hp_rc): ${hp_err:-<no stderr>}"
+	if [ "$hp_rc" -eq 2 ]; then
+		scm_fail "git runs this repo's hooks from $hooks_dir, outside this repository — refusing to write post-commit there. That dir is shared (a global or system core.hooksPath, or a hooks dir linked elsewhere): every repo using it would run .claude/hooks/post-commit-ship-cycle.sh from whichever repo commits. Find where it is set with 'git config --show-origin --get core.hooksPath' and unset it there (or, to keep it for other repos, set this repo's core.hooksPath to a dir inside the repo), then re-run install-hook."
+	elif [ "$hp_rc" -ne 0 ]; then
+		scm_fail "cannot resolve the git hooks dir (git rev-parse --git-path hooks): ${hp_err:-<no stderr>}"
 	fi
-	# rev-parse --git-path returns a path relative to cwd or absolute;
-	# normalize relative-to-cwd by prefixing with REPO_ROOT when relative.
-	[[ $hooks_dir == /* ]] || hooks_dir="$REPO_ROOT/$hooks_dir"
 	mkdir -p "$hooks_dir" || scm_fail "cannot create hooks dir $hooks_dir"
 	hook_path="$hooks_dir/post-commit"
 	marker="# ship-pr-cycle: post-commit-ship-cycle.sh wiring (#735)"

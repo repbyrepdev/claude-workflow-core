@@ -622,3 +622,113 @@ _grad_repo() {
 		return 1
 	}
 }
+
+# --- coverage belongs to the REVIEW it answers, not just to a sha ------------
+# A prove-yourself record carries no review id — only covered_sha (HEAD when it
+# was written) and ts. So a fix for review A, recorded AFTER its fix commit B
+# landed, carries covered_sha=B: indistinguishable by sha from a fix for B's
+# own review. Both ledgers stamp ts from the same `date -u` clock, and a
+# record written BEFORE a review ran cannot be answering that review's
+# findings, so the timestamps are what tell the two apart.
+_row() { # $1 = ts, $2 = short sha, $3 = findings
+	printf '{"ts":"%s","sha":"%s","findings":%s,"complete":true}\n' "$1" "$2" "$3" >>"$CR_LOG"
+}
+_rec() { # $1 = ts, $2 = covered sha, $3 = covers_count
+	printf '{"ts":"%s","source":"cr","covered_sha":"%s","covers_count":%s}\n' "$1" "$2" "$3" >>"$AUDIT"
+}
+
+@test "GRADUATION: review A's fixes stamped at B do NOT pay review B's findings" {
+	# A reviewed (3 findings) → fixed → committed as B → A's 3 fix records
+	# written at HEAD=B → B reviewed (2 findings, none fixed) → fix commit C.
+	# C has no row, so it graduates on B iff B's findings are covered — and the
+	# only records at B were written for A, before B's review existed.
+	_grad_repo
+	(cd "$TEST_TMP" && git -c user.email=t@t -c user.name=t commit --allow-empty -q -m c) || return 1
+	local head3
+	head3=$(cd "$TEST_TMP" && git rev-parse HEAD)
+	_row 2026-01-01T10:00:00Z "${G_REVIEWED:0:7}" 3
+	_rec 2026-01-01T10:30:00Z "$G_HEAD" 3
+	_row 2026-01-01T11:00:00Z "${G_HEAD:0:7}" 2
+	run cr_phase2_clean_for_sha "$head3"
+	[ "$status" -ne 0 ] || {
+		echo "review A's records paid review B's findings: $output"
+		return 1
+	}
+	[[ $output == *"at-or-after coverage is only 0"* ]] || {
+		echo "refusal does not name the coverage gap. output: '$output'"
+		return 1
+	}
+}
+
+@test "GRADUATION: records written AFTER the ancestor's review still clear it" {
+	# The converse: the legitimate flow — review B, fix, record at HEAD=B,
+	# commit C — must keep graduating with timestamps in play.
+	_grad_repo
+	_row 2026-01-01T11:00:00Z "${G_REVIEWED:0:7}" 2
+	_rec 2026-01-01T11:20:00Z "$G_REVIEWED" 1
+	_rec 2026-01-01T11:25:00Z "$G_HEAD" 1
+	run cr_phase2_clean_for_sha "$G_HEAD"
+	[ "$status" -eq 0 ] || {
+		echo "post-review records no longer graduate: $output"
+		return 1
+	}
+	[[ $output == *"GRADUATED via branch ancestor"* ]] || {
+		echo "graduation happened silently. output: '$output'"
+		return 1
+	}
+}
+
+@test "HEAD's own review: records written BEFORE it ran do not count" {
+	# Same defect without graduation: B has its own row, and the only records
+	# at B are review A's fixes, written before B was reviewed.
+	_grad_repo
+	_row 2026-01-01T10:00:00Z "${G_REVIEWED:0:7}" 3
+	_rec 2026-01-01T10:30:00Z "$G_HEAD" 3
+	_row 2026-01-01T11:00:00Z "${G_HEAD:0:7}" 2
+	run cr_phase2_clean_for_sha "$G_HEAD"
+	[ "$status" -ne 0 ] || {
+		echo "records older than HEAD's review cleared its findings"
+		return 1
+	}
+	[ -z "$output" ] # silent-contract: no stdout/stderr leak
+	# ...and the same evidence written after the review does clear it.
+	_rec 2026-01-01T11:10:00Z "$G_HEAD" 2
+	run cr_phase2_clean_for_sha "$G_HEAD"
+	[ "$status" -eq 0 ] || {
+		echo "post-review records did not clear HEAD's own review"
+		return 1
+	}
+}
+
+@test "a record that cannot be shown to POSTDATE a dated review does not count" {
+	# Fail closed: real records always carry ts (the writer has stamped it
+	# since v0.1.0), so an absent or mangled one is not evidence — and a
+	# record from the very second the review was logged is a tie, not "after".
+	# Each record alone covers every finding, so any one of them counting
+	# turns this clean.
+	_row 2026-01-01T11:00:00Z abc1234 2
+	printf '{"source":"cr","covered_sha":"%s","covers_count":2}\n' "$SHA" >>"$AUDIT"
+	printf '{"ts":"yesterday","source":"cr","covered_sha":"%s","covers_count":2}\n' "$SHA" >>"$AUDIT"
+	_rec 2026-01-01T11:00:00Z "$SHA" 2
+	run cr_phase2_clean_for_sha "$SHA"
+	[ "$status" -ne 0 ] || {
+		echo "a record not provably after the review cleared it"
+		return 1
+	}
+}
+
+@test "a review row with NO ts keeps sha-only scoping (cache-reconcile rows)" {
+	# ship-pr-cycle's cache-hit reconcile synthesizes a row without ts. It
+	# stands in for a review of identical content, so records already written
+	# at this sha may be answering it, and there is no time to order against.
+	# Refusing here would re-create the #284 deadlock that row exists to break.
+	printf '{"sha":"abc1234","findings":2,"complete":true,"source":"phase2-cache-reconcile"}\n' >>"$CR_LOG"
+	# One dated record and one undated: both must still count.
+	_rec 2026-01-01T09:00:00Z "$SHA" 1
+	printf '{"source":"cr","covered_sha":"%s","covers_count":1}\n' "$SHA" >>"$AUDIT"
+	run cr_phase2_clean_for_sha "$SHA"
+	[ "$status" -eq 0 ] || {
+		echo "a ts-less reconcile row refused records at its own sha"
+		return 1
+	}
+}

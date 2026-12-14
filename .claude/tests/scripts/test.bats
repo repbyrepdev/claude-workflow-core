@@ -35,8 +35,16 @@ setup() {
 	# Inherited git env would point the fixture at a DIFFERENT repository:
 	# GIT_DIR redirects init, GIT_WORK_TREE can make it fail outright, and
 	# GIT_INDEX_FILE would stage into somebody else's index. The counts
-	# below would then describe whatever that repo contains.
-	unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+	# below would then describe whatever that repo contains. git's own list
+	# (rev-parse --local-env-vars), not a hand-kept one: it also has
+	# GIT_CONFIG_PARAMETERS, which would apply `-c` settings to the fixture.
+	# An unreadable list would clear nothing and leave GIT_DIR pointing at the
+	# caller's repository for the fixture's git init/config: refuse instead.
+	if ! _git_env=$(git rev-parse --local-env-vars) || [ -z "$_git_env" ]; then
+		echo "FATAL: git rev-parse --local-env-vars gave no list; refusing to run with the inherited git environment" >&2
+		return 1
+	fi
+	while IFS= read -r _gv; do unset "$_gv"; done <<<"$_git_env"
 	export TEST_REPO_ROOT="$TEST_TMP"
 	# (#2642) The fixture is a GIT REPO now, because --coverage asks git
 	# which shell files exist rather than walking the filesystem. That is

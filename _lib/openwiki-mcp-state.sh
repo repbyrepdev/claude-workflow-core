@@ -35,10 +35,14 @@ set -u
 #     not-wired      no .mcpServers.openwiki entry
 #     bad-entry:<t>  an entry exists but is a <t>, not an object
 #     bad-args:<t>   the entry is an object but .args is a <t>, not an array
+#                    (<t> = unreadable when jq itself failed reading .args)
+#     bad-args:element-<t>
+#                    .args is an array, but holds a <t> — only strings can
+#                    form the command line
 #     source-hack    wired to the obsolete ~/.openwiki-main source build
 #     wired          a valid published-CLI entry
 openwiki_mcp_state() {
-	local cfg="${1:-}" t args rc
+	local cfg="${1:-}" t rc
 
 	if [ -z "$cfg" ] || [ ! -r "$cfg" ]; then
 		echo "no-config"
@@ -74,25 +78,29 @@ openwiki_mcp_state() {
 		;;
 	esac
 
-	# `.args // []` keeps a legitimately absent .args valid. Assert the type
-	# rather than trusting jq to error: `join` REJECTS a string but happily
-	# joins an OBJECT's values, so an rc check alone lets {"a":1} pass.
-	rc=0
-	t=$(jq -r '.mcpServers.openwiki | (.args // []) | type' "$cfg" 2>/dev/null) || rc=$?
-	if [ "$rc" -ne 0 ]; then
-		echo "bad-args:unreadable"
-		return 0
-	fi
-	if [ "$t" != "array" ]; then
-		echo "bad-args:$t"
-		return 0
-	fi
-
-	args=$(jq -r '.mcpServers.openwiki | (.args // []) | join(" ")' "$cfg" 2>/dev/null) || args=""
-	case "$args" in
-	*openwiki-main*) echo "source-hack" ;;
-	*) echo "wired" ;;
-	esac
+	# ONE jq pass asks every .args question, in order, and answers with the
+	# token itself:
+	#   - An absent (or null) .args defaults to [] and stays valid. NOT
+	#     `// []`: jq's `//` also fires on `false`, so `"args": false`
+	#     defaulted to [] and read as wired (plex_arr_media_stack#1199).
+	#   - The TYPE is asserted rather than trusting jq to error: `join`
+	#     REJECTS a string but happily joins an OBJECT's values, so an rc
+	#     check alone lets {"a":1} pass.
+	#   - Every ELEMENT must be a string too (plex_arr_media_stack#1199):
+	#     `[{}]` passed the array check and then made the join error, and
+	#     `["mcp",1]` joins cleanly (jq stringifies numbers) — neither is a
+	#     launchable command line.
+	#   - Only then is the joined command line read.
+	# A failed jq is NOT an empty command line (plex_arr_media_stack#1199):
+	# `|| args=""` sent every jq error straight to the wired arm. A failure, or
+	# an answer with no token in it, is bad-args:unreadable.
+	t=$(jq -r '.mcpServers.openwiki
+		| (if .args == null then [] else .args end)
+		| if type != "array" then "bad-args:\(type)"
+		  elif any(.[]; type != "string") then "bad-args:element-\(map(type) - ["string"] | first)"
+		  elif join(" ") | contains("openwiki-main") then "source-hack"
+		  else "wired" end' "$cfg" 2>/dev/null) || t=""
+	echo "${t:-bad-args:unreadable}"
 	return 0
 }
 

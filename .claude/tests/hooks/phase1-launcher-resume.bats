@@ -18,6 +18,8 @@
 #     to pre-#193 — the whole safety contract).
 #   * FLAG ON + eligible record → [RESUME] + a SendMessage body.
 
+load ../review-base-fixture
+
 setup() {
 	REPO="$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)"
 	LAUNCHER="$REPO/hooks/phase1-launcher.sh"
@@ -170,4 +172,43 @@ _seed_rejection() {
 	[ "$status" -eq 0 ]
 	[[ $output == *"DO NOT RE-FLAG"* ]] || return 1
 	[[ $output == *"other-cycle finding XYZ789"* ]]
+}
+
+# ---------------- #2665: the review scope is not a stale local main ----------------
+
+@test "#2665: round 1 scopes from the merge-base with origin/main, not a stale local main" {
+	# After a squash merge + rebase onto origin/main, local main predates the
+	# squash commit; `git diff main..HEAD` then put the merged PR's a.txt in
+	# front of every agent along with this branch's b.txt.
+	review_base_fixture "$TMP/rb" || return 1
+	mkdir -p "$RB_REPO/.claude/hooks"
+	cp "$TMP/.claude/hooks/list-phase1-agents.sh" "$RB_REPO/.claude/hooks/"
+	cd "$RB_REPO" || return 1
+	CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0 run bash "$LAUNCHER" 1
+	[ "$status" -eq 0 ] || {
+		echo "launcher failed: $output"
+		return 1
+	}
+	[[ $output == *"review-scope: git diff $RB_MB..HEAD"* ]] || {
+		echo "the round-1 scope does not start at the merge-base $RB_MB: $output"
+		return 1
+	}
+	[[ $output != *"a.txt"* ]] || {
+		echo "a.txt, already squash-merged on origin/main, is in this branch's review: $output"
+		return 1
+	}
+	[[ $output == *"b.txt"* ]]
+}
+
+@test "#2665: with local main current the launcher still prints main..HEAD" {
+	# The control: wherever `main` already names the right range the output
+	# is unchanged, which is also what keeps the byte-identity test above valid.
+	review_base_fixture "$TMP/rb" || return 1
+	git -C "$RB_REPO" branch -q -f main origin/main
+	mkdir -p "$RB_REPO/.claude/hooks"
+	cp "$TMP/.claude/hooks/list-phase1-agents.sh" "$RB_REPO/.claude/hooks/"
+	cd "$RB_REPO" || return 1
+	CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0 run bash "$LAUNCHER" 1
+	[ "$status" -eq 0 ]
+	[[ $output == *"review-scope: git diff main..HEAD"* ]]
 }

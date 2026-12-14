@@ -77,13 +77,24 @@ if ! git -C "$REPO_ROOT" rev-parse HEAD >/dev/null 2>&1; then
 	hook_deny "lint-gate-bash" "repo HEAD unresolvable — failing closed"
 fi
 
-# Track: files changed on branch (main..HEAD) + currently modified/staged.
-# Fallback to staged-only when main ref isn't resolvable.
+# Track: files changed on branch + currently modified/staged.
+# With no resolvable base, only the currently modified/staged files are tracked.
+#
+# (#2665) "Changed on branch" starts at the merge-base with the freshest
+# ref for main (origin/main once fetched), via _lib/review-base.sh. The
+# previous `git diff main..HEAD` was a TREE compare against the local tip:
+# with local main stale after a squash merge + rebase onto origin/main, it
+# listed the merged PR's files and refused commits over lint this branch
+# never touched (and once main moved ahead it listed main's own changes).
 TRACKED=""
-if git -C "$REPO_ROOT" rev-parse --verify main >/dev/null 2>&1; then
-	# 2-dot (branch commits only) not 3-dot (symmetric diff including main-
-	# only commits since fork point). We want files touched by this branch.
-	TRACKED=$(git -C "$REPO_ROOT" diff --name-only main..HEAD 2>/dev/null || true)
+TRACK_BASE="main"
+if [ -r "${HOOK_DIR}/../_lib/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	source "${HOOK_DIR}/../_lib/review-base.sh"
+	TRACK_BASE=$(review_base_rev main "$REPO_ROOT")
+fi
+if git -C "$REPO_ROOT" rev-parse --verify "$TRACK_BASE" >/dev/null 2>&1; then
+	TRACKED=$(git -C "$REPO_ROOT" diff --name-only "$TRACK_BASE"..HEAD 2>/dev/null || true)
 fi
 TRACKED=$(printf '%s\n%s\n%s' "$TRACKED" \
 	"$(git -C "$REPO_ROOT" diff --name-only 2>/dev/null || true)" \
@@ -95,6 +106,6 @@ TRACKED=$(printf '%s\n%s\n%s' "$TRACKED" \
 [ -z "$TRACKED" ] && exit 0
 
 if ! printf '%s\n' "$TRACKED" | lint_gate_run "lint-gate (bash)" >&2; then
-	hook_deny "lint-gate (bash)" "Tracked .sh/.bats/.yml have unresolved lint issues at current content hash. See stderr for per-file detail. Bypass: LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON=\"...\" <cmd>."
+	hook_deny "lint-gate (bash)" 'Tracked .sh/.bats/.yml have unresolved lint issues at current content hash. See stderr for per-file detail. Bypass: LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON="..." <cmd>.'
 fi
 exit 0

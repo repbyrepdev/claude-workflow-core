@@ -818,8 +818,12 @@ cmd_record_rejection() {
 	# below and the readers' `$br == ""` arm cleanly means "undeterminable →
 	# include all" with no "HEAD"-sentinel collision. `git -C "$REPO_ROOT"` keeps
 	# the value identical to the readers regardless of cwd.
-	local rej_branch
+	local rej_branch rej_csha
 	rej_branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+	# (#2665) The sha this evidence covers, in the record itself, so the
+	# commit gate can tell this branch's records from a finished cycle's
+	# without the ledger (_lib/prove-yourself-scope.sh).
+	rej_csha="${_rej_cov_sha:-$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo "")}"
 
 	# Write JSON via jq for safe escaping.
 	# v4.28-W3-C: Jaccard text-overlap advisory. If finding_text shares
@@ -847,8 +851,10 @@ cmd_record_rejection() {
 		--arg followup "$follow_up_issue" \
 		--arg cluster "$cluster_id" \
 		--arg branch "$rej_branch" \
+		--arg csha "$rej_csha" \
 		'{finding_id: $fid, kind: "rejection", finding_text: $ftext, ts: $ts,
 		  branch: (if $branch == "" then null else $branch end),
+		  covered_sha: (if $csha == "" then null else $csha end),
 		  covers_count: $covers, source: $src,
 		  confidence: (if $conf == "" then null else ($conf | tonumber) end),
 		  severity: (if $sev == "" then null else $sev end),
@@ -1614,13 +1620,11 @@ cmd_record_fix() {
 	#       condition that makes (1) silent.
 	# Both name PROVE_SOURCE_CHECK_SKIP so a deliberate exception is
 	# audit-logged rather than invisible.
-	# Resolve from the script's own location first (works in the consumer
-	# .claude/ mirror too), then fall back to the repo root.
-	local _SF_LIB _SF_SELF
-	_SF_SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || _SF_SELF=""
-	_SF_LIB="$_SF_SELF/../../_lib/stage-findings.sh"
-	[ -r "$_SF_LIB" ] || _SF_LIB="$REPO_ROOT/_lib/stage-findings.sh"
-	[ -r "$_SF_LIB" ] || _SF_LIB="$REPO_ROOT/.claude/_lib/stage-findings.sh"
+	# _resolve_lib looks next to this script first (works in the consumer
+	# .claude/ mirror too), then under the repo root. Empty when none is
+	# readable, which the `-r` test below refuses.
+	local _SF_LIB
+	_SF_LIB=$(_resolve_lib stage-findings.sh) || _SF_LIB=""
 	if [ "${PROVE_SOURCE_CHECK_SKIP:-0}" = "1" ]; then
 		# ACTUALLY LOG IT. Both operator messages call this bypass
 		# "audit-logged" and the first version only echoed to stderr —
@@ -2284,6 +2288,14 @@ cmd_record_fix() {
 		_jaccard_advise "$finding_text"
 	fi
 
+	# (#2665) Stamp the branch and the covered sha, as record-rejection
+	# does. Fix records carried neither, so the commit gate could not tell
+	# this branch's fixes from a finished cycle's (_lib/prove-yourself-scope.sh).
+	# symbolic-ref is EMPTY on detached HEAD (never the literal "HEAD").
+	local fix_branch fix_csha
+	fix_branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+	fix_csha="${_cov_sha:-$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo "")}"
+
 	# v4.28-W4 #723: confidence may be empty when source=cr (uses
 	# severity instead); the `${confidence:-null}` inline default
 	# coerces to literal "null" for jq while keeping a numeric value
@@ -2316,7 +2328,11 @@ cmd_record_fix() {
 		--arg blsha "$_bl_sha" \
 		--arg bltail "$_bl_tail" \
 		--arg blnote "$_bl_note" \
+		--arg branch "$fix_branch" \
+		--arg csha "$fix_csha" \
 		'{finding_id: $fid, kind: "fix", finding_text: $ftext, ts: $ts,
+		  branch: (if $branch == "" then null else $branch end),
+		  covered_sha: (if $csha == "" then null else $csha end),
 		  covers_count: $covers, confidence: $conf,
 		  severity: (if $sev == "" then null else $sev end),
 		  source: (if $src == "" then null else $src end),
@@ -2366,6 +2382,23 @@ cmd_record_fix() {
 	echo "  $state_file"
 }
 
+# Echo the path of a sibling _lib/ file: next to this script first (the
+# plugin tree, or a consumer's .claude/ mirror), then under the repo root.
+# rc 1 when none is readable. The one lookup for every lib this script
+# sources (cmd_record_fix, cmd_audit). Defined before the dispatch at the
+# bottom, so it exists whichever subcommand runs.
+_resolve_lib() {
+	local name="$1" self _rl
+	self=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || self=""
+	for _rl in "$self/../../_lib/$name" "$REPO_ROOT/_lib/$name" "$REPO_ROOT/.claude/_lib/$name"; do
+		if [ -r "$_rl" ]; then
+			printf '%s\n' "$_rl"
+			return 0
+		fi
+	done
+	return 1
+}
+
 cmd_audit() {
 	local rejections=0 fixes=0 malformed=0
 	local errs=()
@@ -2387,8 +2420,38 @@ cmd_audit() {
 		return 0
 	fi
 
+	# (#2665) Validate only THIS branch's records. The state dir outlives
+	# the PR cycles that wrote it: after a pin bump, 330 records from
+	# finished cycles failed the newer schema and refused every commit.
+	# The predicate is shared with the coverage count in
+	# pre-commit-hooks/prove-yourself-gate.sh so that nothing counts toward
+	# coverage without having been validated here. Unloadable or failing
+	# scope = refuse: "could not tell" must not read as "nothing to check".
+	local _scope_lib _scope_out _scope_rc=0 _rec _total=0 _skipped
+	local _in_scope=()
+	_scope_lib=$(_resolve_lib prove-yourself-scope.sh) || {
+		echo "error: cannot read _lib/prove-yourself-scope.sh — cannot tell this branch's records from other cycles', refusing rather than checking none (#2665)" >&2
+		return 2
+	}
+	# shellcheck source=../../_lib/prove-yourself-scope.sh
+	. "$_scope_lib"
+	_scope_out=$(prove_scope_records "$REPO_ROOT" "$STATE_DIR") || _scope_rc=$?
+	if [ "$_scope_rc" -ne 0 ]; then
+		echo "error: could not determine which prove-yourself records belong to this branch (rc=$_scope_rc: jq missing, or .claude/audit/prove-yourself.jsonl unreadable) — refusing (#2665)" >&2
+		return 2
+	fi
+	while IFS= read -r _rec; do
+		[ -n "$_rec" ] && _in_scope+=("$_rec")
+	done <<EOF
+$_scope_out
+EOF
+	for _rec in "${_state_files[@]}"; do
+		[ -f "$_rec" ] && _total=$((_total + 1))
+	done
+	_skipped=$((_total - ${#_in_scope[@]}))
+
 	local f kind val field
-	for f in "$STATE_DIR"/*.json; do
+	for f in "${_in_scope[@]+"${_in_scope[@]}"}"; do
 		[ -f "$f" ] || continue
 		# Validate JSON parseability.
 		if ! jq empty "$f" 2>/dev/null; then
@@ -2469,7 +2532,7 @@ cmd_audit() {
 	# every commit, since the pre-commit gate runs check-commit. The four
 	# fields come back as one tab-separated line.
 	local unproven=0 _af _fields _sv _scmd _sb _sf
-	for _af in "$STATE_DIR"/*.json; do
+	for _af in "${_in_scope[@]+"${_in_scope[@]}"}"; do
 		[ -f "$_af" ] || continue
 		# NO EMPTY FIELDS and NO FREE TEXT. Tab is IFS whitespace, so
 		# `IFS=<tab> read` collapses runs of tabs and drops leading and
@@ -2527,6 +2590,11 @@ EOF
 	# that fires on everything gets skipped on everything.
 	echo "  ...unproven (no symptom differential): $unproven"
 	echo "  Malformed records:   $malformed"
+	# (#2665) Say how many were left alone, so an empty report on a busy
+	# state dir is not mistaken for a clean one.
+	if [ "$_skipped" -gt 0 ]; then
+		echo "  Not this branch's:   $_skipped (other branches / finished cycles — not checked)"
+	fi
 	if [ "${#errs[@]}" -gt 0 ]; then
 		echo "" >&2
 		echo "Errors:" >&2

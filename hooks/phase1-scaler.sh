@@ -25,11 +25,13 @@ set -euo pipefail
 # never phase-2-specific. See the pin block for the full account.
 #
 # The pin is CR-ANCHORED: it is taken on the first resolve that has heard
-# from CR, the dominant signal, and deferred before that. Deferring only on
+# from CR, the dominant signal — a COMPLETE review of a commit on this
+# branch — and deferred before that. Deferring only on
 # no-prefilter-signal was not enough — ship-pr-cycle calls the scaler from its
 # phase1 handler, before phase 2 has ever written a CR row, so every branch
-# pinned its whole budget from prefilter data alone. `--repin` re-resolves on purpose (audit-logged);
-# floors still apply upward over a pin.
+# pinned its whole budget from prefilter data alone. `--repin` re-resolves on
+# purpose (audit-logged, and refused when the row cannot be written); floors
+# still apply upward over a pin.
 #
 # Env:
 #   PHASE1_ROUNDS          override the cap outright
@@ -43,6 +45,13 @@ set -euo pipefail
 # when --explain is set.
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+# This script's OWN directory, resolved before the cd below: afterwards a
+# relative ${BASH_SOURCE[0]} would resolve against REPO_ROOT instead. Libraries
+# are found relative to it, which holds in both install layouts — <plugin>/hooks
+# reaches <plugin>/_lib, a consumer's <repo>/.claude/hooks reaches
+# <repo>/.claude/_lib. $REPO_ROOT/_lib exists only in the plugin's own repo, so
+# a lookup there missed in every consumer (plex_arr_media_stack#1199).
+SCALER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || SCALER_DIR=""
 cd "$REPO_ROOT" || exit 2
 
 BASE="main"
@@ -167,9 +176,34 @@ cr_count=0
 # Whether CR has REPORTED for this branch at all, which cr_count cannot say:
 # 0 means both "CR ran and found nothing" and "CR has never run". The pin
 # defers on the second and not the first.
+#
+# Set ONLY by a COMPLETE review of a commit on this branch (plex_arr_media_stack#1199). Two other
+# kinds of row used to set it, and either could then anchor the pin before
+# this branch's own review had landed: a killed or timed-out run
+# (complete:false — it never finished reading the diff), and an
+# unattributable row (it may be any branch's).
 cr_ran=0
+# Set when the completeness rule below cannot be loaded; carried to the
+# parsed REASON line as pin=no-cr-rule once the pin state exists.
+_cr_rule_missing=0
 cr_log="$REPO_ROOT/.claude/logs/cr-local-review.jsonl"
 if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
+	# Whether a row is COMPLETE is decided by cr_row_complete, from the one copy
+	# of that rule: CR_ROW_COMPLETE_JQ in _lib/cr-phase2-coverage.sh, which the
+	# push gate and the phase-2 cap judge the same rows with. Found BESIDE THIS
+	# SCRIPT, like the other libs. Without it no row can be shown complete, so
+	# every row reads incomplete: counts floor, cr_ran stays 0 and the pin
+	# defers — toward MORE review, and said on the parsed channel too.
+	_cr_rule_jq=""
+	if [ -n "$SCALER_DIR" ] && [ -r "$SCALER_DIR/../_lib/cr-phase2-coverage.sh" ]; then
+		# shellcheck source=../_lib/cr-phase2-coverage.sh
+		. "$SCALER_DIR/../_lib/cr-phase2-coverage.sh" && _cr_rule_jq=${CR_ROW_COMPLETE_JQ:-}
+	fi
+	if [ -z "$_cr_rule_jq" ]; then
+		echo "phase1-scaler: WARN — the CR-row completeness rule (CR_ROW_COMPLETE_JQ, ${SCALER_DIR:-<script dir unresolved>}/../_lib/cr-phase2-coverage.sh) did not load; no CR row can count as COMPLETE, so CR counts floor and the pin defers. Fix the plugin install." >&2
+		_cr_rule_missing=1
+		_cr_rule_jq='def cr_row_complete: false;'
+	fi
 	# (#2523) Scope the lookup to THIS branch. The log is append-only and shared
 	# across branches, so a bare `tail -1` can read a sibling branch's entry —
 	# over-escalating the tier (wasteful) or, after log rotation, failing to
@@ -196,7 +230,24 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 	# so a wrong-typed value would sail through the canonical-decimal guard below
 	# as a valid 0 and vouch a clean branch. Anything that is not a JSON number
 	# renders as an explicit sentinel the guard rejects (CR).
-	if ! _cr_rows=$(tail -50 "$cr_log" 2>/dev/null | jq -r '"\(if (.sha | type) == "string" and (.sha | length) > 0 then .sha else "-" end) \(if (.findings | type) == "number" then .findings else "__invalid_findings__" end)"' 2>/dev/null); then
+	# The THIRD field is completeness (plex_arr_media_stack#1199): cr_row_complete,
+	# loaded above. Reading only sha+findings took a killed run's row —
+	# local-review.sh logs a timeout as `findings:<seen> complete:false` — for a
+	# count, so its "0 SEEN" read as "0 EXIST".
+	# The `type != "object"` test wraps the WHOLE expression, because .sha and
+	# .findings fail jq on a number, string, array or boolean, and a jq failure
+	# discards the whole window — cr forced to 1, cr_ran=0, the pin deferred
+	# (rc 5 when the stray is the last line). Such a row instead renders as an
+	# unattributable MALFORMED row, rejected below like any other: it floors a
+	# 0 count and hides nothing else in the window.
+	if ! _cr_rows=$(tail -50 "$cr_log" 2>/dev/null | jq -r "$_cr_rule_jq"'
+		if type != "object" then "- __invalid_findings__ incomplete"
+		else
+			(if (.sha | type) == "string" and (.sha | length) > 0 then .sha else "-" end) as $sha
+			| (if (.findings | type) == "number" then .findings else "__invalid_findings__" end) as $find
+			| (if cr_row_complete then "complete" else "incomplete" end) as $state
+			| "\($sha) \($find) \($state)"
+		end' 2>/dev/null); then
 		echo "phase1-scaler: WARN — jq failed reading $cr_log (corrupt log?); forcing minimal tier" >&2
 		cr_count=1
 	elif [ -s "$cr_log" ] && [ -z "$_cr_rows" ]; then
@@ -218,15 +269,28 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 		# FLOOR on the tier and can never pull it down.
 		_cr_anc=""
 		_cr_unattr=""
+		# Runs that never COMPLETED (plex_arr_media_stack#1199). What such a run saw is a LOWER
+		# BOUND on what exists, so it floors the count and never vouches for
+		# it. _cr_inc holds the max over this branch's incomplete rows since
+		# its latest complete one; _cr_unattr_inc marks an incomplete
+		# unattributable row, which nothing can supersede.
+		_cr_inc=""
+		_cr_unattr_inc=0
 		_cr_scoped=""
 		_cr_any=0
 		_cr_bad=0
-		while read -r _e_sha _e_find; do
+		while read -r _e_sha _e_find _e_state; do
 			[ -n "$_e_sha" ] || continue
 			_cr_any=1
 			_anc_rc=0
 			[ "$_e_sha" = "-" ] || git -C "$REPO_ROOT" merge-base --is-ancestor "$_e_sha" HEAD 2>/dev/null || _anc_rc=$?
-			# Validate ONCE, before either accumulator is touched: a malformed
+			# rc=1: a real commit that is genuinely NOT on this branch — a
+			# sibling's row. Dropped BEFORE validation (plex_arr_media_stack#1199): it says nothing
+			# about this branch, so neither its count nor its malformation may
+			# reach this branch's tier. Validating first let a sibling's
+			# unparseable -1 floor a clean branch at cr=1, and the pin held it.
+			[ "$_anc_rc" -ne 1 ] || continue
+			# Validate ONCE, before any accumulator is touched: a malformed
 			# findings value must not land in the tier input by any path.
 			# CANONICAL DECIMAL only — `^[0-9]+$` alone would admit "008", and
 			# bash arithmetic reads a leading zero as OCTAL, so the later -gt
@@ -248,42 +312,59 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 				# against branch rows, so take the MAX rather than overwrite:
 				# admitting it must never LOWER cr_count, which is the entire
 				# justification for admitting it (CR silent-failure-hunter).
+				# Complete or not: a count SEEN is a lower bound either way.
 				if [ -z "$_cr_unattr" ] || [ "$_e_find" -gt "$_cr_unattr" ]; then
 					_cr_unattr=$_e_find
 				fi
-			elif [ "$_anc_rc" -eq 0 ]; then
+				# A FLOOR only (plex_arr_media_stack#1199): it may be any branch's, so it never sets
+				# cr_ran — that let such a row anchor this branch's pin.
+				[ "$_e_state" = "complete" ] || _cr_unattr_inc=1
+			elif [ "$_e_state" = "complete" ]; then
 				# Genuine ancestor — newest wins (forward walk, last assignment).
 				_cr_anc=$_e_find
+				# CR has actually reported for this branch. Distinct from
+				# cr_count, which is 0 both when CR ran and found nothing AND
+				# when CR has never run — and the pin below must tell those apart.
+				cr_ran=1
+				# It also supersedes every incomplete run before it — NON-STICKY,
+				# as cr_phase2_clean_for_sha is: a timeout followed by a re-run
+				# that came back clean must read clean, or no re-run could count.
+				_cr_inc=""
+			else
+				# Ancestor, but the run never finished: a floor, never newest-wins.
+				# Overwriting let a killed run's "0 SEEN" LOWER the complete
+				# count before it (plex_arr_media_stack#1199).
+				if [ -z "$_cr_inc" ] || [ "$_e_find" -gt "$_cr_inc" ]; then
+					_cr_inc=$_e_find
+				fi
 			fi
 		done <<EOF
 $_cr_rows
 EOF
-		# Combine: this branch's own latest count, FLOORED by the highest
-		# unattributable count. Taking the greater is what makes admitting
-		# unattributable rows strictly non-lowering.
-		if [ -n "$_cr_anc" ] && [ -n "$_cr_unattr" ]; then
-			if [ "$_cr_unattr" -gt "$_cr_anc" ]; then
-				_cr_scoped=$_cr_unattr
-			else
-				_cr_scoped=$_cr_anc
+		# Combine: this branch's own latest complete count, FLOORED by every
+		# count that cannot be ordered against it (unattributable) or does not
+		# cover the whole diff (incomplete). Taking the greatest is what makes
+		# admitting those rows strictly non-lowering.
+		for _cr_v in "$_cr_anc" "$_cr_unattr" "$_cr_inc"; do
+			[ -n "$_cr_v" ] || continue
+			if [ -z "$_cr_scoped" ] || [ "$_cr_v" -gt "$_cr_scoped" ]; then
+				_cr_scoped=$_cr_v
 			fi
-		elif [ -n "$_cr_anc" ]; then
-			_cr_scoped=$_cr_anc
-		elif [ -n "$_cr_unattr" ]; then
-			_cr_scoped=$_cr_unattr
-		fi
+		done
 		if [ -n "$_cr_scoped" ]; then
 			cr_count=$_cr_scoped
-			# CR has actually reported for this branch. Distinct from cr_count,
-			# which is 0 both when CR ran and found nothing AND when CR has
-			# never run — and the pin below must tell those apart.
-			cr_ran=1
 			# A rejected row must FLOOR the tier even when another row produced a
 			# usable value: an older clean ancestor yielding 0 would otherwise let
 			# a malformed newer row vouch a clean branch, which is the same
 			# fail-open in a different shape (CR).
 			if [ "$_cr_bad" -eq 1 ] && [ "$cr_count" -eq 0 ]; then
 				echo "phase1-scaler: WARN — $cr_log had a malformed row alongside a 0-finding one; flooring at the minimal tier rather than vouching clean" >&2
+				cr_count=1
+			fi
+			# And the same again for a run that did not finish (plex_arr_media_stack#1199): its 0 is
+			# "0 SEEN", not "0 EXIST", until a complete review supersedes it.
+			if [ "$cr_count" -eq 0 ] && { [ -n "$_cr_inc" ] || [ "$_cr_unattr_inc" -eq 1 ]; }; then
+				echo "phase1-scaler: WARN — $cr_log has an INCOMPLETE CR run (killed, timed out or crashed: complete is not true) that no complete review supersedes; flooring at the minimal tier rather than vouching clean" >&2
 				cr_count=1
 			fi
 		elif [ "$_cr_bad" -eq 1 ]; then
@@ -383,6 +464,9 @@ _pin_state_add() { # $1 = token
 		pin_state="$pin_state,$1"
 	fi
 }
+# A missing completeness rule (see the CR block) also reads as "deferred"
+# below, which on its own would say CR has not reported. Name the real cause.
+[ "$_cr_rule_missing" = "0" ] || _pin_state_add "no-cr-rule"
 # ONE seam, and it is operator-facing rather than test-only: relocating pin
 # state is a legitimate thing to want (a shared checkout, a read-only tree).
 #
@@ -430,12 +514,123 @@ if [ -n "$branch_slug" ] && ! command -v jq >/dev/null 2>&1; then
 fi
 PIN_FILE="$PIN_DIR/${branch_slug}.json"
 
-# DEFER, DON'T DESTROY. `--repin` removes the old pin and logs the change, but
-# the CR-informed gate further down declines to WRITE a replacement while
-# cr_ran=0. Run in that state, --repin left the branch with: the old pin
-# deleted, a durable audit row claiming a new cap, and NO pin at all — so
-# every later ordinary call re-resolved fresh, which is precisely the ratchet
-# this whole feature removes, with the trail asserting the opposite.
+# A pin that arrived WITH THE BRANCH is not this machine's decision about how
+# much review the branch needs — it is the branch's own claim about that, and
+# the two are opposites. `.claude/.session-state/` is gitignored, but nothing
+# stops `git add -f`, so a hostile PR could ship `{"rounds":1}` and the
+# reviewer's checked-out pipeline would honour it as both the phase1-before-cr
+# floor and the ship-pr-cycle cap — cutting the review its own diff receives.
+#
+# Tracked pin => ignore it and pin locally, beside it. Cheap check, and it
+# fails toward MORE review.
+#
+# Decided FIRST — before --repin, the read and the write — because all three
+# act on PIN_FILE and none of them may act on a tracked file (plex_arr_media_stack#1199). --repin
+# used to delete the canonical path ahead of this check, which then passed it
+# by because it also required the file to EXIST: the replacement was written
+# over the tracked path while later reads kept honouring the stale redirect.
+# Existence is no longer required — a tracked path missing from the working
+# tree is still the branch's, and writing it would modify the branch.
+_pin_tracked() { # $1 = path; rc 0 iff git tracks it
+	git ls-files --error-unmatch -- "$1" >/dev/null 2>&1
+}
+if [ -n "$branch_slug" ] && _pin_tracked "$PIN_FILE"; then
+	_pin_state_add "tracked-ignored"
+	echo "phase1-scaler: WARN: $PIN_FILE is TRACKED BY GIT — a pin that arrives with the branch is the branch's claim about its own review depth, not this machine's. Ignoring it and re-resolving locally; remove it from the index (git rm --cached)." >&2
+	PIN_FILE="$PIN_DIR/${branch_slug}.json.ignored-tracked"
+	# The redirect target is a fixed name too, and a branch can ship it as
+	# easily as the first: it was read unchecked, so shipping both names set
+	# the cap after all (plex_arr_media_stack#1199). There is no third name a branch could not
+	# also ship, so stop pinning for this call instead — every call
+	# re-resolves, which fails toward MORE review.
+	if _pin_tracked "$PIN_FILE"; then
+		_pin_state_add "tracked-unpinnable"
+		echo "phase1-scaler: WARN: $PIN_FILE is TRACKED BY GIT as well — the branch ships both pin names, so no local pin path can be trusted. Pinning is DISABLED and the cap re-resolves on every call (toward MORE review); remove both from the index (git rm --cached)." >&2
+		branch_slug=""
+	fi
+fi
+
+# Stages a pin for THIS resolve in a fresh temp file inside PIN_DIR and prints
+# the temp path; rc 1, leaving nothing behind, on any failure. Both writers —
+# the first-time pin and --repin — go through it, so a pin only ever replaces
+# its predecessor by a rename, after being written in full.
+_pin_stage() { # $1 = pinned_at
+	local _tmp
+	mkdir -p "$PIN_DIR" 2>/dev/null || return 1
+	# mktemp, not "$PIN_FILE.$$". The predictable name was opened with a
+	# plain `>`, which FOLLOWS a pre-planted symlink and truncates whatever
+	# it points at — verified. That matters precisely in the shared or
+	# relocated pin directory PHASE1_SCALER_PIN_DIR advertises, and
+	# symlink-write-guard.sh does not see writes made inside a script.
+	_tmp=$(mktemp "$PIN_DIR/.pin.XXXXXX" 2>/dev/null) || return 1
+	[ -n "$_tmp" ] || return 1
+	# jq builds the JSON, so every interpolated value is ESCAPED. The
+	# printf template this replaced put $BASE — the raw `--base` argument —
+	# unescaped into a JSON string: `--base 'x","rounds":1,"junk":"'`
+	# emitted a syntactically valid pin carrying a SECOND rounds key, which
+	# jq resolves last-wins as 1, and the read-side `^[1-9][0-9]*$` check
+	# accepted it. One crafted invocation durably capped the branch at a
+	# single review round. Verified.
+	if jq -nc --argjson rounds "$rounds" --arg tier "$tier" \
+		--arg pinned_at "$1" --arg base "$BASE" \
+		--argjson cr_at_pin "$cr_count" --argjson p05_at_pin "$p05_count" \
+		'{rounds:$rounds, tier:$tier, pinned_at:$pinned_at, base:$base, cr_at_pin:$cr_at_pin, p05_at_pin:$p05_at_pin}' \
+		>"$_tmp" 2>/dev/null; then
+		printf '%s' "$_tmp"
+		return 0
+	fi
+	rm -f "$_tmp" 2>/dev/null || true
+	return 1
+}
+
+# The --repin audit row; rc 0 ONLY once it is durably appended.
+#
+# Written through _lib/pipeline-skip.sh, the repo's DESIGNATED single writer
+# for this log, which escapes via `jq --arg`. The hand-rolled printf this
+# replaced interpolated PHASE1_REPIN_REASON unescaped: a reason containing `"}`
+# and a newline appended attacker-authored rows that `jq -rs` then parsed as
+# genuine records — forged bypass entries in the durable audit log that
+# session-start-report.sh counts, or an unbalanced quote that broke the
+# whole-file pass. Verified.
+#
+# Found BESIDE THIS SCRIPT (SCALER_DIR), not at $REPO_ROOT/_lib, which only the
+# plugin's own repo has (plex_arr_media_stack#1199). `declare -F`, not `command -v`: only the
+# sourced FUNCTION may stand in for the writer, never a same-named executable
+# on PATH — the pre-push gate's rule for the same lib.
+#
+# The fallback is for a broken install, and says so. Its row has the lib's
+# exact shape, `gate` included: session-start-report.sh groups this log by
+# `gate`, and filed the old fallback's `kind`-keyed row under pre-push.
+_repin_log="${SKIP_LOG:-$REPO_ROOT/.claude/logs/pipeline-skip.jsonl}"
+_repin_audit() {
+	local _reason _lib
+	_reason="${PHASE1_REPIN_REASON:-unstated} (phase1-scaler --repin -> rounds=$rounds)"
+	_lib="${SCALER_DIR:+$SCALER_DIR/../_lib/pipeline-skip.sh}"
+	if [ -n "$_lib" ] && [ -r "$_lib" ]; then
+		# shellcheck source=../_lib/pipeline-skip.sh
+		# shellcheck disable=SC1090
+		. "$_lib" 2>/dev/null || true
+	fi
+	if declare -F pipeline_skip_log >/dev/null 2>&1; then
+		PIPELINE_GATE_SKIP_REASON="$_reason" pipeline_skip_log "phase1-scaler-repin"
+		return
+	fi
+	echo "phase1-scaler: WARN: audit lib unavailable at ${_lib:-<script dir unresolved>} (missing, or it failed to load) — writing the --repin row with the built-in fallback; fix the plugin install" >&2
+	mkdir -p "$(dirname "$_repin_log")" 2>/dev/null || return 1
+	jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		--arg sha "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
+		--arg branch "${branch_name:-unknown}" --arg reason "$_reason" \
+		--arg gate "phase1-scaler-repin" \
+		'{ts: $ts, sha: $sha, branch: $branch, reason: $reason, gate: $gate}' \
+		>>"$_repin_log" 2>/dev/null
+}
+
+# DEFER, DON'T DESTROY. `--repin` used to remove the old pin and log the
+# change even while cr_ran=0, where the CR-informed gate further down declines
+# to WRITE a replacement. Run in that state, --repin left the branch with: the
+# old pin deleted, a durable audit row claiming a new cap, and NO pin at all —
+# so every later ordinary call re-resolved fresh, which is precisely the
+# ratchet this whole feature removes, with the trail asserting the opposite.
 #
 # cr_ran can be 0 on a branch that HAS been pinned: cr-local-review.jsonl is
 # append-only and SHARED across branches, and the scan window is the last 50
@@ -447,81 +642,58 @@ PIN_FILE="$PIN_DIR/${branch_slug}.json"
 # proceeding costs the pin and lies about it.
 if [ "$REPIN" = "1" ] && [ -n "$branch_slug" ] && [ "$cr_ran" = "0" ]; then
 	_pin_state_add "repin-deferred-no-cr"
-	echo "phase1-scaler: WARN: --repin REFUSED — CR has not reported for this branch (cr_ran=0), so there is no informed value to re-pin to. The existing pin is UNTOUCHED and nothing was logged; re-run after a CR round. (A shared, append-only cr-local-review.jsonl can roll this branch's row out of the 50-row scan window, which looks the same from here.)" >&2
+	echo "phase1-scaler: WARN: --repin REFUSED — CR has not reported for this branch (cr_ran=0: no COMPLETE review of a commit on this branch in the scan window), so there is no informed value to re-pin to. The existing pin is UNTOUCHED and nothing was logged; re-run after a CR round. (A shared, append-only cr-local-review.jsonl can roll this branch's row out of the 50-row scan window, which looks the same from here.)" >&2
 elif [ "$REPIN" = "1" ] && [ -n "$branch_slug" ]; then
-	# REMOVAL FIRST, and verified by ABSENCE. The earlier order wrote the
-	# audit row, then attempted the removal, then set repinned=1 regardless —
-	# so when the removal failed the surviving pin was re-read below,
-	# `pinned=1` won, the OLD cap was served, and both `--explain` and a
-	# durable audit row announced a change that had not happened. Verified
-	# live against a read-only pin dir: ROUNDS=3 served while the row claimed
-	# new_rounds=5.
+	# STAGE → AUDIT → SWAP (plex_arr_media_stack#1199). Nothing about the existing pin changes
+	# until its replacement is written AND the change is on record:
 	#
-	# An audit trail that records changes which did not occur is worse than
-	# none, so nothing is claimed until the old pin is actually gone.
-	rm -f "$PIN_FILE" 2>/dev/null || true
-	if [ -f "$PIN_FILE" ]; then
+	#   stage  the new pin goes to a temp file beside the old one. Unwritable:
+	#          refuse — old pin untouched, nothing logged.
+	#   audit  then the row. --repin is sold as audit-logged, so a failed
+	#          append REFUSES the repin, as every other audited escape in
+	#          this repo refuses its override (see _lib/pipeline-skip.sh).
+	#   swap   then one rename replaces the old pin.
+	#
+	# The previous order — remove, log, write — failed at every step: a failed
+	# write left NO pin while --explain said repinned=1 and the row claimed a
+	# new cap, and a failed append only warned before changing the cap. The
+	# order before THAT logged first and removed second, so a failed removal
+	# logged a change that never happened (verified: ROUNDS=3 served while the
+	# row claimed new_rounds=5). An audit trail that records changes which did
+	# not occur is worse than none; so is one that misses a change that did.
+	#
+	# One narrow window remains: the rename failing after a write into the same
+	# directory succeeded (a sticky shared PHASE1_SCALER_PIN_DIR where another
+	# user owns the old pin). It is reported, and the row then overstates.
+	# Swapping before logging would trade it for an UNLOGGED change instead,
+	# which is the worse of the two.
+	_repin_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	_repin_tmp=$(_pin_stage "$_repin_ts") || _repin_tmp=""
+	if [ -z "$_repin_tmp" ]; then
 		_pin_state_add "repin-failed"
-		echo "phase1-scaler: WARN: --repin could NOT remove the existing pin at $PIN_FILE — the pinned cap is UNCHANGED and nothing was logged. Fix the permissions and retry." >&2
+		echo "phase1-scaler: WARN: --repin could NOT write a replacement pin in $PIN_DIR — the pinned cap is UNCHANGED and nothing was logged. Fix the permissions and retry." >&2
+	elif ! _repin_audit; then
+		rm -f "$_repin_tmp" 2>/dev/null || true
+		_pin_state_add "repin-audit-failed"
+		echo "phase1-scaler: WARN: --repin REFUSED — its audit row could NOT be written to $_repin_log, and an unlogged cap change is what audit-logging rules out. The pinned cap is UNCHANGED; fix the log's permissions and retry." >&2
+	elif ! mv -f "$_repin_tmp" "$PIN_FILE" 2>/dev/null; then
+		rm -f "$_repin_tmp" 2>/dev/null || true
+		_pin_state_add "repin-failed"
+		echo "phase1-scaler: WARN: --repin logged its audit row but could NOT move the new pin into $PIN_FILE — the pinned cap is UNCHANGED, so that row records a re-pin that did not happen. Fix the permissions and retry." >&2
 	else
-		# `--repin` is sold as audit-logged; a silent write failure makes that
-		# sentence false exactly when someone is changing a cap on purpose.
-		#
-		# Written through _lib/pipeline-skip.sh, the repo's DESIGNATED single
-		# writer for this log, which escapes via `jq --arg`. The hand-rolled
-		# printf this replaced interpolated PHASE1_REPIN_REASON unescaped: a
-		# reason containing `"}` and a newline appended attacker-authored rows
-		# that `jq -rs` then parsed as genuine records — forged bypass entries
-		# in the durable audit log that session-start-report.sh counts, or an
-		# unbalanced quote that broke the whole-file pass. Verified.
-		_repin_log="${SKIP_LOG:-$REPO_ROOT/.claude/logs/pipeline-skip.jsonl}"
-		_psl_lib="$REPO_ROOT/_lib/pipeline-skip.sh"
-		_repin_logged=0
-		if [ -r "$_psl_lib" ]; then
-			# shellcheck source=../_lib/pipeline-skip.sh
-			# shellcheck disable=SC1090
-			source "$_psl_lib" 2>/dev/null || true
-		fi
-		if command -v pipeline_skip_log >/dev/null 2>&1; then
-			PIPELINE_GATE_SKIP_REASON="${PHASE1_REPIN_REASON:-unstated} (phase1-scaler --repin -> rounds=$rounds)" \
-				pipeline_skip_log "phase1-scaler-repin" && _repin_logged=1
-		elif command -v jq >/dev/null 2>&1 && mkdir -p "$(dirname "$_repin_log")" 2>/dev/null; then
-			# Fallback when the lib is absent — still jq-escaped, never printf.
-			jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-				--arg branch "$branch_slug" \
-				--arg reason "${PHASE1_REPIN_REASON:-unstated}" \
-				--argjson new_rounds "$rounds" \
-				'{ts:$ts, kind:"phase1-scaler-repin", branch:$branch, reason:$reason, new_rounds:$new_rounds}' \
-				>>"$_repin_log" 2>/dev/null && _repin_logged=1
-		fi
-		if [ "$_repin_logged" = "0" ]; then
-			echo "phase1-scaler: WARN: --repin audit row could NOT be written to $_repin_log; the re-pin still happened but is untracked" >&2
-		fi
 		# Tracked SEPARATELY from `tier`. Appending "+repinned" to the tier
 		# string meant the marker was persisted into the new pin file and
 		# every later read reported `moderate+repinned` forever — a one-off
 		# event conflated with the tier field, permanently.
 		repinned=1
+		pin_ts=$_repin_ts
 	fi
 fi
 
-# A pin that arrived WITH THE BRANCH is not this machine's decision about how
-# much review the branch needs — it is the branch's own claim about that, and
-# the two are opposites. `.claude/.session-state/` is gitignored, but nothing
-# stops `git add -f`, so a hostile PR could ship `{"rounds":1}` and the
-# reviewer's checked-out pipeline would honour it as both the phase1-before-cr
-# floor and the ship-pr-cycle cap — cutting the review its own diff receives.
-#
-# Tracked pin => ignore and re-resolve locally. Cheap check, and it fails
-# toward MORE review.
-if [ -n "$branch_slug" ] && [ -f "$PIN_FILE" ] &&
-	git ls-files --error-unmatch "$PIN_FILE" >/dev/null 2>&1; then
-	_pin_state_add "tracked-ignored"
-	echo "phase1-scaler: WARN: $PIN_FILE is TRACKED BY GIT — a pin that arrives with the branch is the branch's claim about its own review depth, not this machine's. Ignoring it and re-resolving locally; remove it from the index (git rm --cached)." >&2
-	PIN_FILE="$PIN_DIR/${branch_slug}.json.ignored-tracked"
-fi
-
-if [ -n "$branch_slug" ] && [ -f "$PIN_FILE" ]; then
+# Not after a successful --repin: the pin was just replaced with THIS resolve,
+# and reading it back would only relabel a fresh number as a held one. A
+# refused or failed --repin does read, so the old cap is still served.
+if [ "$repinned" = "0" ] && [ -n "$branch_slug" ] && [ -f "$PIN_FILE" ]; then
 	# ONE jq, not three. This runs on every gate call, and three sequential
 	# forks reading the same small file — each with its own rc guard — is
 	# three times the process cost for one read.
@@ -605,9 +777,12 @@ fi
 # p05_ran=0, hence that tier, so the resolve stayed unpinned at 2 even though
 # CR HAD spoken. A later 13-finding round then raised the cap to 5. The whole
 # bug, reintroduced by a redundant guard.
+#
+# Never under --repin, which has already settled the pin above: a successful
+# one wrote it, and a refused one changes NOTHING — not even an absent pin.
 if [ "$pinned" = "0" ] && [ -n "$branch_slug" ] && [ "$cr_ran" = "0" ]; then
 	_pin_state_add "deferred-no-signal"
-elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ]; then
+elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ] && [ "$REPIN" = "0" ]; then
 	pin_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	# Tracked explicitly rather than inferred from `[ -f "$PIN_FILE" ]`. The
 	# existence test was WRONG when a stale pin from a prior run was already
@@ -641,49 +816,36 @@ elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ]; then
 		# say nothing — and a prune that silently stops working just grows the
 		# directory forever, which is the failure nobody notices until it is
 		# large.
-		# `-name '*-[0-9]*.json'` matches OUR filename shape (slug + cksum
-		# suffix), not every JSON in the directory. PHASE1_SCALER_PIN_DIR is
-		# operator-supplied, and a `-delete` over `*.json` in a directory that
-		# turned out to hold something else is a destructive default for a
-		# hook that runs automatically. Narrow first, delete second.
-		# BOTH suffixes. The tracked-pin branch redirects PIN_FILE to
-		# `<slug>.json.ignored-tracked` and the write block then writes THERE,
-		# so a glob matching only `*.json` left those to accumulate forever —
-		# the prune silently not covering the very file the newest code path
-		# creates.
+		# OUR filename shape exactly, not every JSON in the directory: the
+		# slug, a dash, the cksum digits, `.json` — and that plus
+		# `.ignored-tracked`, the name the tracked-pin redirect writes, or
+		# those would accumulate forever. PHASE1_SCALER_PIN_DIR is
+		# operator-supplied, and a `-delete` over files that merely LOOK like
+		# ours, in a directory that turned out to hold something else, is a
+		# destructive default for a hook that runs automatically. Narrow
+		# first, delete second.
+		#
+		# `-regex`, because a glob cannot say "digits up to the extension": the
+		# `-name '*-[0-9]*.json'` this replaced matched any dash-digit before
+		# `.json` — report-2025-final.json included (plex_arr_media_stack#1199). Only `.`, `*`,
+		# `[...]` and `\.` are used, which read the same in BSD find's basic
+		# regex and GNU find's emacs default, and -regex matches the WHOLE path
+		# on both — hence the leading `.*/`.
 		_prune_rc=0
 		_prune_err=$(find "$PIN_DIR" -maxdepth 1 \
-			\( -name '*-[0-9]*.json' -o -name '*-[0-9]*.json.ignored-tracked' \) \
+			\( -regex '.*/[A-Za-z0-9._-][A-Za-z0-9._-]*-[0-9][0-9]*\.json' \
+			-o -regex '.*/[A-Za-z0-9._-][A-Za-z0-9._-]*-[0-9][0-9]*\.json\.ignored-tracked' \) \
 			-type f -mtime +30 -delete 2>&1 >/dev/null) || _prune_rc=$?
 		if [ "$_prune_rc" -ne 0 ] || [ -n "$_prune_err" ]; then
 			echo "phase1-scaler: WARN: could not prune stale pins in $PIN_DIR (rc=$_prune_rc${_prune_err:+: $_prune_err}); old branch pins may accumulate" >&2
 		fi
-		# mktemp, not "$PIN_FILE.$$". The predictable name was opened with a
-		# plain `>`, which FOLLOWS a pre-planted symlink and truncates whatever
-		# it points at — verified. That matters precisely in the shared or
-		# relocated pin directory PHASE1_SCALER_PIN_DIR advertises, and
-		# symlink-write-guard.sh does not see writes made inside a script.
-		_pin_tmp=$(mktemp "$PIN_DIR/.pin.XXXXXX" 2>/dev/null) || _pin_tmp=""
-		# jq builds the JSON, so every interpolated value is ESCAPED. The
-		# printf template this replaced put $BASE — the raw `--base` argument —
-		# unescaped into a JSON string: `--base 'x","rounds":1,"junk":"'`
-		# emitted a syntactically valid pin carrying a SECOND rounds key, which
-		# jq resolves last-wins as 1, and the read-side `^[1-9][0-9]*$` check
-		# accepted it. One crafted invocation durably capped the branch at a
-		# single review round. Verified.
-		if [ -n "$_pin_tmp" ] &&
-			jq -nc --argjson rounds "$rounds" --arg tier "$tier" \
-				--arg pinned_at "$pin_ts" --arg base "$BASE" \
-				--argjson cr_at_pin "$cr_count" --argjson p05_at_pin "$p05_count" \
-				'{rounds:$rounds, tier:$tier, pinned_at:$pinned_at, base:$base, cr_at_pin:$cr_at_pin, p05_at_pin:$p05_at_pin}' \
-				>"$_pin_tmp" 2>/dev/null; then
+		_pin_tmp=$(_pin_stage "$pin_ts") || _pin_tmp=""
+		if [ -n "$_pin_tmp" ]; then
 			if mv -f "$_pin_tmp" "$PIN_FILE" 2>/dev/null; then
 				_pin_written=1
 			else
 				rm -f "$_pin_tmp" 2>/dev/null || true
 			fi
-		else
-			[ -z "$_pin_tmp" ] || rm -f "$_pin_tmp" 2>/dev/null || true
 		fi
 	fi
 	# An unwritable pin is not fatal: the tier just gets recomputed next call,
@@ -707,8 +869,17 @@ elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ]; then
 fi
 
 # Sensitive-path floor — compose/crypto/auth edits force min 2 rounds.
+# (#2665) Diffed from the merge-base with the freshest ref for $BASE, like
+# every other Phase 1 reader (_lib/review-base.sh is the SSOT): with a stale
+# local main, an already-merged PR's compose or auth file landed in this list
+# and raised the floor for a branch that never touched one.
+_scope_base=$BASE
+if [ -n "$SCALER_DIR" ] && [ -r "$SCALER_DIR/../_lib/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$SCALER_DIR/../_lib/review-base.sh" && _scope_base=$(review_base_rev "$BASE")
+fi
 sensitive=0
-changed_files=$(git diff --name-only "${BASE}..HEAD" 2>/dev/null || echo "")
+changed_files=$(git diff --name-only "${_scope_base}..HEAD" 2>/dev/null || echo "")
 case "$changed_files" in
 *"stacks/"*compose.yaml* | *"config/"*.enc* | *"authelia/"* | *"swag/"* | *".gitleaks"*)
 	sensitive=1

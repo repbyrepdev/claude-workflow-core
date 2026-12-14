@@ -435,14 +435,16 @@ _dispatch_feature_branch() {
 	fi
 	local rc=0 skipped=0
 	# Source the shared SSOTs (#2416): branch-convention (the single canonical
-	# naming rule, also used by the creation-time gate issue-before-code) and the
+	# naming rule, also used by the creation-time gate issue-before-code), the
 	# gh-issue-not-found classifier (shared so the missing-vs-transient rule can't
-	# drift between enforcers). Both live in ../_lib relative to this script.
-	local _lib_dir _bc_lib _cls_lib
+	# drift between enforcers), and the git hooks dir resolver (#2667, shared
+	# with the hook installers). All live in ../_lib relative to this script.
+	local _lib_dir _bc_lib _cls_lib _ghd_lib
 	_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib
 	_bc_lib="$_lib_dir/branch-convention.sh"
 	_cls_lib="$_lib_dir/gh-issue-classify.sh"
-	if [ ! -f "$_bc_lib" ] || [ ! -f "$_cls_lib" ]; then
+	_ghd_lib="$_lib_dir/git-hooks-dir.sh"
+	if [ ! -f "$_bc_lib" ] || [ ! -f "$_cls_lib" ] || [ ! -f "$_ghd_lib" ]; then
 		_log "✗ missing SSOT lib(s) under: $_lib_dir"
 		return 1
 	fi
@@ -450,6 +452,8 @@ _dispatch_feature_branch() {
 	source "$_bc_lib"
 	# shellcheck source=../_lib/gh-issue-classify.sh
 	source "$_cls_lib"
+	# shellcheck source=../_lib/git-hooks-dir.sh
+	source "$_ghd_lib"
 	# Resolve repo + current branch.
 	local repo_root
 	if ! repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
@@ -466,11 +470,14 @@ _dispatch_feature_branch() {
 	# + issue-slug). branch_convention_validate returns 0 only for a fully-valid
 	# work branch; scratch (rc 1) and malformed (rc 2) both fail this PR-time
 	# gate, where the current branch must already be a convention branch.
+	# That includes `[no-issue: …]` work (#2667): it lives on a scratch branch,
+	# and a PR always needs an issue (pr-lint), so the hint says how to get one.
 	local rule1_ok=1
 	if ! branch_convention_validate "$branch"; then
 		_log "✗ branch name not per convention: $branch"
 		_log "    expected: $(branch_convention_expected)"
 		_log "    fix: git branch -m <type>/vX.Y.Z/<issue-num>-<slug>"
+		_log "    $(branch_convention_no_issue_hint)"
 		rc=1
 		rule1_ok=0
 	fi
@@ -531,10 +538,29 @@ _dispatch_feature_branch() {
 		# Rule 1 failed — skip Rules 2+3 (they'd query garbage).
 		skipped=$((skipped + 2))
 	fi
-	# Rule 4: pre-commit hook installed in this working tree.
-	if [ ! -f "$repo_root/.git/hooks/pre-commit" ]; then
-		_log "✗ pre-commit hook not installed (.git/hooks/pre-commit missing)"
-		_log "    fix: pre-commit install"
+	# Rule 4: pre-commit hook installed where git will run it, as
+	# _lib/git-hooks-dir.sh resolves it (#2667): in a linked worktree `.git` is
+	# a FILE and the hooks live in the common dir, and core.hooksPath moves
+	# them anywhere, so `<toplevel>/.git/hooks` is wrong in both cases. A dir
+	# outside this repo (a global or system core.hooksPath) is shared by every
+	# repo, so a pre-commit there is not this repo's and does not count.
+	local hooks_dir hooks_rc=0
+	hooks_dir=$(git_hooks_dir "$repo_root" 2>/dev/null) || hooks_rc=$?
+	if [ "$hooks_rc" -eq 2 ]; then
+		_log "✗ git runs this repo's hooks from $hooks_dir, outside this repository — a pre-commit there belongs to every repo that uses the dir, not to this one"
+		_log "    fix: if core.hooksPath is set (git config --show-origin --get core.hooksPath says where), unset it there; if .git/hooks is a symlink, make it a real dir. Then pre-commit install"
+		rc=1
+	elif [ "$hooks_rc" -ne 0 ]; then
+		_log "✗ could not resolve the git hooks dir (git rev-parse --git-path hooks failed)"
+		rc=1
+	elif [ ! -f "$hooks_dir/pre-commit" ]; then
+		_log "✗ pre-commit hook not installed ($hooks_dir/pre-commit missing)"
+		# pre-commit refuses to install while core.hooksPath is set.
+		if [ -n "$(git -C "$repo_root" config core.hooksPath 2>/dev/null)" ]; then
+			_log "    fix: core.hooksPath is set, so pre-commit install refuses; unset it (git config --unset core.hooksPath) then pre-commit install, or add a pre-commit hook to $hooks_dir"
+		else
+			_log "    fix: pre-commit install"
+		fi
 		rc=1
 	fi
 	# Rule 5 (advisory): tracking remote configured. Not gating.

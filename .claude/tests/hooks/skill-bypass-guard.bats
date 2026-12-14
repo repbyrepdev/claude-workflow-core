@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # covers: hooks/skill-bypass-guard.sh
+# shellcheck disable=SC2030,SC2031  # bats @test bodies run in subshells; _assert_denied reads the status/output of its own `run`
 #
 # v0.31 #224 (guard self-defeat): the guard's model-facing deny directives must
 # NOT advertise SKILL_WRAPPER=1 as a typable bypass — doing so trains the exact
@@ -314,6 +315,77 @@ EOF
 	# Still names the ledger, so the operator knows which record went missing
 	# rather than only that something was refused.
 	[[ $output == *"cr-local-review.jsonl"* ]]
+}
+
+# _assert_denied <command> — the guard must emit a deny for it.
+_assert_denied() {
+	_run_guard "$1"
+	[ "$status" -eq 0 ] || {
+		echo "guard exited $status on: $1"
+		return 1
+	}
+	case "$output" in
+	*'"permissionDecision":"deny"'*) ;;
+	*)
+		echo "slipped the guard: $1"
+		echo "output: $output"
+		return 1
+		;;
+	esac
+}
+
+# _assert_allowed <command> — exit 0 and NO deny (status first, so a crash
+# that printed nothing cannot pass as an allow).
+_assert_allowed() {
+	_run_guard "$1"
+	[ "$status" -eq 0 ] || {
+		echo "guard exited $status on: $1"
+		return 1
+	}
+	case "$output" in
+	*'"permissionDecision":"deny"'*)
+		echo "falsely blocked: $1"
+		return 1
+		;;
+	esac
+}
+
+@test "a QUOTED global-flag value does not slip the coderabbit guard (plex_arr_media_stack#1199)" {
+	# The bare-value class between `coderabbit` and `review` excluded
+	# quotes, so the quoted spelling of the separated-argument case the
+	# #2548 test pins walked straight past the matcher.
+	_assert_denied "coderabbit -c 'cfg.yaml' review" || return 1
+	_assert_denied 'coderabbit -c "cfg.yaml" review --base main' || return 1
+	_assert_denied 'coderabbit --config="my cfg.yaml" review' || return 1
+	_assert_denied 'coderabbit -c "$HOME/cfg.yaml" review' || return 1
+	_assert_denied 'coderabbit -c ~/cfg.yaml review'
+}
+
+@test "review GLUED to a separator is still a review: classifier and matcher (plex_arr_media_stack#1199)" {
+	# `review;` failed both the SKILL_WRAPPER classifier and cr_pattern's
+	# space-or-EOL end, so `coderabbit review; :` ran unblocked — with or
+	# without the caller-settable marker. `coderabbit review` takes no
+	# argument to be a full review, so the glued form is the whole command.
+	_assert_denied 'coderabbit review; :' || return 1
+	_assert_denied 'SKILL_WRAPPER=1 coderabbit review; :' || return 1
+	_assert_denied 'coderabbit review&& echo done' || return 1
+	_assert_denied 'coderabbit review|tee review.log' || return 1
+	_assert_denied 'coderabbit review&' || return 1
+	_assert_denied '(coderabbit review)' || return 1
+	_assert_denied 'coderabbit review>review.log' || return 1
+	_assert_denied "bash -lc 'coderabbit review;'" || return 1
+	_assert_denied $'coderabbit review\n:'
+}
+
+@test "the widened coderabbit matcher stops at command boundaries: no new false blocks (plex_arr_media_stack#1199)" {
+	# The word run may cross quotes now, but never a control operator: a
+	# `review` that belongs to a DIFFERENT command stays free, as do
+	# subcommands that merely start with the letters.
+	_assert_allowed "coderabbit auth status && echo 'review later'" || return 1
+	_assert_allowed 'coderabbit --version; echo review' || return 1
+	_assert_allowed 'coderabbit --help | grep review' || return 1
+	_assert_allowed 'coderabbit reviews' || return 1
+	_assert_allowed 'git log --grep "coderabbit review;" --oneline'
 }
 
 @test "coderabbit deny survives wrapper and env prefixes (#2548)" {

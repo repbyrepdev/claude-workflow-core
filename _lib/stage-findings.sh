@@ -136,25 +136,26 @@ _stage_findings_count() {
 		# took head's status, so a jq failure read as "no rows" -> 0.
 		if [ -z "$n" ]; then
 			local _sf_st _sf_nonskip _sf_grep_rc=0
-			_sf_st=$(mktemp -t sf-p05st.XXXXXX) || {
+			# Nothing is piped after this jq, so `||` sees jq's own status,
+			# as in the authority's `_any=$(jq …) || _any_rc=$?`.
+			# A status that is "" or ends in a newline prints an empty line,
+			# which counts as a non-skip. The command substitution would
+			# strip it when it comes last and turn the sha into a skip-only
+			# 0, so such a status becomes "?" like a missing one.
+			_sf_st=$(jq -r -R --arg s "$sha" '
+				fromjson? | select(.sha == $s) | (.status // "?")
+				| if type == "string" and (. == "" or endswith("\n")) then "?" else . end' \
+				"$log" 2>/dev/null) || {
 				printf 'unknown\n'
 				return 2
 			}
-			if ! jq -r -R --arg s "$sha" 'fromjson? | select(.sha == $s) | (.status // "?")' \
-				"$log" >"$_sf_st" 2>/dev/null; then
-				rm -f "$_sf_st"
-				printf 'unknown\n'
-				return 2
-			fi
-			if [ ! -s "$_sf_st" ]; then
-				rm -f "$_sf_st"
+			if [ -z "$_sf_st" ]; then
 				printf '0\n'
 				return 0
 			fi
 			# grep rc 1 means no line matched, i.e. every status is a skip.
 			# rc > 1 is a real failure and must not read as "only skips".
-			_sf_nonskip=$(grep -cv '^skipped-' "$_sf_st") || _sf_grep_rc=$?
-			rm -f "$_sf_st"
+			_sf_nonskip=$(printf '%s\n' "$_sf_st" | grep -cv '^skipped-') || _sf_grep_rc=$?
 			if [ "$_sf_grep_rc" -gt 1 ] || [ "${_sf_nonskip:-x}" != "0" ]; then
 				printf 'unknown\n'
 				return 2

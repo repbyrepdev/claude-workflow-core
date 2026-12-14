@@ -12,7 +12,23 @@
 # resolves to the scratch, not the real repo) + a scratch CONSUMER, then
 # drives the REAL refresh-from-source.sh against them.
 
+load ../assert
+
 setup() {
+	# FIRST, before any fixture or git call: clear git's repository-local
+	# variables (GIT_DIR, GIT_INDEX_FILE, ...). Inherited from a git hook,
+	# they point every git call here — _commit_consumer's init and commit,
+	# the refresh's own listings — at the caller's repository instead of the
+	# scratch one. git's own list, not a hand-kept one; refuse if it is empty,
+	# since then nothing was cleared.
+	local _git_env
+	_git_env=$(git rev-parse --local-env-vars) || return 1
+	[ -n "$_git_env" ] || {
+		echo "FATAL: git rev-parse --local-env-vars listed nothing to clear" >&2
+		return 1
+	}
+	# shellcheck disable=SC2086 # one variable name per word
+	unset $_git_env
 	# Hard-fail (not `skip`) on a missing prerequisite: a skipped bats test
 	# counts as passing, so skipping here would silently green the whole
 	# drift-gate suite in a lean env — the exact "bats skip = pass" trap
@@ -57,6 +73,9 @@ _build_plugin() {
 		"$PLUGIN/.github" "$PLUGIN/.claude" "$PLUGIN/.claude-plugin"
 	cp "$REAL_SCRIPT" "$PLUGIN/scripts/refresh-from-source.sh"
 	chmod +x "$PLUGIN/scripts/refresh-from-source.sh"
+	# The plugin-pin reader the script requires (#2664); not in the SSOT list.
+	cp "$(dirname "$REAL_SCRIPT")/../_lib/resolve-plugin-pin.sh" \
+		"$(dirname "$REAL_SCRIPT")/../_lib/resolve-plugin-identity.sh" "$PLUGIN/_lib/"
 	printf '#!/usr/bin/env bash\necho new\n' >"$PLUGIN/hooks/testhook.sh"
 	printf '#!/usr/bin/env bash\necho other-new\n' >"$PLUGIN/hooks/other.sh"
 	printf '#!/usr/bin/env bash\n: lib\n' >"$PLUGIN/_lib/broken.sh"
@@ -102,6 +121,56 @@ EOF
 }
 
 _refresh() { run bash "$PLUGIN/scripts/refresh-from-source.sh" "$@"; }
+
+# (#2664) Run the script the way an operator does: directly, so the kernel
+# honours its `#!/bin/bash` shebang. On macOS that is bash 3.2, which could not
+# parse the gate's discovery loop; `bash <script>` takes bash from PATH
+# (usually 5.x) and hid the failure from every test above.
+_refresh_via_shebang() { run "$PLUGIN/scripts/refresh-from-source.sh" "$@"; }
+
+# (#2664) Fail when any line of $output also appears as a line of the refresh
+# script's own source. Lines are compared trimmed and only from 20 characters
+# up, so short or blank lines cannot collide by accident.
+_assert_no_source_echo() {
+	local src="$PLUGIN/scripts/refresh-from-source.sh" srclines line hits=""
+	srclines=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$src" | awk 'length($0) >= 20') || return 1
+	while IFS= read -r line; do
+		line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+		[ "${#line}" -ge 20 ] || continue
+		if printf '%s\n' "$srclines" | grep -qxF -- "$line"; then
+			hits="$hits$line"$'\n'
+		fi
+	done <<<"$output"
+	[ -z "$hits" ] || {
+		echo "refresh output echoes its own source:"
+		printf '%s' "$hits"
+		return 1
+	}
+}
+
+# (#2664) Make the scratch consumer a git repo with everything committed, as a
+# real consumer is, so a refresh leaves its changes uncommitted.
+_commit_consumer() {
+	(cd "$CONSUMER" && git init -q &&
+		git -c core.excludesFile=/dev/null add -A &&
+		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+			-c core.hooksPath=/dev/null commit -qm fixture) || {
+		echo "could not commit the scratch consumer"
+		return 1
+	}
+}
+
+@test "setup leaves none of git's repository-local variables set (#2664)" {
+	# Run inside a git hook, any one of these would aim this suite's git
+	# calls at the caller's repository.
+	local v
+	for v in $(git rev-parse --local-env-vars); do
+		if [ -n "${!v+set}" ]; then
+			echo "still set after setup: $v"
+			return 1
+		fi
+	done
+}
 
 @test "gate: covering test matching the NEW contract → rc=0, verified" {
 	_write_test testhook new
@@ -291,4 +360,84 @@ EOF
 	run env REFRESH_DRIFT_GATE_SKIP=1 bash "$PLUGIN/scripts/refresh-from-source.sh" --consumer-path "$CONSUMER"
 	[ "$status" -eq 0 ]
 	[[ $output == *"drift-gate] skipped"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# #2664 — the drift gate under the script's own `#!/bin/bash` shebang. On
+# macOS that is bash 3.2, which could not parse the discovery loop inside a
+# process substitution: it printed the loop's source as a "bad substitution"
+# error, verified nothing, and the refresh exited 0 over a red covering test.
+# ---------------------------------------------------------------------------
+
+@test "gate (#2664): via its #!/bin/bash shebang a stale covering suite still BLOCKS rc=4" {
+	# The real-world shape (media-server pipeline-skip-counter.bats): one
+	# suite covers two hooks and greps the mirror's SOURCE for a pattern the
+	# refresh removed.
+	cat >"$CONSUMER/.claude/tests/hooks/skipcount.bats" <<'EOF'
+#!/usr/bin/env bats
+# covers: .claude/hooks/testhook.sh .claude/hooks/session-start-report.sh
+@test "hook still carries the OLD code" {
+	grep -q 'echo old' "$BATS_TEST_DIRNAME/../../hooks/testhook.sh"
+}
+EOF
+	_refresh_via_shebang --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	assert_output_contains "BLOCKED" || return 1
+	assert_output_contains "skipcount.bats"
+}
+
+@test "gate (#2664): refresh output never echoes the script's own source" {
+	_write_test testhook old
+	_refresh_via_shebang --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	assert_output_contains "BLOCKED" || return 1
+	assert_output_lacks "bad substitution" || return 1
+	_assert_no_source_echo
+}
+
+@test "gate (#2664): a re-run that cannot list the uncommitted mirrors exits 2, never passes unverified" {
+	# The re-run replaces nothing, so git's list of mirrors still differing
+	# from HEAD is all that brings the red suite back. A corrupt index makes
+	# that list impossible to produce.
+	_write_test testhook old
+	_commit_consumer || return 1
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	printf 'garbage' >"$CONSUMER/.git/index"
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not list"
+}
+
+@test "gate (#2664): a re-run after a BLOCKED refresh re-verifies the uncommitted mirrors" {
+	# The BLOCKED message says to fix the tests and re-run. The re-run
+	# replaces nothing (the first run already did), so a gate keyed only on
+	# "replaced in this run" verified nothing and exited 0 over the same red
+	# suite. Mirrors that still differ from the consumer's HEAD are the
+	# refresh's pending change and must be re-verified.
+	_write_test testhook old
+	_commit_consumer || return 1
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 4 ] || return 1
+	assert_output_contains "testhook.bats" || return 1
+	# Fixing the test (the instructed remedy) turns the re-run green.
+	_write_test testhook new
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "covering consumer tests passed"
+}
+
+@test "gate (#2664): refreshed mirrors no consumer test covers are named as UNVERIFIED" {
+	# testhook is covered (and passes); other.sh is replaced too but no
+	# consumer suite covers it. A passing run must not read as "everything
+	# verified": the uncovered mirror is listed.
+	printf '#!/usr/bin/env bash\necho other-old\n' >"$CONSUMER/.claude/hooks/other.sh"
+	chmod +x "$CONSUMER/.claude/hooks/other.sh"
+	_write_test testhook new
+	_refresh --consumer-path "$CONSUMER"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "UNVERIFIED" || return 1
+	assert_output_contains ".claude/hooks/other.sh"
 }

@@ -12,6 +12,10 @@
 #
 # These tests run the gate against throwaway repos with a real index. They
 # never touch the operator's tree.
+#
+# SC2030/SC2031: a shared assertion helper reads bats' $output, which each
+# @test's `run` sets in that test's own subshell — the intended scope.
+# shellcheck disable=SC2030,SC2031
 
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)
@@ -224,6 +228,97 @@ echo hi'
 	}
 	[[ $output == *"bats-scope"* ]] || {
 		echo "the refusal does not name the missing library: $output"
+		return 1
+	}
+}
+
+# ---- an auto-run suite gets a clean git environment ------------------------
+#
+# Inside `git commit`, git exports GIT_DIR, GIT_INDEX_FILE and the rest of its
+# repo-local set — GIT_CONFIG_PARAMETERS among them, which carries every `-c`
+# into each child git. A suite that builds a scratch repo would then act on
+# THIS one: on 2026-12-14 that re-initialised real repos as bare and rewrote
+# a repo's user identity.
+
+# A covered script, plus a stub runner that records three of those variables
+# in $WORK/seen-env and exits 0.
+_stage_env_recording_suite() {
+	_stage hooks/thing.sh '#!/bin/bash
+set -u
+echo hi'
+	_stage .claude/tests/hooks/thing.bats '#!/usr/bin/env bats
+# covers: hooks/thing.sh
+@test "x" { true; }'
+	printf '%s\n' '#!/bin/bash' 'printf "%s %s %s\n" "${GIT_DIR-unset}" "${GIT_INDEX_FILE-unset}" "${GIT_CONFIG_PARAMETERS-unset}" >"$(dirname "$0")/../seen-env"' 'exit 0' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+}
+
+# The gate as `git -c test.inherited=yes commit` runs it. The -c value is
+# harmless to the gate's own reads of the index.
+_run_gate_in_commit_env() {
+	run bash -c 'cd "$1" && GIT_DIR="$1/.git" GIT_INDEX_FILE="$1/.git/index" GIT_CONFIG_PARAMETERS="$3" BATS_GATE_AUTORUN=1 "$2"' _ "$WORK" "$GATE" "'test.inherited'='yes'"
+}
+
+_assert_suite_saw_clean_git_env() {
+	[ -f "$WORK/seen-env" ] || {
+		echo "the covering suite was not auto-run: $output"
+		return 1
+	}
+	[ "$(cat "$WORK/seen-env")" = "unset unset unset" ] || {
+		echo "the auto-run suite inherited (GIT_DIR GIT_INDEX_FILE GIT_CONFIG_PARAMETERS): $(cat "$WORK/seen-env")"
+		return 1
+	}
+}
+
+@test "an auto-run suite does not inherit the hook's git env, -c config included" {
+	# GIT_CONFIG_PARAMETERS is the variable a hand-written list of seven
+	# missed; git's own list (`git rev-parse --local-env-vars`) has it.
+	_stage_env_recording_suite
+	_run_gate_in_commit_env
+	_assert_suite_saw_clean_git_env || return 1
+	[[ $output == *"no bats log yet"* ]] || {
+		echo "expected the no-log auto-run branch: $output"
+		return 1
+	}
+}
+
+@test "the auto-run a STALE bats log triggers gets the clean git env too" {
+	# The other call site, and the path every repo that already has a bats
+	# log takes: the log exists but holds no pass at the staged hash.
+	# Reverting just that site to a bare scripts/test.sh left the test above
+	# green, because it never creates a log.
+	_stage_env_recording_suite
+	jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		'{ts: $ts, status: "pass", file: ".claude/tests/hooks/thing.bats", tested_files: [{path: "hooks/thing.sh", hash: "not-the-staged-hash"}]}' \
+		>"$WORK/.claude/logs/bats-run.jsonl"
+	_run_gate_in_commit_env
+	_assert_suite_saw_clean_git_env || return 1
+	[[ $output == *"content not verified"*"auto-running"* ]] || {
+		echo "expected the stale-log auto-run branch: $output"
+		return 1
+	}
+}
+
+@test "an unreadable git env list REFUSES the auto-run rather than running with that env" {
+	# The list now comes from git, so it can fail where a hand-written one
+	# could not, and clearing nothing would be the incident again.
+	_stage_env_recording_suite
+	local real_git
+	real_git=$(command -v git) || return 1
+	mkdir -p "$WORK/shim"
+	printf '#!/bin/bash\ncase " $* " in *" --local-env-vars "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$real_git" >"$WORK/shim/git"
+	chmod +x "$WORK/shim/git"
+	run bash -c 'cd "$1" && PATH="$1/shim:$PATH" GIT_DIR="$1/.git" GIT_INDEX_FILE="$1/.git/index" BATS_GATE_AUTORUN=1 "$2"' _ "$WORK" "$GATE"
+	[ "$status" -ne 0 ] || {
+		echo "the gate passed without running the suite: $output"
+		return 1
+	}
+	[ ! -f "$WORK/seen-env" ] || {
+		echo "the suite ran anyway, with: $(cat "$WORK/seen-env")"
+		return 1
+	}
+	[[ $output == *"--local-env-vars"* ]] || {
+		echo "the refusal does not say why: $output"
 		return 1
 	}
 }

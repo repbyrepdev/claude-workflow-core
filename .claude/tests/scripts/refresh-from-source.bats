@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # covers: scripts/refresh-from-source.sh
 
+load ../assert
+
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." 2>&1 && pwd) || {
 		echo "FATAL: cd failed: $REPO_ROOT" >&2
@@ -21,9 +23,12 @@ setup() {
 			"$PLUGIN/.claude-plugin" "$PLUGIN/_lib"
 		cp "$SCRIPT" "$PLUGIN/scripts/refresh-from-source.sh"
 		chmod +x "$PLUGIN/scripts/refresh-from-source.sh"
-		# Minimal plugin.json for version lookup
+		# The pin reader + the identity it reads the plugin's repo from
+		# (#2664). Not in the fixture's .source-hashes.json, so not copied.
+		cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" "$REPO_ROOT/_lib/resolve-plugin-identity.sh" "$PLUGIN/_lib/"
+		# Minimal plugin.json: version lookup + identity.
 		cat >"$PLUGIN/.claude-plugin/plugin.json" <<'JSON'
-{"name":"test","version":"9.9.9"}
+{"name":"test","version":"9.9.9","repository":"https://github.com/repbyrepdev/claude-workflow-core"}
 JSON
 		# Minimal consumers.yml
 		cat >"$PLUGIN/.github/consumers.yml" <<YAML
@@ -268,6 +273,218 @@ JSON
 	[ "$status" -eq 0 ]
 	[[ $output == *"clean=3"* ]] || return 1
 	[[ $output == *"replaced=0"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# #2664 — a refresh keeps the consumer's plugin pin in step with the files it
+# copies. The consumer pins this plugin's pre-commit hooks by `rev:` in
+# .pre-commit-config.yaml; a refresh that left it behind kept pre-commit on the
+# old hook code and broke ship-pr-cycle's pinned-driver lookup.
+# ---------------------------------------------------------------------------
+
+# A config shaped like media-server's: other repos with their own rev:, a
+# comment inside the plugin block, and a local repo after it.
+_write_pinned_config() { # $1 = the plugin rev line's value as written, [$2 = its repo: value]
+	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<YAML
+repos:
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+
+  # ---- Plugin-provided generic hooks ----
+  - repo: ${2:-https://github.com/repbyrepdev/claude-workflow-core}
+    rev: $1
+    hooks:
+      - id: bash-safety
+      # hash-drift-verify blocks a commit that drifts a mirror
+      - id: hash-drift-verify
+
+  - repo: local
+    hooks:
+      - id: block-env-files
+        name: Block plaintext .env files
+        entry: bash -c 'exit 1'
+        language: system
+YAML
+}
+
+# The plugin rev the config pins, read the way hash-drift.sh reads it.
+_pinned_rev() {
+	yq -r '.repos[] | select(.repo == "https://github.com/repbyrepdev/claude-workflow-core") | .rev' \
+		"$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "real run bumps ONLY the claude-workflow-core rev: to the refreshed version (#2664)" {
+	_write_pinned_config v0.34.108
+	cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_pinned_rev)" = "v9.9.9" ] || return 1
+	assert_output_contains "v0.34.108 → v9.9.9" || return 1
+	# Exactly one line changed — the other repos' rev: lines, the comments and
+	# the layout are untouched.
+	run diff "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+	[ "$(printf '%s\n' "$output" | grep -c '^[<>]')" -eq 2 ] || return 1
+	assert_output_contains "<     rev: v0.34.108" || return 1
+	assert_output_contains ">     rev: v9.9.9"
+}
+
+@test "the pin bump keeps the value's quotes and a trailing comment (#2664)" {
+	_write_pinned_config '"v0.34.108"  # frozen: abc123'
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	grep -qxF '    rev: "v9.9.9"  # frozen: abc123' "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "dry-run reports the pin bump without writing it (#2664)" {
+	_write_pinned_config v0.34.108
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha --dry-run
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "v0.34.108 → v9.9.9 (would bump)" || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ]
+}
+
+@test "refuses BEFORE copying when it cannot locate the plugin rev: line (#2664)" {
+	# A flow-style entry pins the plugin (yq reads it) but has no rev: line of
+	# its own to rewrite. Copying the files anyway would leave them out of step
+	# with the pin, so nothing is copied.
+	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<'YAML'
+repos:
+  - {repo: https://github.com/repbyrepdev/claude-workflow-core, rev: v0.34.108, hooks: [{id: bash-safety}]}
+YAML
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not be located" || return 1
+	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ]
+}
+
+@test "a selected source the plugin checkout lacks refuses BEFORE copying, and the pin stays (#2664)" {
+	# The manifest lists _lib/file-c.sh; this checkout has no such file. A
+	# refresh that skipped it would still move the pin to a release whose
+	# files it did not all copy.
+	_write_pinned_config v0.34.108
+	local ha hb
+	ha=$(shasum -a 256 "$TEST_TMP/plugin/_lib/file-a.sh" | awk '{print $1}')
+	hb=$(shasum -a 256 "$TEST_TMP/plugin/_lib/file-b.sh" | awk '{print $1}')
+	jq -n --arg a "$ha" --arg b "$hb" \
+		'{algorithm: "sha256", files: {"_lib/file-a.sh": $a, "_lib/file-b.sh": $b, "_lib/file-c.sh": $a}}' \
+		>"$TEST_TMP/plugin/.claude/.source-hashes.json"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "_lib/file-c.sh" || return 1
+	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ] || return 1
+	# A source the consumer overrides is not needed, so it may be absent.
+	cat >"$TEST_TMP/consumer/.claude/local-overrides.yml" <<'YAML'
+schema_version: 1
+overrides:
+  - path: .claude/_lib/file-c.sh
+    category: domain-extension
+    reason: "consumer keeps its own"
+    added: "2026-12-14"
+YAML
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_pinned_rev)" = "v9.9.9" ]
+}
+
+@test "--files (a partial refresh) leaves the pin and says the two are out of step (#2664)" {
+	_write_pinned_config v0.34.108
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha --files _lib/file-a.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ] || return 1
+	assert_output_contains "out of step"
+}
+
+@test "a config that does not pin the plugin is left byte-identical (#2664)" {
+	printf 'repos:\n  - repo: https://github.com/adrienverge/yamllint\n    rev: v1.38.0\n    hooks:\n      - id: yamllint\n' \
+		>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	cmp -s "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "a .git-suffixed or SSH-form plugin repo: is bumped too, never skipped silently (#2664)" {
+	# The staleness advisories accept these forms and send the operator here;
+	# an exact-URL match used to copy the files and leave such a pin behind.
+	local url
+	cd "$TEST_TMP/plugin" || return 1
+	for url in https://github.com/repbyrepdev/claude-workflow-core.git \
+		git@github.com:repbyrepdev/claude-workflow-core.git; do
+		_write_pinned_config v0.34.108 "$url"
+		run scripts/refresh-from-source.sh --consumer alpha
+		[ "$status" -eq 0 ] || return 1
+		assert_output_contains "v0.34.108 → v9.9.9" || return 1
+		[ "$(yq -r ".repos[] | select(.repo == \"$url\") | .rev" "$TEST_TMP/consumer/.pre-commit-config.yaml")" = "v9.9.9" ] || {
+			echo "pin not moved for $url"
+			return 1
+		}
+	done
+}
+
+@test "a config that opens with comment lines still has its pin bumped (#2664)" {
+	# bootstrap-repo.sh writes exactly this header. yq's line numbers count
+	# from the end of a leading comment, so a line-number cross-check refused
+	# every freshly bootstrapped consumer.
+	{
+		printf '# Pre-commit config. Layered:\n#   1. Upstream hooks\n#   2. Plugin hooks\n\n'
+		printf 'repos:\n  # Plugin-provided workflow hooks\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v0.34.108\n    hooks:\n      - id: bash-safety\n'
+	} >"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "v0.34.108 → v9.9.9" || return 1
+	[ "$(_pinned_rev)" = "v9.9.9" ]
+}
+
+@test "refuses BEFORE copying when the plugin's rev: value carries a YAML tag it cannot rewrite (#2664)" {
+	# The line reader sees `!!str v0.34.108`; rewriting its first token would
+	# corrupt the value. The rewrite is tried first and checked against the
+	# YAML parser, so the refusal comes before any file is copied.
+	_write_pinned_config '!!str v0.34.108'
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not be located" || return 1
+	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+	grep -qxF '    rev: !!str v0.34.108' "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "refuses BEFORE copying when the plugin's rev: is written before its repo: (#2664)" {
+	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<'YAML'
+repos:
+  - rev: v0.34.108
+    repo: https://github.com/repbyrepdev/claude-workflow-core
+    hooks:
+      - id: bash-safety
+YAML
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "could not be located" || return 1
+	[ ! -f "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ]
+}
+
+@test "a copy that fails partway leaves the pin where it was and says so (rc 3, #2664)" {
+	# The consumer's .claude/_lib is a FILE, so neither mirror can be copied
+	# into it. The files did not move, so the pin must not either.
+	_write_pinned_config v0.34.108
+	printf 'not-a-dir\n' >"$TEST_TMP/consumer/.claude/_lib"
+	cd "$TEST_TMP/plugin" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "[FAIL] _lib/file-a.sh" || return 1
+	assert_output_contains "[PIN] .pre-commit-config.yaml left at v0.34.108" || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ]
 }
 
 @test ".github override via bare relpath is honored (#232)" {

@@ -11,19 +11,11 @@ set -euo pipefail
 # consumers never saw the new content (cache dir for the new version
 # never created) even though source had it.
 #
-# Wiring (one-time per clone — git's post-merge is local-only):
-#   cat >> .git/hooks/post-merge <<'EOF'
-#   if [ -x "$(dirname "$0")/../../hooks/post-merge-release-fire.sh" ]; then
-#       "$(dirname "$0")/../../hooks/post-merge-release-fire.sh" || true
-#   fi
-#   EOF
-#
-# Auto-wiring via scripts/install-machine.sh is TBD (deferred to a
-# follow-up). For now wire by hand using the snippet above.
-#
-# Worktree caveat: git worktrees share .git/hooks/ with the main repo;
-# this snippet resolves the hook script via the main checkout's
-# hooks/ directory. Worktree releases need direct invocation.
+# Wiring (one-time per clone — git's post-merge is local-only): run
+# scripts/install-plugin-git-hooks.sh (Step 4 of scripts/install-machine.sh).
+# It writes the post-merge hook where git reads hooks (`git rev-parse
+# --git-path hooks`: a linked worktree shares the main repo's, #2667), and
+# that hook runs this script from the merging checkout's own toplevel.
 #
 # Behavior:
 #   1. Read ACTIONS_MODE via hooks/_read-actions-mode.sh.

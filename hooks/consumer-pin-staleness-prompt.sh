@@ -1,0 +1,87 @@
+#!/bin/bash
+set -uo pipefail
+# event: UserPromptSubmit
+# auto-register: true
+# (#2664) The consumer pin-staleness advisory, on the first prompt in a repo
+# this session has not checked yet.
+#
+# Why: hooks/session-start-consumer-pin-staleness.sh runs at SessionStart
+# only, for the repo the session STARTED in. A Claude Desktop session that
+# moves into a consumer repo mid-session never fires SessionStart there, so a
+# stale plugin pin went unnoticed until a commit failed on it (media-server
+# pinned v0.34.108 with v0.34.307 installed). This hook runs that same check —
+# it does not reimplement it — the first time a prompt arrives from inside a
+# given repo.
+#
+# Behavior:
+#   - The repo is the git top level of the payload's cwd (else $PWD), so a
+#     subdirectory counts as its repo and each git worktree as its own.
+#   - Silent, and writes nothing, outside a git repo or in a repo whose
+#     .pre-commit-config.yaml does not pin claude-workflow-core.
+#   - Once per session per repo: a marker under
+#     <repo>/.claude/.session-state/consumer-pin-staleness/ records the check;
+#     markers older than 7 days are pruned.
+#   - Prints the check's advisory on STDOUT, which Claude Code adds to the
+#     prompt's context. (Claude never sees stderr from a hook that exits 0,
+#     which is where the SessionStart check writes it.)
+#   - Advisory only: always exits 0, never blocks the prompt.
+#
+# Env vars:
+#   SESSION_START_CONSUMER_PIN_SKIP=1 — bypass (shared with the SessionStart check)
+#   CONSUMER_PIN_PROMPT_CHECK         — override the check script path (test use)
+#
+# Exit codes: 0 — always.
+
+[ "${SESSION_START_CONSUMER_PIN_SKIP:-0}" = "1" ] && exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+payload=$(cat 2>/dev/null) || payload=""
+session_id=$(printf '%s' "$payload" | jq -r '.session_id // empty' 2>/dev/null) || session_id=""
+cwd=$(printf '%s' "$payload" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
+# Nothing to deduplicate on without a session id; SessionStart has already
+# covered the repo the session started in.
+[ -n "$session_id" ] || exit 0
+if [ -z "$cwd" ] || [ ! -d "$cwd" ]; then
+	cwd=$PWD
+fi
+
+top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -n "$top" ] || exit 0
+[ -f "$top/.pre-commit-config.yaml" ] || exit 0
+# Only a consumer, i.e. a repo whose config names the plugin, is checked — and
+# only a consumer gets the state below. Named is decided by the shared pin
+# reader the check itself uses (_lib/resolve-plugin-pin.sh): an entry whose
+# rev: cannot be located still counts, so the check can report it.
+pin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/resolve-plugin-pin.sh"
+[ -r "$pin_lib" ] || exit 0
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$pin_lib" 2>/dev/null || exit 0
+loc_rc=0
+plugin_pin_locate "$top/.pre-commit-config.yaml" >/dev/null 2>&1 || loc_rc=$?
+case "$loc_rc" in
+0 | 3) ;;
+*) exit 0 ;;
+esac
+
+# Session ids come from the payload: slugged so one cannot leave the state
+# dir, plus a checksum because the slug is many-to-one.
+state_dir="$top/.claude/.session-state/consumer-pin-staleness"
+slug=$(printf '%s' "$session_id" | tr -c 'A-Za-z0-9._-' '_')
+sum=$(printf '%s' "$session_id" | cksum | cut -d' ' -f1) || sum=""
+marker="$state_dir/$slug-$sum"
+[ -e "$marker" ] && exit 0
+# Mark before checking. A marker that cannot be written would make the check
+# repeat on every prompt, so then it is skipped — it is only advice.
+if ! mkdir -p "$state_dir" 2>/dev/null || ! : >"$marker" 2>/dev/null; then
+	exit 0
+fi
+find "$state_dir" -type f -mtime +7 -delete 2>/dev/null || true
+
+check="${CONSUMER_PIN_PROMPT_CHECK:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session-start-consumer-pin-staleness.sh}"
+[ -f "$check" ] || exit 0
+# Run from the repo top so the check reads THIS repo's pin.
+out=$(cd "$top" && bash "$check" </dev/null 2>&1) || true
+if [ -n "$out" ]; then
+	printf '%s\n' "$out"
+fi
+exit 0

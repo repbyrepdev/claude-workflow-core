@@ -1,11 +1,13 @@
 #!/bin/bash
-# (#2642) SSOT for "which shell files does the bats discipline apply to".
+# set-u: opt-out — SOURCED library; an option set at the top level leaks
+# into the caller and changes how the rest of ITS script behaves — three
+# consumers, each with its own option contract. Every expansion in the body
+# is guarded (`${1:-}`, `${BATS_SCOPE_DIRS-...}`), so the library does not
+# need it; owning shell options is the caller's business. The marker must
+# open the line, in the first 5 (#2666): a consumer's bash-safety gate checks
+# this file whenever a refresh adds it.
 #
-# NO `set -u` in this file. It is SOURCED, so an option set at the top level
-# leaks into the caller and changes how the rest of ITS script behaves —
-# three consumers, each with its own option contract. Every expansion in the
-# body is guarded (`${1:-}`, `${BATS_SCOPE_DIRS-...}`), so the library does
-# not need it; owning shell options is the caller's business.
+# (#2642) SSOT for "which shell files does the bats discipline apply to".
 #
 # WHY THIS EXISTS
 #

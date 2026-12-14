@@ -92,8 +92,10 @@ If any orphans found: surface to user, ask to delete (`git push origin --delete 
 jq -r '.enabledPlugins["context7@claude-plugins-official"]' ~/.claude/settings.json 2>/dev/null | grep -q true || \
   echo "⚠ context7 plugin is DISABLED. Enable: /plugin enable context7@claude-plugins-official && /reload-plugins"
 
-# Pre-commit git hook must be installed (otherwise commits skip all 7 hooks)
-[ -x .git/hooks/pre-commit ] || echo "⚠ pre-commit git hook not installed. Fix: pre-commit install"
+# Pre-commit git hook must be installed (otherwise commits skip all 7 hooks).
+# Ask git where hooks live: in a linked worktree .git is a file and hooks are
+# in the common dir; core.hooksPath moves them (#2667).
+[ -x "$(git rev-parse --git-path hooks)/pre-commit" ] || echo "⚠ pre-commit git hook not installed. Fix: pre-commit install"
 
 # Repo-level auto-merge must be enabled (Renovate patch/minor auto-merge depends on it)
 # Distinguish API failure from config drift — gh exit code tells us which

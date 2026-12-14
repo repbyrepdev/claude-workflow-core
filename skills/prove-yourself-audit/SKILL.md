@@ -174,7 +174,9 @@ number `audit` prints is a signal for a human to read, not a proof — and it
 is not enforced at commit time.
 
 ### `audit`
-Read-only audit of all records under `.claude/.session-state/prove-yourself/`. Reports count of rejections / fixes / records with missing fields. Exits non-zero if any record is malformed.
+Read-only audit of **this branch's** records under `.claude/.session-state/prove-yourself/`. Reports count of rejections / fixes / records with missing fields. Exits non-zero if any of them is malformed.
+
+A record belongs to the current branch when its stamped `branch` matches, or when a sha it was recorded against (its own `covered_sha`, else the tracked ledger's row for it) is HEAD or lies between HEAD and its merge-base with `origin/<base>` (#2665; predicate: `_lib/prove-yourself-scope.sh`, base resolution: `_lib/review-base.sh`). Records of other branches and finished cycles are reported as `Not this branch's: N` and neither validated nor counted toward the commit gate's coverage — a finished cycle's records written under an older schema no longer refuse every commit. Outside a git repo every record is checked.
 
 ### `check-commit`
 Wired as a pre-commit hook (see below). Runs `audit`, blocks commit if any rejection lacks evidence.
@@ -186,7 +188,7 @@ Wipes all `*.json` records under `.claude/.session-state/prove-yourself/`. Use a
 
 The `check-commit` subcommand is invoked by `.claude/pre-commit-hooks/prove-yourself-gate.sh`. Bypass via `PROVE_YOURSELF_GATE_SKIP=1` (audit-logged like other gate skips).
 
-The gate refuses commits where any `*.json` under `.claude/.session-state/prove-yourself/` has empty required fields (per the `audit` subcommand's per-kind validation). Repeat-rejection detection (≥3 times same finding-id) is **not yet implemented** — tracked as a follow-up enhancement under v4.28 epic #635.
+The gate refuses commits where any of this branch's `*.json` records under `.claude/.session-state/prove-yourself/` has empty required fields (per the `audit` subcommand's per-kind validation), and its per-finding coverage count reads the same branch-scoped set. Repeat-rejection detection (≥3 times same finding-id) is **not yet implemented** — tracked as a follow-up enhancement under v4.28 epic #635.
 
 ## Inline workflow (when not in a review cycle)
 
@@ -234,7 +236,7 @@ If the validator catches one of these, the skill prints the lesson + the origina
 }
 ```
 
-State persists between sessions until manually cleared via `run.sh reset`. There is **no automatic post-merge cleanup hook** today — when a PR ships, run `reset` to wipe stale records (or the next cycle's review will audit them). The ship-pr-cycle orchestrator (follow-up under #635) will eventually handle this automatically.
+State persists between sessions until manually cleared via `run.sh reset`. There is **no automatic post-merge cleanup hook** today — when a PR ships, run `reset` to wipe stale records (the commit gate ignores other branches' records since #2665, but they still accumulate). The ship-pr-cycle orchestrator (follow-up under #635) will eventually handle this automatically.
 
 ## Auto-continue
 

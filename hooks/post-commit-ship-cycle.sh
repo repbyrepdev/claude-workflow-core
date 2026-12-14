@@ -5,12 +5,11 @@ set -euo pipefail
 # after every successful `git commit`. Runs detached so it doesn't block
 # the commit return.
 #
-# Wiring (one-time, per-clone — `.git/hooks/post-commit` is local-only):
-#   cat >> .git/hooks/post-commit <<'EOF'
-#   if [ -x "$(dirname "$0")/post-commit-ship-cycle.sh" ]; then
-#       "$(dirname "$0")/post-commit-ship-cycle.sh" || true
-#   fi
-#   EOF
+# Wiring (one-time, per-clone — git hooks are local-only): run
+# `scripts/ship-pr-cycle.sh install-hook` (consumers: `.claude/skills/
+# ship-pr-cycle/run.sh install-hook`). It writes the post-commit hook where
+# git reads hooks (`git rev-parse --git-path hooks`: a linked worktree shares
+# the main repo's, #2667) and calls this script by its repo path.
 #
 # Behavior:
 #   1. Resolve current HEAD SHA.

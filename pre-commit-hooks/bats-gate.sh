@@ -86,6 +86,31 @@ _bats_gate_ack() {
 		hook_ack_append "bats-gate" "$1" "$2"
 }
 
+# An auto-run suite runs INSIDE `git commit`, where git exports GIT_DIR,
+# GIT_INDEX_FILE and friends. A suite that builds a scratch repo (`git init`,
+# `git config` in a temp dir) then acts on THIS repository instead: on
+# 2026-12-14 that re-initialised a consumer repo and this one as bare and
+# rewrote a repo's user identity. So a suite runs with them cleared; the gate
+# keeps them for its own reads of the staged content.
+#
+# Cleared from git's OWN list, not a hand-written one: `git rev-parse
+# --local-env-vars` names every repo-local variable (15 on git 2.50: among
+# them GIT_CONFIG_PARAMETERS, which carries `-c` config into each child git,
+# and GIT_CONFIG_COUNT) and answers outside a repository too. A list that
+# cannot be read is a refusal, not a suite run with the commit's env intact.
+_run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
+	(
+		if ! _git_env=$(git rev-parse --local-env-vars) || [ -z "$_git_env" ]; then
+			echo "bats-gate: ERROR: \`git rev-parse --local-env-vars\` gave no list — refusing to auto-run $1 with the commit's git environment still exported" >&2
+			exit 2
+		fi
+		while IFS= read -r _v; do
+			[ -z "$_v" ] || unset "$_v"
+		done <<<"$_git_env"
+		scripts/test.sh "$1"
+	)
+}
+
 # Full-bypass path — log + allow.
 if [ "${TEST_GATE_SKIP:-0}" = "1" ]; then
 	reason="${TEST_GATE_SKIP_REASON:-}"
@@ -192,7 +217,7 @@ check_sh_gate() {
 		# Same accept/refuse pattern as below.
 		if [ "${BATS_GATE_AUTORUN:-1}" = "1" ]; then
 			echo "bats-gate: $sh edited but no bats log yet — auto-running scripts/test.sh $matching_bats" >&2
-			if scripts/test.sh "$matching_bats" >&2; then
+			if _run_suite "$matching_bats" >&2; then
 				echo "bats-gate: auto-run completed for $sh (log seeded)" >&2
 				# CR PR #799 r3 MAJOR: defensively verify the log was
 				# actually written. A stub or partial auto-run can exit 0
@@ -254,7 +279,7 @@ check_sh_gate() {
 			# exists. Surface auto-run stderr if it fails.
 			local autorun_err
 			autorun_err=$(mktemp -t bats-gate-autorun.XXXXXX) || autorun_err=/dev/null
-			if scripts/test.sh "$matching_bats" >&2 2>"$autorun_err"; then
+			if _run_suite "$matching_bats" >&2 2>"$autorun_err"; then
 				# Re-check; auto-run should have added a matching entry.
 				now_s=$(date -u +%s)
 				cutoff_s=$((now_s - 3600))

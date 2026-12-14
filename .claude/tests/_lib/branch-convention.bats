@@ -230,3 +230,23 @@ setup() {
 	[ "$status" -eq 0 ]
 	[[ $output == *'<type>/vX.Y.Z[-suffix]/<issue-num>-<slug>'* ]]
 }
+
+# --- the no-issue path (#2667) ---
+
+@test "validate: no-issue work-branch shape (<type>/vX.Y.Z/<slug>) → rc 2 (there is no such form)" {
+	# A consumer's PR #1226 branch. A <type>/ prefix always claims an issue;
+	# no-issue work uses a scratch name instead. Locks the #2667 decision.
+	run bash -c '. "$1"; branch_convention_validate "$2"' _ "$LIB" "chore/v4.33.0/statusline-payload-tap"
+	[ "$status" -eq 2 ]
+	[ -z "$output" ]
+}
+
+@test "branch_convention_no_issue_hint: names the scratch path and the marker, not a PR path (#2667)" {
+	run bash -c '. "$1"; branch_convention_no_issue_hint' _ "$LIB"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *'scratch branch (no <type>/ prefix)'* ]] || return 1
+	[[ $output == *'[no-issue: <reason>]'* ]] || return 1
+	# Every PR must link an issue (pr-lint), so the hint must say so rather
+	# than imply a scratch branch can open one.
+	[[ $output == *'a PR always needs one'* ]]
+}

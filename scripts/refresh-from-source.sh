@@ -13,16 +13,28 @@ set -euo pipefail
 #   scripts/refresh-from-source.sh --dry-run                  # show what would change
 #   scripts/refresh-from-source.sh --files file1,file2        # subset
 #
+# Plugin pin (#2664): when the consumer's .pre-commit-config.yaml pins this
+# plugin (a `repo:` naming the repository plugin.json records, in any URL
+# form — https, `.git`, SSH — with its own `rev:` line), a full real run moves
+# that rev to v<plugin.json version> together with the files. Left behind,
+# pre-commit kept running the old hook code and ship-pr-cycle looked for a
+# driver at the old pin. The entry is found by _lib/resolve-plugin-pin.sh's
+# plugin_pin_locate, the reader every pin check shares. --files (a
+# deliberate subset) leaves the pin and says so; --dry-run reports it.
+#
 # Exit codes:
 #   0 — refresh succeeded (or dry-run completed)
 #   2 — precondition error (missing yq/jq, consumer not found, bad args,
 #       parse failure on consumers.yml / local-overrides.yml /
-#       .source-hashes.json)
+#       .source-hashes.json / .pre-commit-config.yaml, or a plugin pin
+#       whose `rev:` line cannot be located or safely rewritten — refused
+#       BEFORE copying)
 #   3 — partial failure (some file copies failed mid-cascade — audit log
-#       lists which; consumer left in inconsistent state, manual recovery
-#       required). Takes precedence over 4: an inconsistent filesystem is
-#       reported even when a covering test also drifted.
-#   4 — mirror-test drift gate blocked (#2525): a replaced mirror hook's
+#       lists which — or the pin rewrite failed after the copy; consumer
+#       left in inconsistent state, manual recovery required). Takes
+#       precedence over 4: an inconsistent filesystem is reported even when
+#       a covering test also drifted.
+#   4 — mirror-test drift gate blocked (#2525): a refreshed mirror hook's
 #       consumer bats still assert the OLD contract. Refresh those tests in
 #       this cascade PR, or override with REFRESH_DRIFT_GATE_SKIP=1.
 #
@@ -126,6 +138,16 @@ for cmd in yq jq shasum; do
 		exit 2
 	}
 done
+
+# (#2664) The plugin-pin reader every pin check shares; it reads this
+# plugin's repository from plugin.json (resolve-plugin-identity.sh).
+PIN_LIB="$PLUGIN_ROOT/_lib/resolve-plugin-pin.sh"
+[ -r "$PIN_LIB" ] || {
+	echo "refresh-from-source: $PIN_LIB missing — this plugin checkout is incomplete" >&2
+	exit 2
+}
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
 
 # r3 silent-failure-hunter MEDIUM: initialize _in_flight_new BEFORE
 # mktemp + trap registration. If mktemp fails (exit 2 below), the EXIT
@@ -242,21 +264,167 @@ _load_overrides_paths() {
 	fi
 }
 
-# #2525 mirror-test drift gate. Given a consumer path + the list of replaced
+# (#2664) Write config $1 to file $5 with the value on line $2 — the plugin's
+# rev: line, read as $3 — changed to $4, keeping its indentation, quotes and
+# trailing comment. Then check the result two ways: plugin_pin_locate must
+# read $4 on that same line, and the YAML parser must see exactly one entry
+# changed — its rev: $3 → $4, its repo: one plugin_pin_names accepts. The
+# locator reads lines, so a layout it could misread (a tagged value, a `rev:`
+# inside a block scalar) fails the parser's half and is refused, never
+# misedited. (No YAML line numbers: yq counts them from the end of a leading
+# comment.) rc 1 on any failure.
+_pin_rewrite_to() {
+	local cfg=$1 ln=$2 old=$3 rev=$4 out=$5 got pairs before after repo
+	pairs='[(.repos // [])[] | [((.repo // "") | tostring), ((.rev // "") | tostring)]]'
+	sed -E "${ln}s/^([[:space:]]*rev:[[:space:]]*[\"']?)[^\"'[:space:]#]+/\\1${rev}/" "$cfg" >"$out" || return 1
+	got=$(plugin_pin_locate "$out" 2>/dev/null) || return 1
+	[ "$got" = "$ln"$'\t'"$rev" ] || return 1
+	before=$(yq -o=json -I=0 "$pairs" "$cfg" 2>/dev/null) || return 1
+	after=$(yq -o=json -I=0 "$pairs" "$out" 2>/dev/null) || return 1
+	repo=$(jq -nr --argjson b "$before" --argjson a "$after" --arg o "$old" --arg n "$rev" '
+		[range($b | length) | select($b[.] != $a[.])] as $d
+		| if ($a | length) == ($b | length) and ($d | length) == 1
+			and $b[$d[0]][1] == $o and $a[$d[0]][1] == $n
+			and $b[$d[0]][0] == $a[$d[0]][0]
+		then $b[$d[0]][0] else empty end' 2>/dev/null) || return 1
+	[ -n "$repo" ] && plugin_pin_names "$repo"
+}
+
+# Rewrite the plugin pin of config $1 (rev: on line $2, now $3) to rev $4 as
+# _pin_rewrite_to checks it, swapped in atomically; on any failure the config
+# is untouched and rc is 1.
+_plugin_pin_write() {
+	local cfg=$1 tmp
+	tmp=$(mktemp "$cfg.rfs.XXXXXX") || return 1
+	_in_flight_new+=("$tmp")
+	# cp -p first so the file swapped in keeps the config's permissions.
+	if ! cp -p "$cfg" "$tmp" || ! _pin_rewrite_to "$cfg" "$2" "$3" "$4" "$tmp" || ! mv "$tmp" "$cfg"; then
+		rm -f "$tmp"
+		return 1
+	fi
+}
+
+# (#2664) Managed mirror shell files (args, consumer-relative) that still
+# differ from the consumer's HEAD: replaced by this run, or by an earlier run
+# whose change is not committed yet. The BLOCKED message below tells the
+# operator to fix the tests and re-run; that re-run replaces nothing, so a gate
+# fed only this run's replacements verified nothing and exited 0 over the same
+# red suite. Prints nothing when $1 is not the top of a git work tree or has no
+# commit yet — then nothing is "uncommitted since HEAD". Once it has both, a
+# list git cannot produce is rc 2 (diagnostic printed): read as "none pending",
+# the re-run verified nothing and passed.
+_pending_mirror_sh() {
+	local cpath=$1 top real changed p
+	shift
+	[ "$#" -gt 0 ] || return 0
+	top=$(git -C "$cpath" rev-parse --show-toplevel 2>/dev/null) || return 0
+	real=$(cd "$cpath" && pwd -P) || return 0
+	[ "$(cd "$top" && pwd -P)" = "$real" ] || return 0
+	git -C "$cpath" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || return 0
+	if ! changed=$(git -C "$cpath" diff --name-only HEAD -- "$@" &&
+		git -C "$cpath" ls-files --others --exclude-standard -- "$@"); then
+		echo "  [drift-gate] REFUSING: git could not list the uncommitted mirror changes in $cpath — the mirrors a re-run must verify are unknown" >&2
+		return 2
+	fi
+	while IFS= read -r p; do
+		if [ -n "$p" ] && [ -f "$cpath/$p" ]; then
+			printf '%s\n' "$p"
+		fi
+	done <<<"$changed"
+	return 0
+}
+
+# Stream markers between _drift_gate_covering_tests and its caller.
+_DG_UNVERIFIED_MARK="!!drift-gate-coverage-unverified!!"
+_DG_UNCOVERED_PREFIX="!!drift-gate-uncovered!!"
+
+# Covering-test discovery for _mirror_test_drift_gate. For each mirror path
+# in "$@" (consumer-relative), prints the consumer *.bats under $1 whose
+# `# covers:` header names it, a "$_DG_UNCOVERED_PREFIX<mirror>" line when no
+# suite does, and "$_DG_UNVERIFIED_MARK" when coverage could not be read.
+#
+# A function rather than a loop written inline in `<( ... )` (#2664): bash 3.2
+# — /bin/bash on macOS, this script's shebang — scans a process-substitution
+# body with its own quote matcher, which tripped over the apostrophes and
+# backticks in that loop's comments. It printed the loop's source as a "bad
+# substitution" error, the gate found no covering test, and the refresh
+# exited 0 over a red suite. A function body goes through the normal parser
+# on every bash.
+_drift_gate_covering_tests() {
+	local tests_dir=$1
+	shift
+	local hook relpath esc re matched grc=0 _bats_list _b _hgrc _hdr _headers=""
+	# Enumerate the suites and read each header ONCE, not once per mirror.
+	# find's status is checked here, in the shell that owns it: a failed
+	# enumeration that read as "no matches" made the gate verify nothing.
+	_bats_list=$(find "$tests_dir" -name '*.bats' -type f 2>/dev/null) || grc=$?
+	if [ "$grc" -gt 0 ]; then
+		echo "  [drift-gate] WARN: find failed (rc=$grc) scanning $tests_dir" >&2
+		printf '%s\n' "$_DG_UNVERIFIED_MARK"
+	fi
+	while IFS= read -r _b; do
+		[ -n "$_b" ] || continue
+		# (#2572) `covers:` ONLY, deliberately not `audits:`: a repo-wide
+		# meta-lint sweeps many files without running any of them, so taking
+		# one as the verifying test would certify a mirror on the strength of
+		# a scan that never executed it. FIRST covers: line only (`grep -m1`),
+		# like every other reader of the header (test-touched.sh routing,
+		# test.sh --coverage, bats-gate.sh).
+		# grep rc 1 is "no covers: header", which is normal. rc>1 is an
+		# unreadable file whose header may well name a mirror, so it is
+		# reported as unverified rather than dropped from the set.
+		_hgrc=0
+		_hdr=$(grep -m1 -E '^#[[:space:]]*covers:' "$_b" 2>/dev/null) || _hgrc=$?
+		if [ "$_hgrc" -gt 1 ]; then
+			echo "  [drift-gate] WARN: cannot read $_b (grep rc=$_hgrc) — its coverage is UNVERIFIED" >&2
+			printf '%s\n' "$_DG_UNVERIFIED_MARK"
+			continue
+		fi
+		if [ -n "$_hdr" ]; then
+			_headers="$_headers$_b"$'\t'"$_hdr"$'\n'
+		fi
+	done <<<"$_bats_list"
+	for hook in "$@"; do
+		# Match the SSOT-relative PATH (`hooks/foo.sh`, `skills/x/run.sh`),
+		# not the basename — every skill wrapper is a `run.sh`. Bounded by
+		# non-alphanumerics so `hooks/foo.sh` does not match
+		# `otherhooks/foo.sh`, and so the header may name it with or without
+		# the `.claude/` prefix.
+		relpath=${hook#.claude/}
+		# Unquoted on purpose: how a backslash in a `//` replacement survives
+		# inside double quotes has varied across bash releases.
+		esc=${relpath//./\\.}
+		re="(^|[^[:alnum:]])${esc}(\$|[^[:alnum:]])"
+		matched=0
+		while IFS=$'\t' read -r _b _hdr; do
+			[ -n "$_b" ] || continue
+			if [[ $_hdr =~ $re ]]; then
+				printf '%s\n' "$_b"
+				matched=1
+			fi
+		done <<<"$_headers"
+		[ "$matched" -eq 1 ] || printf '%s%s\n' "$_DG_UNCOVERED_PREFIX" "$hook"
+	done
+	return 0
+}
+
+# #2525 mirror-test drift gate. Given a consumer path + the list of refreshed
 # mirror shell files (consumer-relative, e.g. .claude/hooks/phase1-scaler.sh),
-# find the consumer's bats whose `# covers:` header names each replaced hook
-# and run them. A red covering test means the cascade updated the hook but its
+# find the consumer's bats whose `# covers:` header names each one and run
+# them. A red covering test means the cascade updated the hook but its
 # consumer-local test still asserts the OLD contract — fail loud (return 1) so
 # the operator refreshes the tests in the SAME cascade PR.
 #
-# Best-effort, not airtight. Covering-test discovery is a `# covers:` grep, so
-# a header written in a shape the pattern misses is treated as "no coverage"
-# (return 0). A covering test whose cases all `skip` (e.g. a `command -v yq ||
-# skip` guard in a lean env) exits 0 but verifies NOTHING — it is reported as
-# UNVERIFIED (a loud warning), never scored as a silent pass ("bats skip =
-# pass" trap). Returns 0 (with a note) when it genuinely cannot verify — bats
-# absent, no test tree, or no covering test found — and only returns 1 on an
-# actual red covering test. Escape hatch for a genuine unrelated pre-existing
+# Best-effort, not airtight. Covering-test discovery reads `# covers:`
+# headers, so a header in a shape the match misses counts as no coverage. A
+# refreshed mirror with no covering suite is NAMED as UNVERIFIED (#2664): a
+# passing run must not read as "every refreshed mirror was checked". A
+# covering test whose cases all `skip` (e.g. a `command -v yq || skip` guard
+# in a lean env) exits 0 but verifies NOTHING — also reported as UNVERIFIED,
+# never scored as a silent pass ("bats skip = pass" trap). Returns 0 (with a
+# note) when it genuinely cannot verify — bats absent, no test tree, no
+# covering test — 1 only on an actual red covering test, and 2 when coverage
+# could not be read at all. Escape hatch for a genuine unrelated pre-existing
 # failure: REFRESH_DRIFT_GATE_SKIP=1.
 _mirror_test_drift_gate() {
 	local cpath=$1 pver=$2
@@ -277,92 +445,45 @@ _mirror_test_drift_gate() {
 		return 0
 	}
 
-	# Collect the consumer *.bats whose `# covers:` header names a replaced
-	# hook by its SSOT-relative path (the consumer-relative path with the
-	# `.claude/` prefix stripped, e.g. `hooks/foo.sh` or `skills/foo/run.sh`).
-	# Matching the PATH, not just the basename, is required because skill
-	# wrappers all share the basename `run.sh` — a basename match would
-	# collide across skills and pull in unrelated bats. The path is
-	# boundary-anchored between non-alphanumerics so `hooks/foo.sh` does not
-	# spuriously match `otherhooks/foo.sh`, and it matches a `# covers:`
-	# header written either with or without the `.claude/` prefix (both the
-	# consumer `.claude/hooks/foo.sh` and the SSOT `hooks/foo.sh` forms end
-	# with the same suffix). Restricted to *.bats so a stray non-bats file
-	# carrying a `# covers:` line is never fed to `bats`. A grep ERROR (rc>1:
-	# unreadable dir / bad pattern) is surfaced loudly, NOT swallowed as a
-	# clean no-match (rc=1). Dedup via `sort -u` (no associative arrays —
-	# bash 3.2, the macOS system bash). `replaced` is non-empty (caller
-	# guard), so the loop never expands an empty array under set -u.
-	# The discovery loop below runs inside a process substitution, so nothing
-	# it assigns survives — an earlier fix moved `find` out of a NESTED
-	# subshell but the enclosing one still swallowed the status. Failures
-	# therefore travel as a sentinel LINE in the stream, which is the only
-	# channel that crosses the boundary. Without it an unreadable candidate
-	# or a failed enumeration reached the "nothing to verify" success path
-	# and certified a refreshed mirror whose coverage was never checked.
-	local _UNVERIFIED_MARK="!!drift-gate-coverage-unverified!!"
-	local bats_to_run=() covering _coverage_unverified=0
-	while IFS= read -r covering; do
-		if [ "$covering" = "$_UNVERIFIED_MARK" ]; then
-			_coverage_unverified=1
-			continue
-		fi
-		[ -n "$covering" ] && bats_to_run+=("$covering")
-	done < <(
-		for hook in "${replaced[@]}"; do
-			relpath=${hook#.claude/}
-			esc=${relpath//./\\.}
-			grc=0
-			# (#2572) `covers:` ONLY — deliberately not `audits:`. A
-			# repo-wide meta-lint sweeps many files without behaviourally
-			# exercising any of them, so accepting one here would report a
-			# replaced mirror hook as "verified" on the strength of a policy
-			# scan that never ran it. audits: routes in test-touched (the
-			# audit re-runs when its subjects change); it grants no credit.
-			# FIRST covers: line per file only (`grep -m1`), matching every
-			# other consumer of the header — test-touched.sh routing,
-			# test.sh --coverage, bats-gate.sh. `grep -rl` matched ANY line,
-			# so a path on a second covers: line earned drift-gate credit
-			# here while counting nowhere else.
-			# find's status is captured in the PARENT: assigning grc inside a
-			# process substitution sets it in a subshell that dies with the
-			# construct, so a failed enumeration read as "no matches" and the
-			# drift gate silently verified nothing.
-			_bats_list=$(find "$tests_dir" -name '*.bats' -type f 2>/dev/null) || grc=$?
-			if [ "$grc" -gt 0 ]; then
-				echo "  [drift-gate] WARN: find failed (rc=$grc) scanning $tests_dir for $relpath" >&2
-				printf '%s\n' "$_UNVERIFIED_MARK"
-			fi
-			while IFS= read -r _b; do
-				[ -n "$_b" ] || continue
-				# grep rc 1 is "no covers: header", which is normal. rc>1 is
-				# an unreadable file — the header may well name this hook, so
-				# treating it as "no coverage" would quietly drop a suite from
-				# the verification set and let the gate report nothing to do.
-				_hgrc=0
-				_hdr=$(grep -m1 -E '^#[[:space:]]*covers:' "$_b" 2>/dev/null) || _hgrc=$?
-				if [ "$_hgrc" -gt 1 ]; then
-					echo "  [drift-gate] WARN: cannot read $_b (grep rc=$_hgrc) — coverage for $relpath is UNVERIFIED" >&2
-					printf '%s\n' "$_UNVERIFIED_MARK"
-					continue
-				fi
-				[ -n "$_hdr" ] || continue
-				printf '%s\n' "$_hdr" |
-					grep -qE "(^|[^[:alnum:]])${esc}(\$|[^[:alnum:]])" &&
-					printf '%s\n' "$_b"
-			done <<<"$_bats_list"
-		done | sort -u
-	)
-	if [ "$_coverage_unverified" = "1" ]; then
-		echo "  [drift-gate] REFUSING: coverage could not be determined for at least one replaced mirror hook — a refreshed mirror must not be certified on an unread header" >&2
+	# Discovery runs in a command substitution, so its findings travel as
+	# lines (see _drift_gate_covering_tests). An unreadable candidate or a
+	# failed enumeration arrives as a sentinel line and REFUSES below; without
+	# it they reached the "nothing to verify" path and certified a mirror
+	# whose coverage was never checked. `sort -u` dedups a suite that covers
+	# several mirrors (no associative arrays — bash 3.2). `replaced` is
+	# non-empty (caller guard), so it never expands empty under set -u.
+	local bats_to_run=() uncovered=() covering _coverage_unverified=0 _disc _disc_rc=0
+	_disc=$(_drift_gate_covering_tests "$tests_dir" "${replaced[@]}" | sort -u) || _disc_rc=$?
+	if [ "$_disc_rc" -ne 0 ]; then
+		echo "  [drift-gate] REFUSING: covering-test discovery failed (rc=$_disc_rc) — a refreshed mirror must not be certified unchecked" >&2
 		return 2
 	fi
-	[ "${#bats_to_run[@]}" -gt 0 ] || {
-		echo "  [drift-gate] no consumer bats cover the ${#replaced[@]} replaced mirror hook(s) — nothing to verify" >&2
-		return 0
-	}
+	while IFS= read -r covering; do
+		case "$covering" in
+		"") ;;
+		"$_DG_UNVERIFIED_MARK") _coverage_unverified=1 ;;
+		"$_DG_UNCOVERED_PREFIX"*) uncovered+=("${covering#"$_DG_UNCOVERED_PREFIX"}") ;;
+		*) bats_to_run+=("$covering") ;;
+		esac
+	done <<<"$_disc"
+	if [ "$_coverage_unverified" = "1" ]; then
+		echo "  [drift-gate] REFUSING: coverage could not be determined for at least one refreshed mirror hook — a refreshed mirror must not be certified on an unread header" >&2
+		return 2
+	fi
+	if [ "${#uncovered[@]}" -gt 0 ]; then
+		{
+			if [ "${#bats_to_run[@]}" -eq 0 ]; then
+				echo "  [drift-gate] UNVERIFIED: no consumer bats cover the ${#replaced[@]} refreshed mirror hook(s) — no test checked their consumer-side contract:"
+			else
+				echo "  [drift-gate] UNVERIFIED: no consumer bats cover ${#uncovered[@]} of the ${#replaced[@]} refreshed mirror hook(s) — no test checked their consumer-side contract:"
+			fi
+			local u
+			for u in "${uncovered[@]}"; do echo "    - $u"; done
+		} >&2
+	fi
+	[ "${#bats_to_run[@]}" -gt 0 ] || return 0
 
-	echo "  [drift-gate] verifying ${#bats_to_run[@]} consumer bats covering the replaced v${pver} mirror hook(s)..."
+	echo "  [drift-gate] verifying ${#bats_to_run[@]} consumer bats covering the refreshed v${pver} mirror hook(s)..."
 	local failed=() unverified=()
 	local b rel out
 	for b in "${bats_to_run[@]}"; do
@@ -452,6 +573,42 @@ _refresh_one_consumer() {
 		echo "refresh-from-source: plugin.json .version missing or null" >&2
 		return 2
 	fi
+
+	# (#2664) Locate the consumer's plugin pin BEFORE copying anything: the
+	# files and the pin must move together, so a pin that cannot be rewritten
+	# refuses the whole refresh rather than leaving the two out of step.
+	local cfg="$cpath/.pre-commit-config.yaml" pin_old="" pin_ln="" pin_new="v$plugin_version" _loc _loc_rc=0 _probe
+	if [ -f "$cfg" ]; then
+		_loc=$(plugin_pin_locate "$cfg") || _loc_rc=$?
+		case "$_loc_rc" in
+		0)
+			pin_ln=${_loc%%$'\t'*}
+			pin_old=${_loc#*$'\t'}
+			# The version goes into a sed replacement and a git rev; accept
+			# only the characters a release tag can carry.
+			if ! [[ $plugin_version =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+				echo "refresh-from-source: plugin.json .version '$plugin_version' cannot be written as a pre-commit rev" >&2
+				return 2
+			fi
+			# Try the rewrite on a scratch copy now: a pin it cannot move
+			# is refused before any file is copied.
+			if [ "$pin_old" != "$pin_new" ]; then
+				_probe=$(mktemp -t rfs-pin.XXXXXX) || return 2
+				_in_flight_new+=("$_probe")
+				_pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" || _loc_rc=3
+				rm -f "$_probe"
+			fi
+			;;
+		1 | 3) ;;      # no plugin entry; or one whose rev: is not locatable (below)
+		*) return 2 ;; # unreadable (plugin_pin_locate said why)
+		esac
+		if [ "$_loc_rc" -eq 3 ]; then
+			echo "refresh-from-source: $cfg names this plugin's repo, but its rev: line could not be located for rewriting — refusing to copy files the pin would then disagree with." >&2
+			echo "  Give that entry block-style '- repo:' and 'rev:' lines of its own, repo: first, then re-run." >&2
+			return 2
+		fi
+	fi
+
 	# r2 code-reviewer + silent-failure-hunter HIGH: reset the script-
 	# scope _in_flight_new at the top of each consumer call so prior
 	# consumer's tracked .new (already cleaned up via mv) doesn't pollute
@@ -459,8 +616,10 @@ _refresh_one_consumer() {
 	_in_flight_new=()
 	# #2525 mirror-test drift gate: collect the consumer-relative paths of
 	# replaced mirror SHELL files (hooks/ + _lib/) so we can run their
-	# covering consumer bats afterward and fail loud on drift.
-	local _replaced_sh=()
+	# covering consumer bats afterward and fail loud on drift. _managed_sh
+	# (#2664) is every mirror shell file this run manages, replaced or not:
+	# the ones still uncommitted are re-verified on a re-run.
+	local _replaced_sh=() _managed_sh=()
 
 	# Filter to --files subset if requested.
 	local filter_arr=()
@@ -477,23 +636,51 @@ _refresh_one_consumer() {
 		return 1
 	}
 
+	# Map producer-relative path $1 → consumer location, in $consumer_rel.
+	# hooks/ and _lib/ mirror under .claude/; .github/ files (and any other
+	# repo-root path) map VERBATIM. Mirrors hash-drift.sh --verify (#232) so a
+	# .github SSOT file lands at <consumer>/.github/..., not
+	# <consumer>/.claude/.github/...
+	local consumer_rel
+	_map_rel() {
+		case "$1" in
+		hooks/* | _lib/* | skills/*) consumer_rel=".claude/$1" ;;
+		*) consumer_rel="$1" ;;
+		esac
+	}
+	# 0 when local-overrides.yml skips relpath $1, mapped by _map_rel first:
+	# BOTH the mapped form and the bare relpath are checked, so either may
+	# appear there.
+	_overridden() {
+		echo "$overrides" | grep -Fxq "$consumer_rel" || echo "$overrides" | grep -Fxq "$1"
+	}
+
+	# (#2664) Every selected, non-overridden source must exist BEFORE the
+	# first copy. One skipped as missing still let the pin move to a release
+	# whose files this run did not all copy. An incomplete plugin checkout is
+	# a precondition failure: nothing is copied and the pin stays.
+	local _missing=""
+	while IFS= read -r relpath; do
+		[ -n "$relpath" ] || continue
+		_is_in_filter "$relpath" || continue
+		_map_rel "$relpath"
+		if _overridden "$relpath"; then continue; fi
+		[ -f "$PLUGIN_ROOT/$relpath" ] || _missing="$_missing    - $relpath"$'\n'
+	done <<<"$ssot_paths"
+	if [ -n "$_missing" ]; then
+		{
+			echo "refresh-from-source: $PLUGIN_ROOT lacks source file(s) its .source-hashes.json lists — refusing to copy from an incomplete checkout (the pin is not moved):"
+			printf '%s' "$_missing"
+		} >&2
+		return 2
+	fi
+
 	while IFS= read -r relpath; do
 		[ -n "$relpath" ] || continue
 		_is_in_filter "$relpath" || continue
 
-		# Map producer-relative path → consumer location. hooks/ and _lib/
-		# mirror under .claude/; .github/ files (and any other repo-root
-		# path) map VERBATIM. Mirrors hash-drift.sh --verify (#232) so a
-		# .github SSOT file lands at <consumer>/.github/..., not
-		# <consumer>/.claude/.github/... The override-skip below checks BOTH
-		# the mapped form and the bare relpath, so either may appear in
-		# local-overrides.yml.
-		local consumer_rel
-		case "$relpath" in
-		hooks/* | _lib/* | skills/*) consumer_rel=".claude/${relpath}" ;;
-		*) consumer_rel="$relpath" ;;
-		esac
-		if echo "$overrides" | grep -Fxq "$consumer_rel" || echo "$overrides" | grep -Fxq "$relpath"; then
+		_map_rel "$relpath"
+		if _overridden "$relpath"; then
 			n_overridden=$((n_overridden + 1))
 			echo "  [OVERRIDE] $relpath"
 			continue
@@ -503,9 +690,23 @@ _refresh_one_consumer() {
 		local dst="$cpath/$consumer_rel"
 
 		if [ ! -f "$src" ]; then
-			echo "  [SKIP] $relpath (source missing in plugin)"
+			# Present when checked above: it vanished mid-run.
+			echo "  [FAIL] $relpath (source vanished from the plugin checkout)" >&2
+			n_failed=$((n_failed + 1))
 			continue
 		fi
+		# A mirror shell file: the drift gate's subject. Matched ONCE here
+		# and tested below where a replacement is recorded, so the two lists
+		# cannot disagree about what counts. In `case` globs `*` spans `/`,
+		# so `.claude/skills/*.sh` already covers a skill's run.sh at any
+		# nesting depth.
+		local _mirror_sh=0
+		case "$consumer_rel" in
+		.claude/hooks/*.sh | .claude/_lib/*.sh | .claude/skills/*.sh)
+			_mirror_sh=1
+			_managed_sh+=("$consumer_rel")
+			;;
+		esac
 
 		# Existing consumer copy hash vs plugin source hash.
 		# r1 silent-failure-hunter CRITICAL: validate hash-shape — a
@@ -561,13 +762,9 @@ _refresh_one_consumer() {
 		echo "  [REPLACED] $relpath (dst=${dst_hash:0:8} → src=${src_hash:0:8})"
 		n_replaced=$((n_replaced + 1))
 		# #2525: track replaced mirror shell files for the drift gate.
-		case "$consumer_rel" in
-		# In `case` globs `*` spans `/`, so `.claude/skills/*.sh` already
-		# covers a skill's run.sh at any nesting depth.
-		.claude/hooks/*.sh | .claude/_lib/*.sh | .claude/skills/*.sh)
+		if [ "$_mirror_sh" -eq 1 ]; then
 			_replaced_sh+=("$consumer_rel")
-			;;
-		esac
+		fi
 	done <<<"$ssot_paths"
 
 	# Audit log to consumer.
@@ -603,20 +800,61 @@ _refresh_one_consumer() {
 	# more-urgent "manual recovery required" signal is never masked by the
 	# drift gate below.
 	if [ "$n_failed" -gt 0 ]; then
+		if [ -n "$pin_old" ]; then
+			echo "  [PIN] .pre-commit-config.yaml left at $pin_old — the copy did not complete" >&2
+		fi
 		return 3
+	fi
+
+	# (#2664) Move the plugin pin with the files. pre-commit runs the plugin's
+	# hooks at this rev and ship-pr-cycle resolves its driver from it, so a
+	# pin left behind ran old hook code against new mirrors. Done before the
+	# drift gate: the files are already replaced whatever the gate decides,
+	# and the pin must describe the files on disk.
+	if [ -n "$pin_old" ]; then
+		local _pin_note=""
+		if [[ ${pin_old#v} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+			[ "$(printf '%s\n%s\n' "${pin_old#v}" "$plugin_version" | sort -V | tail -1)" = "${pin_old#v}" ]; then
+			_pin_note=" (DOWNGRADE: this plugin checkout is older than the pin)"
+		fi
+		if [ "$pin_old" = "$pin_new" ]; then
+			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev already $pin_new"
+		elif [ -n "$FILES_FILTER" ]; then
+			echo "  [PIN] WARN: --files refreshed a subset from $pin_new, so .pre-commit-config.yaml stays at $pin_old — the pin and the refreshed files are out of step until a full refresh" >&2
+		elif [ "$DRY_RUN" -eq 1 ]; then
+			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new (would bump)$_pin_note"
+		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_old" "$pin_new"; then
+			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new$_pin_note"
+		else
+			echo "refresh-from-source: the files are now at $pin_new but rewriting the rev: on line $pin_ln of $cfg failed — it still pins $pin_old. Set 'rev: $pin_new' there before committing." >&2
+			return 3
+		fi
 	fi
 
 	# #2525 mirror-test drift gate. A cascade re-pin updates the consumer's
 	# mirror HOOKS but the consumer's own bats copies of those hooks are not
 	# in the sync set, so they drift from the hook contract and go red —
 	# silently, since consumer bats is not a required CI check. Run the
-	# covering consumer bats for every replaced mirror hook NOW and fail
+	# covering consumer bats for every refreshed mirror hook NOW and fail
 	# loud, so drift is caught at refresh time (before a cascade PR opens)
 	# instead of by accident mid-review. Real (non-dry) runs only. The
 	# helper returns 1 on drift; map that to the caller's rc=4 contract.
-	if [ "$DRY_RUN" -eq 0 ] && [ "${#_replaced_sh[@]}" -gt 0 ]; then
+	# "Refreshed" is this run's replacements plus (#2664) managed mirrors a
+	# previous run replaced that are still uncommitted, so the re-run the
+	# BLOCKED message asks for verifies again instead of passing on nothing.
+	local _gate_sh=() _seen=$'\n' _p _pending=""
+	if [ "$DRY_RUN" -eq 0 ] && [ "${#_managed_sh[@]}" -gt 0 ]; then
+		_pending=$(_pending_mirror_sh "$cpath" "${_managed_sh[@]}") || return 2
+	fi
+	while IFS= read -r _p; do
+		[ -n "$_p" ] || continue
+		case "$_seen" in *$'\n'"$_p"$'\n'*) continue ;; esac
+		_seen="$_seen$_p"$'\n'
+		_gate_sh+=("$_p")
+	done <<<"$(printf '%s\n' "${_replaced_sh[@]:-}" "$_pending")"
+	if [ "$DRY_RUN" -eq 0 ] && [ "${#_gate_sh[@]}" -gt 0 ]; then
 		_dg_rc=0
-		_mirror_test_drift_gate "$cpath" "$plugin_version" "${_replaced_sh[@]}" || _dg_rc=$?
+		_mirror_test_drift_gate "$cpath" "$plugin_version" "${_gate_sh[@]}" || _dg_rc=$?
 		# Distinguish the two failures. rc 2 is "coverage could not be
 		# DETERMINED" (a candidate suite was unreadable) — a precondition
 		# error, and the caller's documented meaning for 2. Collapsing it into

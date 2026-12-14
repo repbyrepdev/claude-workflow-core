@@ -4,10 +4,13 @@ set -euo pipefail
 # auto-register: false
 # v0.18.0 (#139) — plugin-repo-only git-hook installer.
 #
-# Wires `.git/hooks/post-merge` to invoke `hooks/post-merge-release-fire.sh`
-# inside the plugin repo. Without this, `plugin.json` version bumps merge to
-# main but never tag / release / refresh consumer caches — exactly the bug
-# that left v0.9 through v0.17 untagged for weeks.
+# Wires the post-merge git hook (in the dir `git rev-parse --git-path hooks`
+# names: the common dir from a linked worktree, or core.hooksPath, but never
+# a dir outside this repo such as a global core.hooksPath) to invoke
+# `hooks/post-merge-release-fire.sh` inside the plugin repo. Without this,
+# `plugin.json` version bumps merge to main but never tag / release / refresh
+# consumer caches — exactly the bug that left v0.9 through v0.17 untagged for
+# weeks.
 #
 # Composes with `scripts/install-machine.sh`: that wrapper now calls this
 # one as Step 4 when run inside the plugin checkout (detected via
@@ -23,7 +26,8 @@ set -euo pipefail
 #   0 — installed (or --check found everything in place)
 #   1 — --check detected drift (hook missing OR wraps wrong target)
 #   2 — precondition error (not a plugin repo, git not initialized,
-#       source hook script missing or non-executable)
+#       source hook script missing or non-executable, hooks dir outside
+#       this repo)
 
 MODE=install
 
@@ -84,12 +88,42 @@ fi
 
 # Single-target wrapper. Use a wrapper (not a symlink) so the operator can
 # add other post-merge handlers later without losing release-fire.
-HOOK_PATH="$REPO_ROOT/.git/hooks/post-merge"
+# The wrapper goes where git reads hooks (#2667), which is not always
+# `$REPO_ROOT/.git/hooks`: in a linked worktree `.git` is a FILE and hooks
+# come from the common dir, and core.hooksPath moves them anywhere.
+# _lib/git-hooks-dir.sh resolves it and reports a dir outside this repo,
+# which a global or system core.hooksPath is: every repo uses that dir, so
+# the wrapper would replace its post-merge and run
+# hooks/post-merge-release-fire.sh from whichever repo is pulled. Every
+# mode refuses there; --uninstall would delete that dir's post-merge.
+GIT_HOOKS_LIB="$SCRIPT_DIR/../_lib/git-hooks-dir.sh"
+if [ ! -r "$GIT_HOOKS_LIB" ]; then
+	echo "install-plugin-git-hooks: cannot read $GIT_HOOKS_LIB — refusing rather than guessing where git runs hooks" >&2
+	exit 2
+fi
+# shellcheck source=../_lib/git-hooks-dir.sh
+. "$GIT_HOOKS_LIB"
+HOOKS_RC=0
+HOOKS_DIR=$(git_hooks_dir "$REPO_ROOT" 2>/dev/null) || HOOKS_RC=$?
+case "$HOOKS_RC" in
+0) ;;
+2)
+	echo "install-plugin-git-hooks: git runs this repo's hooks from $HOOKS_DIR, outside this repository — refusing to touch post-merge there" >&2
+	echo "  That dir is shared (a global or system core.hooksPath, or a hooks dir linked elsewhere). A wrapper there would replace its post-merge for every repo that uses it, and run hooks/post-merge-release-fire.sh from whichever repo is pulled." >&2
+	echo "  Fix: find where it is set with 'git config --show-origin --get core.hooksPath' and unset it there (or, to keep it for other repos, set this repo's core.hooksPath to a dir inside the repo), then re-run." >&2
+	exit 2
+	;;
+*)
+	echo "install-plugin-git-hooks: cannot resolve the git hooks dir (git rev-parse --git-path hooks failed)" >&2
+	exit 2
+	;;
+esac
+HOOK_PATH="$HOOKS_DIR/post-merge"
 
 case "$MODE" in
 check)
 	if [ ! -x "$HOOK_PATH" ]; then
-		echo "install-plugin-git-hooks: ✗ .git/hooks/post-merge missing" >&2
+		echo "install-plugin-git-hooks: ✗ $HOOK_PATH missing" >&2
 		exit 1
 	fi
 	if [ ! -r "$HOOK_PATH" ]; then
@@ -103,7 +137,7 @@ check)
 	# code-reviewer #139 r1 IMPORTANT: prior loose grep matched any
 	# substring including comments.
 	if ! grep -Fq "# wired-by: install-plugin-git-hooks" "$HOOK_PATH" 2>/dev/null; then
-		echo "install-plugin-git-hooks: ✗ .git/hooks/post-merge exists but isn't the canonical wrapper (missing sentinel)" >&2
+		echo "install-plugin-git-hooks: ✗ $HOOK_PATH exists but isn't the canonical wrapper (missing sentinel)" >&2
 		exit 1
 	fi
 	echo "install-plugin-git-hooks: ✓ post-merge wired"
@@ -140,6 +174,11 @@ install)
 			exit 2
 		fi
 		echo "install-plugin-git-hooks: backed up prior $HOOK_PATH → $BACKUP"
+	fi
+	# core.hooksPath may name a dir nobody has created yet.
+	if ! mkdir -p "$HOOKS_DIR"; then
+		echo "install-plugin-git-hooks: cannot create hooks dir $HOOKS_DIR" >&2
+		exit 2
 	fi
 
 	# Write a stable wrapper that resolves the source via the repo root.

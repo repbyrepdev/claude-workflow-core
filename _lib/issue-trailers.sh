@@ -142,10 +142,20 @@ issue_trailers_extract() { # $@ = text blocks to scan
 # precisely the four sub-issues — while the regex over the same body plus
 # the squash commit returns those and more.
 #
-# rc 0 with output  — the issues GitHub says this PR closes
-# rc 0 no output    — GitHub says it closes none
+# rc 0 with output  — the issues GitHub says this PR closes IN THIS REPOSITORY
+# rc 0 no output    — GitHub says it closes none here
 # rc 1              — could not ask. NOT "closes none"; the caller must
 #                     treat it as unknown and say so.
+#
+# THIS REPOSITORY ONLY. closingIssuesReferences also lists issues the PR
+# closes elsewhere (`Closes other/repo#42`), and keeping just `.number` turned
+# that into a bare 42 — which both callers then act on as THIS repository's
+# #42: the epic check inspects it, the merge rollup closes its parent epic.
+# The PR's own url names the repository it lives in; a reference from any
+# other repository comes out as `owner/repo#N`, which the digits-only filter
+# below drops and the note after it reports. A reference that names no
+# repository at all cannot be placed, so the jq fails and the answer is
+# "could not ask", never a guess that it is local.
 issue_trailers_for_pr() { # $1 = PR number
 	local pr=${1:-}
 	[ -n "$pr" ] || return 1
@@ -156,8 +166,19 @@ issue_trailers_for_pr() { # $1 = PR number
 	# an operator told the query failed still needs to know why.
 	local out rc=0 err
 	err=$(mktemp "${TMPDIR:-/tmp}/it-gh-err.XXXXXX") || err=""
-	out=$(gh pr view "$pr" --json closingIssuesReferences \
-		--jq '.closingIssuesReferences[].number' 2>"${err:-/dev/null}") || rc=$?
+	# Runs in gh's own jq (gojq), so it sticks to builtins both engines share.
+	# Owner/name compare case-insensitively, as GitHub does.
+	out=$(gh pr view "$pr" --json url,closingIssuesReferences --jq '
+		((.url // "") as $u
+		 | if ($u | test("^https?://[^/]+/[^/]+/[^/]+/pull/[0-9]+$"))
+		   then $u | sub("^https?://[^/]+/"; "") | sub("/pull/[0-9]+$"; "") | ascii_downcase
+		   else error("PR url \($u | tojson) does not name its repository") end) as $here
+		| .closingIssuesReferences[]
+		| ((.repository.owner.login? // "") + "/" + (.repository.name? // "")) as $there
+		| if ($there | test("^[^/]+/[^/]+$") | not)
+		  then error("closing reference #\(.number) does not name its repository")
+		  elif ($there | ascii_downcase) == $here then .number
+		  else "\($there)#\(.number)" end' 2>"${err:-/dev/null}") || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		echo "issue_trailers_for_pr: could not ask GitHub about PR #$pr (gh rc=$rc)" >&2
 		if [ -n "$err" ]; then
@@ -189,6 +210,17 @@ issue_trailers_for_pr() { # $1 = PR number
 	if [ "$nrc" -gt 1 ]; then
 		echo "issue_trailers_for_pr: number filter failed (grep rc=$nrc) — the closing set is UNKNOWN, not empty" >&2
 		return 1
+	fi
+	# Said, not silently dropped: the PR does close these, and nothing in this
+	# repository's rollup will touch them. Same rc discipline as above.
+	local foreign frc=0
+	foreign=$(printf '%s\n' "$out" | grep -E '^[^[:space:]/#]+/[^[:space:]/#]+#[0-9]+$') || frc=$?
+	if [ "$frc" -gt 1 ]; then
+		echo "issue_trailers_for_pr: cross-repository filter failed (grep rc=$frc) — the closing set is UNKNOWN, not empty" >&2
+		return 1
+	fi
+	if [ -n "$foreign" ]; then
+		echo "issue_trailers_for_pr: PR #$pr also closes issue(s) in OTHER repositories: $(printf '%s\n' "$foreign" | tr '\n' ' ')— left out, because callers act on bare numbers in THIS repository" >&2
 	fi
 	[ -n "$nums" ] || return 0
 	printf '%s\n' "$nums" | sort -u -n

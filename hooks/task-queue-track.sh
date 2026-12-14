@@ -90,10 +90,22 @@ source "$_TQ_LIB" 2>/dev/null || exit 0
 #
 # Released on EVERY path via the trap, because everything below is `|| exit 0`
 # and an exit while holding it would make every later hook pay the full 2s
-# timeout. Fails open: an unacquired lock warns and proceeds, which is exactly
-# what this code did before the lock existed.
+# timeout. (The trap is a no-op for a lock this process never acquired.)
+#
+# NOT ACQUIRED → SKIP THIS UPDATE. Still fail-open for the tool call, but it
+# used to proceed unlocked, and an unlocked read-modify-write is the very race
+# above: it can write back an ids_at_last_commit read before the reconciler's
+# write landed, and the reconciler's baseline is the whole of what that hook
+# does. What a skip costs: one tick; or, on a todo call, that call's change to
+# the snapshot. A skipped TodoWrite is made whole by the next one (each carries
+# the whole list); a skipped TaskUpdate's field stays stale until a later
+# update to that task sets it again; and a skipped TaskCreate's task is
+# missing until an update leaves it open, which task_queue_items_after_call
+# treats as recovering an id the snapshot never saw.
 trap 'task_queue_state_unlock "$SESSION_ID"' EXIT
-task_queue_state_lock "$SESSION_ID" || true
+task_queue_state_lock "$SESSION_ID" \
+	"task-queue-track is skipping this update rather than writing unlocked (it could drop task-issue-reconcile's ids_at_last_commit)" ||
+	exit 0
 
 _prev=$(task_queue_state_read "$SESSION_ID")
 
@@ -105,8 +117,15 @@ if task_queue_is_task_tool "$TOOL_NAME"; then
 	# A todo-tool call IS the status update. Snapshot what is open and put the
 	# clock back to zero — the counter measures calls since the operator last
 	# said anything about the queue, so the saying is the reset.
+	#
+	# APPLIED to the snapshot, not substituted for it. TodoWrite sends the whole
+	# list, but TaskCreate sends one new task and TaskUpdate one change — and
+	# parsing those as "the list" read [] and wiped the queue on every call.
+	# A call that names nothing applicable leaves the state untouched (exit 0).
 	TOOL_INPUT=$(printf '%s' "$PAYLOAD" | jq -c '.tool_input // {}' 2>/dev/null) || exit 0
-	_items=$(task_queue_from_tool_input "$TOOL_INPUT") || exit 0
+	TOOL_RESPONSE=$(printf '%s' "$PAYLOAD" | jq -c '.tool_response // null' 2>/dev/null) || exit 0
+	_prev_items=$(task_queue_state_items "$_prev") || exit 0
+	_items=$(task_queue_items_after_call "$_prev_items" "$TOOL_NAME" "$TOOL_INPUT" "$TOOL_RESPONSE") || exit 0
 	_ids=$(task_queue_open_ids "$_items") || _ids=""
 	# CARRIES FORWARD ids_at_last_commit. Rebuilding the object from scratch
 	# dropped it on every todo call — and that field is the entire basis of

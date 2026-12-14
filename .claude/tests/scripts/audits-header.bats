@@ -12,6 +12,10 @@
 # Assertions here use `[ ]` / `case` / `|| return 1` so they fail on bash 3.2
 # as well as 4/5. A suite guarding a test-infrastructure contract must not
 # itself depend on the newest shell.
+#
+# test-touched.sh's base resolution (#2665: the merge-base with origin/main,
+# not a stale local main) is tested with the other readers of that contract,
+# in ../hooks/review-scope-stale-main.bats.
 
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)

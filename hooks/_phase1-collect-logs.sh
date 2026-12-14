@@ -38,6 +38,16 @@ cd "$REPO_ROOT" || {
 	echo "collect-logs: cd $REPO_ROOT failed — failing closed" >&2
 	exit 2
 }
+# (#2665) The branch's commits start at the merge-base with the freshest
+# ref for $BASE, not at a possibly stale local tip: after a squash merge +
+# rebase onto origin/main, `main..HEAD` also listed commits already merged,
+# and their review rounds counted toward this branch (_lib/review-base.sh).
+_rb_lib="$(dirname "$0")/../_lib/review-base.sh"
+if [ -r "$_rb_lib" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	. "$_rb_lib"
+	BASE=$(review_base_rev "$BASE")
+fi
 if ! git rev-parse --verify "$BASE" >/dev/null 2>&1; then
 	echo "collect-logs: base '$BASE' missing — failing closed" >&2
 	exit 2
