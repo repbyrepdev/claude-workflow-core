@@ -469,19 +469,25 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 
 # --- a hook whose matcher changed (#2659) ---------------------------------
 
+# The hook's `# matcher:` as its frontmatter declares it today, so a later
+# matcher edit does not break tests whose behavior it did not change.
+_frontmatter_matcher() { # $1 = hook basename
+	sed -n 's/^# matcher:[[:space:]]*//p' "${BATS_TEST_DIRNAME}/../../../hooks/$1" | head -n 1
+}
+
 @test "re-registering after a matcher change REPLACES the stale entry in that event (#2659)" {
 	# symlink-write-guard was registered before #2660 gave it a `# matcher:`.
 	# Re-registering added the matcher entry and KEPT the matcher-less one, so
-	# the guard still ran on every Read, and check-hook-ack-wiring (which
-	# compares exact matchers) kept reporting the wiring incomplete.
-	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
+	# the guard ran twice on the tools it should check and still on every Read.
+	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh" want
+	want=$(_frontmatter_matcher symlink-write-guard.sh) || return 1
 	printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"%s"},{"type":"command","command":"/opt/other/symlink-write-guard.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' \
 		"$l" "$l" >"$CLAUDE_SETTINGS_FILE"
 	run "$SCRIPT" hooks/symlink-write-guard.sh
 	[ "$status" -eq 0 ] || return 1
 	# one PreToolUse registration of ours, under the frontmatter matcher
 	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(any(.hooks[]?; .command == $l)) | .matcher // "<none>"] | join(",")' "$CLAUDE_SETTINGS_FILE"
-	[ "$output" = "Bash|Monitor|mcp__terminal__run_in_terminal|Write|Edit|MultiEdit|NotebookEdit" ] || return 1
+	[ "$output" = "$want" ] || return 1
 	# a third-party hook that merely shares the name is not ours: kept
 	run jq -r '[.hooks.PreToolUse[] | .hooks[]? | .command | select(startswith("/opt/other/"))] | length' "$CLAUDE_SETTINGS_FILE"
 	[ "$output" = "1" ] || return 1
@@ -493,6 +499,11 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 @test "a consumer's own hook that shares a plugin hook's name never evicts the plugin's entry (#2659)" {
 	local l="$PLUGIN_LAUNCHER_DIR/real-hook.sh"
 	printf '{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$l" >"$CLAUDE_SETTINGS_FILE"
+	# The plugin's launcher of that name EXISTS — the normal case. The consumer's
+	# hook then registers AS that launcher, and a prune would delete the
+	# plugin's entry under its own matcher (reported in review, round 1).
+	printf '#!/bin/bash\nexit 0\n' >"$l"
+	chmod +x "$l"
 	mkdir -p "$TEST_TMP/consumer/hooks"
 	printf '#!/bin/bash\n# event: PreToolUse\n# matcher: Bash\nexit 0\n' >"$TEST_TMP/consumer/hooks/real-hook.sh"
 	chmod +x "$TEST_TMP/consumer/hooks/real-hook.sh"
@@ -504,7 +515,7 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 	c=$(cd "$TEST_TMP/consumer" && pwd -P) || return 1
 	# the plugin-owned Edit entry survives beside the consumer's Bash entry
 	run jq -r '[.hooks.PreToolUse[] | "\(.matcher)=\(.hooks[0].command)"] | join(" ")' "$CLAUDE_SETTINGS_FILE"
-	[ "$output" = "Edit=$l Bash=$c/hooks/real-hook.sh" ]
+	[ "$output" = "Edit=$l Bash=$l" ] || [ "$output" = "Edit=$l Bash=$c/hooks/real-hook.sh" ]
 }
 
 @test "a launcher that cannot be written REFUSES the registration — no checkout path instead (#2659)" {
@@ -531,4 +542,73 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 	# an empty group this run did not empty is not ours to drop
 	run jq -r '[.hooks.PreToolUse[] | select(.matcher == "Edit")] | length' "$CLAUDE_SETTINGS_FILE"
 	[ "$output" = "1" ]
+}
+
+@test "a stale matcher ALONE in its group: the emptied group goes too (#2659)" {
+	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh" want
+	want=$(_frontmatter_matcher symlink-write-guard.sh) || return 1
+	printf '{"hooks":{"PreToolUse":[{"matcher":"Bash|Write","hooks":[{"type":"command","command":"%s"}]}]}}\n' "$l" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" hooks/symlink-write-guard.sh
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '[.hooks.PreToolUse[] | .matcher] | join(",")' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$want" ]
+}
+
+@test "ANOTHER copy of the plugin registering this checkout still writes a launcher (#2659)" {
+	# The cache's copy (or main's, run in a worktree) is not this checkout's
+	# own script. Deciding "is this the plugin?" by which copy runs sent those
+	# registrations down the consumer branch, onto the checkout path.
+	local copy="$TEST_TMP/copy" plugin
+	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
+	mkdir -p "$copy"
+	cp -R "$plugin/scripts" "$plugin/_lib" "$plugin/.claude-plugin" "$copy/"
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	run bash -c 'cd "$1" && "$2/scripts/register-hook.sh" hooks/task-queue-track.sh' _ "$plugin" "$copy"
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ]
+}
+
+@test "registering through the .claude/scripts symlink still writes a launcher (#2659)" {
+	# <checkout>/.claude/scripts -> ../scripts: the script's logical `..` is
+	# <checkout>/.claude, which used to make the checkout look like a consumer.
+	local co="$TEST_TMP/co" plugin
+	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
+	mkdir -p "$co/hooks" "$co/.claude"
+	cp -R "$plugin/scripts" "$plugin/_lib" "$plugin/.claude-plugin" "$co/"
+	cp "$plugin/hooks/task-queue-track.sh" "$co/hooks/"
+	ln -s ../scripts "$co/.claude/scripts"
+	(cd "$co" && git init -q) || return 1
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	run bash -c 'cd "$1" && .claude/scripts/register-hook.sh hooks/task-queue-track.sh' _ "$co"
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ]
+}
+
+@test "registering a hook no installed version ships yet WARNS that its launcher allows every call (#2659)" {
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	mkdir -p "$TEST_TMP/empty-cache"
+	run env PLUGIN_CACHE_ROOT="$TEST_TMP/empty-cache" "$SCRIPT" hooks/task-queue-track.sh
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "WARN: no installed plugin version ships hooks/task-queue-track.sh yet" || return 1
+	assert_output_contains "allows every call"
+}
+
+@test "a stale or non-executable launcher is rewritten on registration (#2659)" {
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	local l="$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" lib
+	lib="${BATS_TEST_DIRNAME}/../../../_lib/plugin-cache-resolve.sh"
+	# an outdated body
+	printf '#!/bin/bash\nexit 0\n' >"$l"
+	chmod +x "$l"
+	run "$SCRIPT" hooks/task-queue-track.sh
+	[ "$status" -eq 0 ] || return 1
+	run bash -c '. "$1" && pcr_launcher_current task-queue-track.sh' _ "$lib"
+	[ "$status" -eq 0 ] || return 1
+	# the right body, but not executable
+	chmod 644 "$l"
+	run "$SCRIPT" hooks/task-queue-track.sh
+	[ "$status" -eq 0 ] || return 1
+	[ -x "$l" ]
 }

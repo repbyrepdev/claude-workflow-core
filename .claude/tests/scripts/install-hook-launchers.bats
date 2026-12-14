@@ -688,7 +688,7 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	# exactly one PreToolUse registration of ours, under the frontmatter matcher
 	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(any(.hooks[]?; .command == $l)) | .matcher // "<none>"] | join(",")' \
 		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "Bash|Monitor|mcp__terminal__run_in_terminal|Write|Edit|MultiEdit|NotebookEdit" ] || return 1
+	[ "$output" = "$(sed -n 's/^# matcher:[[:space:]]*//p' "$(_plugin_checkout)/hooks/symlink-write-guard.sh" | head -n 1)" ] || return 1
 	# the other event's copy and the third-party hook are untouched
 	run jq -r '[.hooks.Stop[0].hooks[0].command, (.hooks.PreToolUse[] | .hooks[]? | .command | select(startswith("/opt/other/")))] | join(",")' \
 		"$TEST_TMP/home/.claude/settings.json"
@@ -710,4 +710,89 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	assert_output_contains "refusing to register its checkout path instead" || return 1
 	run cat "$TEST_TMP/home/.claude/settings.json"
 	[ "$output" = "{}" ]
+}
+
+@test "install-hooks.sh writes a prune even when nothing new is registered (#2659)" {
+	# The live #2660 state: everything registered, plus a stale matcher-less
+	# entry beside the right one. Only the prune changes the file.
+	"$SCRIPT" --generate
+	mkdir -p "$TEST_TMP/home/.claude"
+	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
+	env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
+		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh" >/dev/null || return 1
+	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
+	jq --arg l "$l" '.hooks.PreToolUse += [{hooks: [{type: "command", command: $l}]}]' \
+		"$TEST_TMP/home/.claude/settings.json" >"$TEST_TMP/s.next" || return 1
+	mv "$TEST_TMP/s.next" "$TEST_TMP/home/.claude/settings.json"
+	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
+		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "0 new registration(s), 1 stale-matcher registration(s) replaced" || return 1
+	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(has("matcher") | not) | .hooks[] | select(.command == $l)] | length' \
+		"$TEST_TMP/home/.claude/settings.json"
+	[ "$output" = "0" ]
+}
+
+@test "--migrate follows the .claude/hooks link to the checkout behind it (#2659)" {
+	# <checkout>/.claude/hooks -> ../hooks: the manifest sits next to hooks/,
+	# not under .claude/, so a lexical test skipped this ref.
+	"$SCRIPT" --generate
+	local co="$TEST_TMP/co"
+	mkdir -p "$co/hooks" "$co/.claude" "$co/.claude-plugin"
+	cp "$(_plugin_checkout)/.claude-plugin/plugin.json" "$co/.claude-plugin/"
+	: >"$co/hooks/task-queue-track.sh"
+	ln -s ../hooks "$co/.claude/hooks"
+	printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' \
+		"$co/.claude/hooks/task-queue-track.sh" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ]
+}
+
+@test "--migrate leaves ANOTHER plugin's checkout alone, and --verify does not count it (#2659)" {
+	"$SCRIPT" --generate
+	_stock_cache_hook
+	local other="$TEST_TMP/other"
+	mkdir -p "$other/hooks" "$other/.claude-plugin"
+	printf '{"name":"some-other-plugin"}\n' >"$other/.claude-plugin/plugin.json"
+	: >"$other/hooks/task-queue-track.sh"
+	printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"%s"},{"type":"command","command":"%s"}]}]}}\n' \
+		"$other/hooks/task-queue-track.sh" "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 0 ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$other/hooks/task-queue-track.sh" ] || return 1
+	run "$SCRIPT" --verify
+	assert_output_contains "0 hook refs run straight from a plugin checkout"
+}
+
+@test "--verify FAILS CLOSED when a checkout's manifest cannot be read (#2659)" {
+	"$SCRIPT" --generate
+	local co="$TEST_TMP/broken"
+	mkdir -p "$co/hooks" "$co/.claude-plugin"
+	printf '<<<<<<< HEAD\n{"name":\n' >"$co/.claude-plugin/plugin.json"
+	: >"$co/hooks/task-queue-track.sh"
+	printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' \
+		"$co/hooks/task-queue-track.sh" >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" --verify
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "could not enumerate plugin-checkout refs" || return 1
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 3 ]
+}
+
+@test "--generate rewrites a launcher whose body is stale or that lost its exec bit (#2659)" {
+	"$SCRIPT" --generate
+	printf '{}' >"$CLAUDE_SETTINGS_FILE" # --check reports nothing without one
+	local l="$PLUGIN_LAUNCHER_DIR/task-queue-track.sh"
+	printf '#!/bin/bash\nexit 0\n' >"$l"
+	run "$SCRIPT" --check
+	[ "$status" -eq 1 ] || return 1
+	"$SCRIPT" --generate
+	run bash -c '. "$1" && pcr_launcher_current task-queue-track.sh' _ "$LIB"
+	[ "$status" -eq 0 ] || return 1
+	chmod 644 "$l"
+	"$SCRIPT" --generate
+	[ -x "$l" ]
 }

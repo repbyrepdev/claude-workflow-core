@@ -362,9 +362,12 @@ for ((i = 0; i < n; i++)); do
 	# The state is read from GitHub on each run rather than by deleting the
 	# entry from consumers.yml, so a repo that is unarchived or restored gets
 	# its cascades again with no edit here. Read-only, so --dry-run asks too.
-	# A probe that fails for any OTHER reason (network, auth, rate limit) is a
-	# failure, never a skip: a live consumer must not silently stop hearing
-	# about releases because GitHub was briefly unreachable.
+	# A probe that fails for any OTHER reason (network, bad credentials, rate
+	# limit) is a failure, never a skip: a live consumer must not silently stop
+	# hearing about releases because GitHub was briefly unreachable. One limit:
+	# GitHub answers "Could not resolve to a Repository" for a private repo the
+	# token cannot see exactly as for a deleted one, so a token that has lost
+	# access to a live private consumer is skipped too ([SKIP-MISSING], logged).
 	: >"$yq_err"
 	repo_rc=0
 	repo_json=$(gh repo view "$repo" --json isArchived 2>"$yq_err") || repo_rc=$?

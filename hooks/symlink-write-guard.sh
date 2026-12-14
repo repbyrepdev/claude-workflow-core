@@ -151,32 +151,27 @@ fi
 # Both fields, from whichever inspected tool sends them (an empty tool_name
 # is inspected rather than waved through: it may still carry either).
 CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // "" | if type == "string" then . else "" end')
-# A newline is refused while the path is still JSON: $( ) drops TRAILING
-# newlines, so `.../scripts/x<LF>` reached the check below as `.../scripts/x`
-# and the guard judged a different leaf than the one the tool writes — a
-# symlink named `x<LF>` beside a plain `x` went through (CR on consumer PR #1249).
-if printf '%s' "$PAYLOAD" | jq -e '(.tool_input.file_path // .tool_input.notebook_path // "") | type == "string" and test("\n")' >/dev/null 2>&1; then
+# A file path holding a newline is refused, and while it is still JSON. A
+# newline inside it would split the path into two unrelated lines of TARGETS
+# below, neither of them where the file tool writes: `.../a<LF>b/.claude/
+# scripts/x` went unchecked through a symlinked scripts dir. And $( ) drops a
+# TRAILING newline, so `.../scripts/x<LF>` reached the checks as
+# `.../scripts/x`: the guard judged a different leaf than the one written, and
+# a symlink named `x<LF>` beside a plain `x` went through (CR on consumer PR
+# #1249). (Command targets get the same treatment from the tokenizer's X record.)
+if printf '%s' "$PAYLOAD" | jq -e '(.tool_input.file_path // .tool_input.notebook_path // "") | type == "string" and contains("\n")' >/dev/null 2>&1; then
 	hook_deny "symlink-write-guard" "REFUSED: the file path contains a newline, so this hook cannot check where it lands. Rewrite the path."
 fi
 FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input.notebook_path // "" | if type == "string" then . else "" end')
 CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // ""')
 [ -n "$CWD" ] || CWD=$PWD
 
-# A newline would split the path into two unrelated lines of TARGETS below,
-# and neither is where the file tool writes: `.../a<LF>b/.claude/scripts/x`
-# went unchecked through a symlinked scripts dir. (Command targets get the
-# same treatment from the tokenizer's X record.)
 _nl=$'\n'
 # The tokenizer's G record marks an expansion it cannot evaluate ($name,
 # $(...)) as \034, apart from a glob: below a protected dir a glob is
 # expanded here, an expansion is refused. A message shows it as `*`.
 _DYN=$'\034'
 _shown() { printf '%s' "${1//$_DYN/*}"; }
-case "$FILE_PATH" in
-*"$_nl"*)
-	hook_deny "symlink-write-guard" "REFUSED: the file path contains a newline ('${FILE_PATH//$_nl/\\n}'), so this hook cannot check where it lands. Rewrite the path."
-	;;
-esac
 
 # --- tokenize -----------------------------------------------------------------
 LEX_OUT=""
@@ -564,11 +559,12 @@ _PATH_REAL_DONE=0
 _path_real() {
 	local d d_real rest
 	[ "$_PATH_REAL_DONE" = "0" ] || return 0
-	# Split PATH by hand, not with `for d in $PATH`: that drops empty entries,
-	# and it glob-expands the rest. An EMPTY entry (`::`, or a leading or
-	# trailing `:`) is the current directory, and a relative one is searched
-	# from it, so both resolve against the tool's cwd; skipping them let a
-	# write into a directory the shell searches through (CR on consumer PR #1249).
+	# Split PATH by hand, not with `for d in $PATH`: that drops a trailing empty
+	# entry and glob-expands the rest (and the old loop skipped every other
+	# empty entry itself). An EMPTY entry (`::`, or a leading or trailing `:`)
+	# is the current directory, and a relative one is searched from it, so both
+	# resolve against the tool's cwd; skipping them let a write into a directory
+	# the shell searches through (CR on consumer PR #1249).
 	rest="$PATH:"
 	while [ -n "$rest" ]; do
 		d=${rest%%:*}
@@ -586,20 +582,17 @@ _path_real() {
 }
 
 _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
-	local t_dir t_real dest=$2 via=""
+	local t_dir t_real dest=$2 via="" leaf
 	# A redirect follows a symlink AT the target too: `> /repo/tool`, with
 	# tool -> /usr/local/bin/tool, rewrites the binary while /repo itself is
-	# exempt. So the check is made where the write LANDS.
-	if [ -L "$dest" ]; then
+	# exempt. So the check is made where the write LANDS. A link with no
+	# destination (a loop, or one that vanished before readlink) is judged in
+	# its own directory, never skipped: skipping let a write go through
+	# unchecked into a PATH dir whose symlink was removed mid-check; for a
+	# loop, the write fails with ELOOP either way.
+	if [ -L "$dest" ] && leaf=$(_leaf_dest "$dest"); then
+		dest=$leaf
 		via=$2
-		# No destination (a loop, or the link vanished before readlink): judge
-		# the link's own directory, never skip the check. Allowing there let a
-		# write go through unchecked into a PATH dir whose symlink was removed
-		# mid-check; for a loop, the write fails with ELOOP either way.
-		dest=$(_leaf_dest "$dest") || {
-			dest=$2
-			via=""
-		}
 	fi
 	t_dir=$(dirname "$dest")
 	# A missing directory cannot be written into by a redirect at all.
