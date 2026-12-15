@@ -156,13 +156,13 @@ _cmd_starts_with() {
 	# (#2680) The narrower `[A-Z_]…=[^[:space:]]*` this replaces missed a
 	# push behind a quoted value with a space, a lowercase name, a leading
 	# space or a continued line, so the gate was never consulted for it.
-	# The old pattern's own value (any run without whitespace) stays as an
-	# alternative, so everything it matched still matches, an unbalanced
-	# quote included. Matching more is the safe direction: a command wrongly
+	# The old pattern's own values stay as alternatives — a "…" that closes
+	# on the first quote, escaped or not, and any run without whitespace — so
+	# everything it matched still matches, a malformed quote included. Matching more is the safe direction: a command wrongly
 	# taken for a push is refused, visibly, while a missed push is silent.
 	# No `export` prefix: `export X=1 git push` runs no push.
 	sp="([[:space:]]|\\\\$nl)"
-	val='(([^[:space:]"'\''\\]|\\.|"([^"\\]|\\.)*"|'\''[^'\'']*'\'')*|[^[:space:]]*)'
+	val='(([^[:space:]"'\''\\]|\\.|"([^"\\]|\\.)*"|"[^"]*"|'\''[^'\'']*'\'')*|[^[:space:]]*)'
 	re="^$sp*([A-Za-z_][A-Za-z0-9_]*=$val$sp+)*$needle"
 	[[ $cmd =~ $re ]]
 }

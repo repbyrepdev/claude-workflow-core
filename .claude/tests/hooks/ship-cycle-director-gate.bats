@@ -67,6 +67,21 @@ setup() {
 	done
 }
 
+@test "every shape the earlier pattern matched still matches, malformed quotes included (#2680)" {
+	# The earlier pattern closed a "…" on the first quote, escaped or not, and
+	# took any run without whitespace. Bash cannot run these, but the gate
+	# refused them; widening the match must not let any of them through.
+	local c
+	for c in 'X="a b\" gh pr merge 5' 'A=x"y gh pr merge 5' 'A=a\ gh pr merge 5'; do
+		run _cmd_starts_with "$c" "gh pr merge"
+		[ "$status" -eq 0 ] || {
+			echo "no longer matched: $c"
+			return 1
+		}
+		[ -z "$output" ] || return 1
+	done
+}
+
 @test "an export prefix is not read as an assignment: export X=1 git push runs no push (#2680)" {
 	run _cmd_starts_with "export X=1 git push" "git push"
 	[ "$status" -ne 0 ] || return 1
