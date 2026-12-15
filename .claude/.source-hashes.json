@@ -145,7 +145,7 @@
     "hooks/session-start-report.sh": "738296594cb143d397e5a416b46594ebf50740add9932602ea42dbdbf8fe087e",
     "hooks/session-start-stale-marker-sweep.sh": "d0754b20d445aee621ee98c1da375a7fb5b52d3b65a4d9b624d5fc7566927f0f",
     "hooks/session-start-stale-pin.sh": "2d4a0fdd27b8f5cbf4b77aa881351729d3471767e4e41479939b75a34da2e9be",
-    "hooks/ship-cycle-director-gate.sh": "a7a26845b2b0975ca4a0a617d70067e3c055d8c13b428f4be9fea707ab49437c",
+    "hooks/ship-cycle-director-gate.sh": "7b112cd19163fc81c339d38162f13f9941f4c465a650f1c8073d192debd27862",
     "hooks/ship-cycle-guard.sh": "dae019752d71bad6974083b057cceb3dcca127d619f06e28de6ccb53e2772b66",
     "hooks/skill-bypass-guard.sh": "a687cc4ef72117fd3c3375b9727cf05b2f0de2fe436cd5ecb9626ff936e9afa5",
     "hooks/skip-env-approval-gate.sh": "72fc306d0d187b8cd6eb59353871856ec8ac45cba5800e7c7a39b5db70053ae1",
