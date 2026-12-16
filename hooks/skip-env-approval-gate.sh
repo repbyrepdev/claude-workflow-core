@@ -144,29 +144,40 @@ fi
 # quotes turned into a space, is searched as well. Searching both only adds
 # refusals: the line-by-line reading of the original still runs, so an
 # unbalanced quote (an apostrophe in a heredoc body) can't hide a later skip
-# line. A `#` that starts a word outside quotes starts a comment: its
-# characters (an apostrophe in "don't") track no quote (T33). After an
-# escaped delimiter (`a\ #`) the `#` is mid-word, not a comment (T37). A
-# failed join refuses, as a failed grep does.
+# line. A backslash at the end of a line outside single quotes joins the
+# next line with nothing between, as bash does (T39). A `#` starts a comment
+# only where bash would: at the start of a command line, or after an
+# unescaped delimiter in the joined text. Its characters (an apostrophe in
+# "don't") track no quote (T33). After an escaped delimiter (`a\ #`, T37) or
+# a continued line that ended mid-word (`a\` then `#`, T38), the `#` is
+# mid-word. A failed join refuses, as a failed grep does.
 if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
 	{
-		line = $0; out = ""; n = length(line); esc = 0
+		line = $0; n = length(line)
 		for (i = 1; i <= n; i++) {
 			c = substr(line, i, 1)
 			if (q == "") {
-				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; esc = i; continue }
-				if (c == "#" && (i == 1 || (esc != i - 1 && substr(line, i - 1, 1) ~ /[[:space:];&|()<>]/))) { out = out substr(line, i); break }
+				if (c == "\\") {
+					if (i == n) { cont = 1; break }
+					out = out c substr(line, i + 1, 1); i++; esc = length(out); continue
+				}
+				if (c == "#" && (out == "" || (esc != length(out) && substr(out, length(out), 1) ~ /[[:space:];&|()<>]/))) { out = out substr(line, i); break }
 				if (c == "\047" || c == "\"") q = c
 			} else if (q == "\"") {
-				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
+				if (c == "\\") {
+					if (i == n) { cont = 1; break }
+					out = out c substr(line, i + 1, 1); i++; continue
+				}
 				if (c == "\"") q = ""
 			} else if (c == "\047") {
 				q = ""
 			}
 			out = out c
 		}
-		printf "%s%s", out, (q == "" ? "\n" : " ")
-	}'); then
+		if (cont) { cont = 0; next }
+		if (q == "") { print out; out = ""; esc = 0 } else out = out " "
+	}
+	END { if (out != "") print out }'); then
 	echo "skip-env-approval-gate: ERROR joining quoted lines failed — refusing" >&2
 	exit 2
 fi

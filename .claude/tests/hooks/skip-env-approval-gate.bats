@@ -351,6 +351,36 @@ LINT_GATE_SKIP=1 starts this line, inside the quotes"'
 	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
 }
 
+@test "a # that starts a continued line after a mid-word backslash is not a comment (T38, #2686)" {
+	# bash drops backslash-newline, so line 2 continues the word "a": its #
+	# is mid-word, its quote opens a string, and line 4 runs a real skip.
+	_run_hook 'echo a\
+#"
+x"; FOO="b
+c" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a backslash-newline inside an assignment joins the lines, so the skip after it is seen (T39, #2686)" {
+	# bash reads this as FOO=ab LINT_GATE_SKIP=1 echo hi.
+	_run_hook 'echo x; FOO=a\
+b LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a comment after a continued line that ended in a space stays a comment (T40, #2686)" {
+	# bash reads lines 1-2 as "echo a # don't": a comment, so its apostrophe
+	# opens nothing, and the skip after FOO's two-line value is real.
+	_run_hook "echo a \\
+# don't
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
 	# A copy of the hook with no _lib beside it: detection falls back to "a skip
 	# assignment anywhere", which over-refuses but never lets a skip through.
