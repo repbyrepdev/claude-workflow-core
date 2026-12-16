@@ -130,9 +130,37 @@ if [ -z "$SKIP_PATTERN" ]; then
 	echo "skip-env-approval-gate: _lib/cmd-anchor.sh missing or reshaped — treating a skip assignment anywhere as a skip" >&2
 	SKIP_PATTERN="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
 fi
+# A quoted value can span lines (#2686 review): after FOO="a<newline>b" the
+# skip assignment sits on a line that starts inside the quotes, where no line
+# start reaches it. So a second copy of the command, with each newline inside
+# quotes turned into a space, is searched as well. Searching both only adds
+# refusals: the line-by-line reading of the original still runs, so an
+# unbalanced quote (an apostrophe in a heredoc body) can't hide a later skip
+# line. A failed join refuses, as a failed grep does.
+if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
+	{
+		line = $0; out = ""; n = length(line)
+		for (i = 1; i <= n; i++) {
+			c = substr(line, i, 1)
+			if (q == "") {
+				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
+				if (c == "\047" || c == "\"") q = c
+			} else if (q == "\"") {
+				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
+				if (c == "\"") q = ""
+			} else if (c == "\047") {
+				q = ""
+			}
+			out = out c
+		}
+		printf "%s%s", out, (q == "" ? "\n" : " ")
+	}'); then
+	echo "skip-env-approval-gate: ERROR joining quoted lines failed — refusing" >&2
+	exit 2
+fi
 # grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
 _grep_rc=0
-SKIP_MATCH=$(printf '%s\n' "$CMD" | grep -m1 -oE -- "$SKIP_PATTERN") || _grep_rc=$?
+SKIP_MATCH=$(printf '%s\n%s\n' "$CMD" "$CMD_JOINED" | grep -m1 -oE -- "$SKIP_PATTERN") || _grep_rc=$?
 if [ "$_grep_rc" -gt 1 ]; then
 	echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$_grep_rc) — refusing" >&2
 	exit 2

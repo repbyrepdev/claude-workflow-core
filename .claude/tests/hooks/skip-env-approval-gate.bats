@@ -253,8 +253,37 @@ PIPELINE_GATE_SKIP=1 git status" file
 	_run_hook "echo hi
 # PIPELINE_GATE_SKIP=1 is only named in this comment"
 	[ "$status" -eq 0 ]
+	[ -z "$output" ]
 	_run_hook "grep -n 'LINT_GATE_SKIP=1' notes.txt; echo done"
 	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "a skip after a quoted value that spans lines is detected — refused (T30, #2686)" {
+	_run_hook 'FOO="a
+b" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	_run_hook "cd /tmp; BAR='x
+y' PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
+}
+
+@test "a quoted mention that spans lines stays ungated (T31, #2686 negative)" {
+	_run_hook 'echo "first line
+second line names LINT_GATE_SKIP=1 only as text"'
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "an apostrophe in a heredoc body cannot hide a later skip line (T32, #2686)" {
+	_run_hook "cat <<EOF
+it's only text
+EOF
+PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
 }
 
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
