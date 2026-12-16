@@ -16,14 +16,15 @@ set -euo pipefail
 # that was skipped." User feedback 2026-05-28: every use must require
 # explicit per-call approval, not session-wide grant.
 #
-# This hook fires on PreToolUse Bash. If the command — after optional
-# leading whitespace, an `export ` prefix, and/or preceding env-var
-# assignments — sets one or more `*_SKIP=N` (`*_BYPASS=N` /
-# `HOOK_ACK_CLEAR=N`) env vars (see the SKIP_RE grammar below),
-# the hook refuses with a structured deny message that explains what
-# skip was attempted and prompts the operator to authorize via a popup
-# (AskUserQuestion). Approval is per-PID-keyed and consumed-on-use, so
-# the operator can't accidentally grant a session-wide bypass.
+# This hook fires on PreToolUse Bash. If the command sets one or more
+# `*_SKIP=N` (`*_BYPASS=N` / `HOOK_ACK_CLEAR=N`) env vars where a command
+# can start — the start of any line, after `;` `&` `|`, inside `( )` or
+# `{ }`, or behind wrappers, shell keywords, `export` and other assignments
+# (see SKIP_PATTERN below) — the hook refuses with a structured deny message
+# that explains what skip was attempted and prompts the operator to
+# authorize via a popup (AskUserQuestion). Approval is keyed to the exact
+# command and consumed on use, so the operator can't accidentally grant a
+# session-wide bypass.
 #
 # Approval state: $REPO_ROOT/.claude/.session-state/skip-approvals/${HASH}.txt
 #   HASH = sha256(skip_var_name + "|" + full_cmd)
@@ -84,31 +85,68 @@ fi
 rm -f "$_jq_err"
 [ -z "$CMD" ] && exit 0
 
-# CR fix #7: quote-aware detection via bash regex on the WHOLE string.
-# Prior `for tok in $CMD` word-split on IFS, breaking quoted values:
-# `FOO="bar baz" LINT_GATE_SKIP=1 cmd` → tokens FOO="bar / baz" /
-# LINT_GATE_SKIP=1 / cmd. The case-glob saw `baz"` (no `=`) before
-# reaching LINT_GATE_SKIP=1, breaking out of the loop. Regex below
-# matches env-prefix tokens where the value is either non-quote-non-space,
-# OR a double-quoted string, OR a single-quoted string. Skip-var name is
-# captured in BASH_REMATCH[4] without needing a post-walk.
-# v0.31 #224: also catch leading whitespace + a leading `export ` prefix
-# (e.g. `  LINT_GATE_SKIP=1 cmd`, `export LINT_GATE_SKIP=1; cmd`) — the old
-# `^`-anchored form let both slip past the approval popup. The `(export …)?`
-# group is why the skip-var name is now BASH_REMATCH[4] (was [3]).
-# v0.31 #224 r2 (silent-failure-hunter): the LEADING-assignment name class is
-# [A-Za-z_][A-Za-z0-9_]* (not [A-Z_]…) so a lowercase benign prefix like
-# `foo=bar LINT_GATE_SKIP=1 cmd` can't fail the whole match → SKIP_VAR="" →
-# silent exit-0 let-through. Mirrors the sibling skill-bypass-guard ENV_PREFIX
-# (CR #634 #136). The skip-var alternation itself stays UPPERCASE by convention.
-# v0.31 #224 CR-CLI r2 (critical): the LEADING-assignment unquoted value uses `*`
-# (not `+`) so an EMPTY assignment (`FOO= LINT_GATE_SKIP=1 cmd`) doesn't fail the
-# whole match → SKIP_VAR="" → silent let-through. The skip-var's OWN value keeps
-# `+` (an empty `*_SKIP=` is not a truthy bypass, so it need not be caught).
-SKIP_RE='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=([^[:space:]"'\'']*|"[^"]*"|'\''[^'\'']*'\'')[[:space:]]+)*(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)=([^[:space:]]+|"[^"]*"|'\''[^'\'']*'\'')'
+# Skip detection (#2685). A skip assignment counts wherever a command can
+# start, not only at the very start of the payload. The previous matcher was
+# bash `=~` against the WHOLE command, anchored at `^`: anything in front of
+# the skip — a `cd <dir> || exit 1` line, `x && `, `x; `, `( `, `env ` — let it
+# through with no refusal and no audit entry (live on 2026-12-16).
+#
+# The command-start grammar is the shared one in _lib/cmd-anchor.sh (#677,
+# #2396), which the sibling gates already use:
+#   - grep reads the command line by line, so every line start is an anchor;
+#   - CMD_SEGMENT_ANCHOR adds the separators `;` `&` `|` (so `&&`, `||`, pipes);
+#   - CMD_HARDENED_PREFIX lets grouping openers `(` `{`, the wrappers (env,
+#     sudo, command, exec, nohup, nice, time, stdbuf) and other assignments
+#     sit in front, with quote-aware assignment values (CR fix #7, #224).
+# This gate adds, in any order with those, the `export`-style builtins (#224)
+# and the shell keywords a command can follow (`if then do else elif while
+# until !`). The skip variable's own value must be non-empty: an empty
+# `*_SKIP=` is not a truthy bypass.
+#
+# Bounds: a skip variable only MENTIONED in quoted text or inside `$( )` is
+# not a command start and stays ungated (T16). Over-refusal is accepted
+# instead: a heredoc line that starts with a skip assignment is refused,
+# which costs one approval.
+LIB_CMD_ANCHOR="$HOOK_DIR/../_lib/cmd-anchor.sh"
+SKIP_NAME_RE='(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
+SKIP_LEAD_ALT='(if|then|do|else|elif|while|until|!)[[:space:]]+|(export|declare|typeset|readonly|local)([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
+SKIP_PATTERN=""
+if [ -f "$LIB_CMD_ANCHOR" ]; then
+	# shellcheck source=../_lib/cmd-anchor.sh
+	source "$LIB_CMD_ANCHOR"
+	# The shared prefix is one `( … )*` group; its alternatives join this
+	# gate's inside a single repeated group, so they combine in any order.
+	case "${CMD_HARDENED_PREFIX:-}" in
+	'('*')*')
+		if [ -n "${CMD_SEGMENT_ANCHOR:-}" ]; then
+			SKIP_PATTERN="${CMD_SEGMENT_ANCHOR}[[:space:]]*(${SKIP_LEAD_ALT}|${CMD_HARDENED_PREFIX%\*})*${SKIP_NAME_RE}=[^[:space:]]"
+		fi
+		;;
+	esac
+fi
+if [ -z "$SKIP_PATTERN" ]; then
+	# Fail CLOSED: without the shared grammar, a skip assignment anywhere is a
+	# skip. That over-refuses quoted mentions; it never lets a skip through.
+	echo "skip-env-approval-gate: _lib/cmd-anchor.sh missing or reshaped — treating a skip assignment anywhere as a skip" >&2
+	SKIP_PATTERN="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
+fi
+# grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
+_grep_rc=0
+SKIP_MATCH=$(printf '%s\n' "$CMD" | grep -m1 -oE -- "$SKIP_PATTERN") || _grep_rc=$?
+if [ "$_grep_rc" -gt 1 ]; then
+	echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$_grep_rc) — refusing" >&2
+	exit 2
+fi
 SKIP_VAR=""
-if [[ $CMD =~ $SKIP_RE ]]; then
-	SKIP_VAR="${BASH_REMATCH[4]}"
+if [ -n "$SKIP_MATCH" ]; then
+	# The first match ends with the skip variable's `NAME=` and one value
+	# character: drop those two, then keep the trailing name.
+	SKIP_MATCH=${SKIP_MATCH%%$'\n'*}
+	SKIP_MATCH=${SKIP_MATCH%?}
+	SKIP_MATCH=${SKIP_MATCH%=}
+	SKIP_VAR=${SKIP_MATCH##*[!A-Za-z0-9_]}
+	# A detected skip must never turn into a pass through a parse slip.
+	[ -n "$SKIP_VAR" ] || SKIP_VAR="UNPARSED_SKIP"
 fi
 
 # No skip detected — let it through.

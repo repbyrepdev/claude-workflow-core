@@ -7,9 +7,9 @@
 # re-open the fail-open holes. Covers the highest-priority gaps T1/T2/T3/T5/T16.
 #
 # The hook is a PreToolUse Bash gate: it reads a JSON payload on stdin, extracts
-# .tool_input.command, and refuses (rc 2) when the command LEADS with a
-# `*_SKIP=` / `*_BYPASS=` / HOOK_ACK_CLEAR= env prefix lacking a per-call
-# approval file. REPO_ROOT is resolved from cwd via git.
+# .tool_input.command, and refuses (rc 2) when any command segment in it
+# (#2685) sets a `*_SKIP=` / `*_BYPASS=` / HOOK_ACK_CLEAR= env var lacking a
+# per-call approval file. REPO_ROOT is resolved from cwd via git.
 
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/skip-env-approval-gate.sh"
@@ -117,10 +117,10 @@ _run_hook() {
 }
 
 @test "skip var embedded mid-command (not a leading prefix) is not gated (T16)" {
-	# security-review (#178 r1) confirmed the anchored `^` regex only matches
-	# LEADING skip-env prefixes; a skip token embedded inside a quoted string or
+	# security-review (#178 r1): a skip token embedded inside a quoted string or
 	# a command-substitution is out of scope (not a top-level env assignment).
-	# This documents that analysis so it isn't re-litigated.
+	# #2685 widened detection to every command segment, not to this: quoted
+	# text is not a segment start. Documented so it isn't re-litigated.
 	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
 	[ "$status" -eq 0 ]
 	# Plain quoted-string variant (no command-substitution) — also out of scope.
@@ -130,9 +130,9 @@ _run_hook() {
 
 @test "leading-whitespace skip prefix is detected — refused (T17, #224)" {
 	# v0.31 #224: the old `^`-anchored SKIP_RE missed a leading-whitespace prefix
-	# (indented copy-paste). `^[[:space:]]*` now catches whitespace before the
-	# first token so it can't slip past the approval popup. (Interior heredoc
-	# lines remain out of scope — `^` is not multiline; see T16.)
+	# (indented copy-paste). Whitespace before the first token is now allowed so
+	# it can't slip past the approval popup. (Since #2685 every line is checked,
+	# so a heredoc line that starts with a skip assignment is refused too.)
 	_run_hook "  LINT_GATE_SKIP=1 echo hi"
 	[ "$status" -eq 2 ]
 	[[ $output == *"LINT_GATE_SKIP"* ]]
@@ -177,5 +177,94 @@ _run_hook() {
 	# SKIP_VAR="" → silent let-through. `*` (zero-or-more) closes it.
 	_run_hook "FOO= LINT_GATE_SKIP=1 echo hi"
 	[ "$status" -eq 2 ]
+	[[ $output == *"LINT_GATE_SKIP"* ]]
+}
+
+@test "skip on a later line, after a cd line, is detected — refused and audited (T23, #2685)" {
+	# #2685, the live miss: `cd <dir> || exit 1` on the first line and the skip
+	# on the second. The old `^`-anchored =~ saw only the payload's start.
+	_run_hook "cd /tmp || exit 1
+PIPELINE_GATE_SKIP=1 git status"
+	[ "$status" -eq 2 ]
+	[[ $output == *"PIPELINE_GATE_SKIP"* ]] || return 1
+	# The refusal is audited, not only printed.
+	grep -q '"event":"refused","skip_var":"PIPELINE_GATE_SKIP"' "$TEST_TMP/.claude/logs/skip-approvals.jsonl"
+}
+
+# T24-T26: every command in the list must be refused (rc 2) and name
+# LINT_GATE_SKIP; the first one that isn't fails the test, by name.
+@test "skip after a separator (&&, ;, ||, |) is detected — refused (T24, #2685)" {
+	local c
+	for c in "cd /tmp && LINT_GATE_SKIP=1 echo hi" "true; LINT_GATE_SKIP=1 echo hi" \
+		"false || LINT_GATE_SKIP=1 echo hi" "echo x | LINT_GATE_SKIP=1 cat"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "skip inside a group or behind a wrapper is detected — refused (T25, #2685)" {
+	local c
+	for c in "( LINT_GATE_SKIP=1 echo hi )" "{ LINT_GATE_SKIP=1 echo hi; }" \
+		"env LINT_GATE_SKIP=1 echo hi" "sudo -E LINT_GATE_SKIP=1 echo hi" \
+		"{ export LINT_GATE_SKIP=1; echo hi; }"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "skip after a shell keyword is detected — refused (T26, #2685)" {
+	local c
+	for c in "if true; then LINT_GATE_SKIP=1 echo hi; fi" \
+		"while false; do LINT_GATE_SKIP=1 echo hi; done" "! LINT_GATE_SKIP=1 echo hi"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "an approval lets the exact multi-line command through once (T27, #2685)" {
+	local cmd="cd /tmp || exit 1
+PIPELINE_GATE_SKIP=1 git status" file
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+	file=$(printf '%s\n' "$output" | sed -nE 's/^[[:space:]]*approval-state path:[[:space:]]*//p' | head -1)
+	[ -n "$file" ]
+	touch "$file"
+	_run_hook "$cmd"
+	[ "$status" -eq 0 ]
+	[ ! -e "$file" ]
+	# Consumed on use: the same command is refused again.
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+}
+
+@test "a comment or a quoted mention on another line stays ungated (T28, #2685 negative)" {
+	_run_hook "echo hi
+# PIPELINE_GATE_SKIP=1 is only named in this comment"
+	[ "$status" -eq 0 ]
+	_run_hook "grep -n 'LINT_GATE_SKIP=1' notes.txt; echo done"
+	[ "$status" -eq 0 ]
+}
+
+@test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
+	# A copy of the hook with no _lib beside it: detection falls back to "a skip
+	# assignment anywhere", which over-refuses but never lets a skip through.
+	mkdir -p "$TEST_TMP/bare/hooks"
+	cp "$HOOK" "$TEST_TMP/bare/hooks/"
+	jq -nc --arg c 'echo "mentions LINT_GATE_SKIP=1 in prose"' '{tool_input:{command:$c}}' >"$TEST_TMP/payload.json"
+	run bash -c "cd '$TEST_TMP' && bash '$TEST_TMP/bare/hooks/skip-env-approval-gate.sh' < '$TEST_TMP/payload.json'"
+	[ "$status" -eq 2 ]
+	[[ $output == *"treating a skip assignment anywhere as a skip"* ]] || return 1
 	[[ $output == *"LINT_GATE_SKIP"* ]]
 }
