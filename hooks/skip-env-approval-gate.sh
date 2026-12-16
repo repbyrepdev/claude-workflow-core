@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+# Fail CLOSED on anything unexpected (#2686): Claude Code blocks a tool call
+# only on exit 2 and runs it after any other failure. An error that set -e
+# turns into an exit, such as a pipe writer killed by SIGPIPE (rc 141) on a
+# command larger than the pipe buffer, would otherwise let the command run.
+trap 'exit 2' ERR
 # event: PreToolUse
 # matcher: Bash
 # auto-register: true
@@ -106,7 +111,10 @@ rm -f "$_jq_err"
 # Bounds: a skip variable only MENTIONED in quoted text or inside `$( )` is
 # not a command start and stays ungated (T16). Over-refusal is accepted
 # instead: a heredoc line that starts with a skip assignment is refused,
-# which costs one approval.
+# which costs one approval, and so is a line of a quoted string that spans
+# lines when the line starts with one (T35). The line-by-line pass can't
+# tell those from commands; a quote-aware pass would let an apostrophe in a
+# heredoc body hide a real skip line after it (T32).
 LIB_CMD_ANCHOR="$HOOK_DIR/../_lib/cmd-anchor.sh"
 SKIP_NAME_RE='(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
 SKIP_LEAD_ALT='(if|then|do|else|elif|while|until|!)[[:space:]]+|(export|declare|typeset|readonly|local)([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
@@ -136,7 +144,9 @@ fi
 # quotes turned into a space, is searched as well. Searching both only adds
 # refusals: the line-by-line reading of the original still runs, so an
 # unbalanced quote (an apostrophe in a heredoc body) can't hide a later skip
-# line. A failed join refuses, as a failed grep does.
+# line. A `#` that starts a word outside quotes starts a comment: its
+# characters (an apostrophe in "don't") track no quote (T33). A failed join
+# refuses, as a failed grep does.
 if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
 	{
 		line = $0; out = ""; n = length(line)
@@ -144,6 +154,7 @@ if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
 			c = substr(line, i, 1)
 			if (q == "") {
 				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
+				if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:];&|()<>]/)) { out = out substr(line, i); break }
 				if (c == "\047" || c == "\"") q = c
 			} else if (q == "\"") {
 				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
@@ -159,8 +170,11 @@ if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
 	exit 2
 fi
 # grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
+# Its input comes from a here-string, not a pipe: with pipefail, grep -m1
+# stopping early on a command larger than the pipe buffer would leave the
+# writer killed by SIGPIPE (rc 141), refusing an approved command (T34).
 _grep_rc=0
-SKIP_MATCH=$(printf '%s\n%s\n' "$CMD" "$CMD_JOINED" | grep -m1 -oE -- "$SKIP_PATTERN") || _grep_rc=$?
+SKIP_MATCH=$(grep -m1 -oE -- "$SKIP_PATTERN" <<<"$CMD"$'\n'"$CMD_JOINED") || _grep_rc=$?
 if [ "$_grep_rc" -gt 1 ]; then
 	echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$_grep_rc) — refusing" >&2
 	exit 2
@@ -203,7 +217,9 @@ fi
 # preview window let two commands sharing a prefix collide on the same
 # approval file — approving X granted approval for Y. CMD_PREVIEW stays
 # for logging/display only.
-CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 50)
+# A substring, not `printf | head -c 50`: head closing the pipe early would
+# kill the writer with SIGPIPE on a large command (T34).
+CMD_PREVIEW=${CMD:0:50}
 HASH_INPUT="${SKIP_VAR}|${CMD}"
 if command -v sha256sum >/dev/null 2>&1; then
 	HASH=$(printf '%s' "$HASH_INPUT" | sha256sum | awk '{print $1}')

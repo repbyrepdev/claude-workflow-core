@@ -286,6 +286,58 @@ PIPELINE_GATE_SKIP=1 git push"
 	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
 }
 
+@test "an apostrophe in a comment cannot hide a skip after a quoted value that spans lines (T33, #2686)" {
+	_run_hook "# don't
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	_run_hook "echo hi # it's a comment
+BAR='x
+y' PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
+}
+
+@test "a command larger than the pipe buffer is refused for approval, not as a failed scan, and runs once approved (T34, #2686)" {
+	local cmd file
+	cmd="LINT_GATE_SKIP=1 echo $(head -c 300000 /dev/zero | tr '\0' 'x')"
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+	[[ $output != *"skip detection failed"* ]] || return 1
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	file=$(printf '%s\n' "$output" | sed -nE 's/^[[:space:]]*approval-state path:[[:space:]]*//p' | head -1)
+	[ -n "$file" ]
+	touch "$file"
+	_run_hook "$cmd"
+	[ "$status" -eq 0 ]
+	[ ! -e "$file" ]
+}
+
+@test "an unexpected failure inside the gate refuses with exit 2, never another code (T36, #2686)" {
+	# Claude Code runs a command whose hook failed with any code but 2. A gate
+	# that dies mid-check must refuse: here sha256sum and shasum both fail.
+	mkdir -p "$TEST_TMP/failbin"
+	printf '#!/bin/bash\nexit 3\n' >"$TEST_TMP/failbin/sha256sum"
+	printf '#!/bin/bash\nexit 3\n' >"$TEST_TMP/failbin/shasum"
+	chmod +x "$TEST_TMP/failbin/sha256sum" "$TEST_TMP/failbin/shasum"
+	jq -nc --arg c 'PIPELINE_GATE_SKIP=1 git status' '{tool_input:{command:$c}}' >"$TEST_TMP/payload.json"
+	run bash -c "cd '$TEST_TMP' && PATH='$TEST_TMP/failbin':\"\$PATH\" bash '$HOOK' < '$TEST_TMP/payload.json'"
+	[ "$status" -eq 2 ] || {
+		echo "status $status; output: $output"
+		return 1
+	}
+}
+
+@test "a line of a quoted string that starts with a skip assignment is refused, by design (T35, #2686)" {
+	# The accepted over-refusal (see the hook's Bounds): telling this line from
+	# a command needs quote tracking, which a heredoc apostrophe defeats (T32).
+	_run_hook 'echo "first line
+LINT_GATE_SKIP=1 starts this line, inside the quotes"'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
 	# A copy of the hook with no _lib beside it: detection falls back to "a skip
 	# assignment anywhere", which over-refuses but never lets a skip through.
