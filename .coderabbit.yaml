@@ -216,6 +216,7 @@ reviews:
       - '!.claude/_lib/bats-scope.sh'
       - '!.claude/_lib/board-paginate.sh'
       - '!.claude/_lib/branch-convention.sh'
+      - '!.claude/_lib/call-repo.sh'
       - '!.claude/_lib/canonical-consumer-skip.sh'
       - '!.claude/_lib/canonical-review-exclude.sh'
       - '!.claude/_lib/cmd-anchor.sh'
@@ -253,6 +254,7 @@ reviews:
       - '!.claude/_lib/resolve-plugin-pin.sh'
       - '!.claude/_lib/review-base.sh'
       - '!.claude/_lib/semantic-hash.sh'
+      - '!.claude/_lib/shell-write-targets.sh'
       - '!.claude/_lib/ship-cycle-directives.sh'
       - '!.claude/_lib/ship-cycle-protocol.sh'
       - '!.claude/_lib/stage-findings.sh'
@@ -378,7 +380,7 @@ issue_enrichment:
           Apply when the issue requests new functionality or extends existing features. Default for feature-style asks. Keywords: "add", "new", "support for", "feature".
       - label: "epic"
         instructions: >-
-          Apply when the body has ≥3 occurrences of either `- [ ] #NNN` (sub-issue ref) OR `- [ ] vX.Y.Z:` (version-stamped task). Multi- phase work that decomposes into sub-issues.
+          Apply when the title names the issue an epic: `EPIC:` (as in `EPIC: ...` or `vX.Y EPIC: ...`) or `tracking issue`. Decide from the title only: a body lists issues for many reasons (#2688). An epic made from a plan sits under its source issue and is still an epic. NEVER apply it to an issue whose title doesn't name it an epic, however its body reads: a sub-issue with a `## Parent epic` section, or a title that only mentions epics (`github-epic-creation`), is not one.
       - label: "documentation"
         instructions: >-
           Apply when the issue is solely about CLAUDE.md / SKILL.md / docs updates with no code change.

@@ -47,6 +47,8 @@ case "$1 $2" in
 "pr view")
 	case "$*" in
 	*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
+	# The #2687 recovery query; FAKE_PR_HEAD defaults to the verified head.
+	*"--json state,headRefOid"*) printf '%s %s\n' "${FAKE_PR_STATE:-OPEN}" "${FAKE_PR_HEAD-beadbead000011112222333344445555666bead0}" ;;
 	*autoMergeRequest*)
 		if [ "${FAKE_POST_FAIL:-0}" = "1" ]; then
 			echo "Unknown JSON field: \"bogus\"" >&2
@@ -60,6 +62,12 @@ case "$1 $2" in
 	;;
 "pr merge")
 	printf '%s\n' "$*" >>"$GH_ARGS_LOG"
+	# FAKE_MERGE_RC: gh merged (or not, per FAKE_PR_STATE) and then failed,
+	# as when a worktree holds the branch it tries to delete (#2687).
+	if [ -n "${FAKE_MERGE_RC:-}" ]; then
+		echo "failed to delete local branch feat/x: cannot delete branch 'feat/x' used by worktree at '/tmp/wt'" >&2
+		exit "$FAKE_MERGE_RC"
+	fi
 	exit 0
 	;;
 "repo view")
@@ -241,4 +249,38 @@ _state() { # $1=state $2=failed_count $3=mergeable(default MERGEABLE)
 	run bash -c "APPROVE=1 bash '$SCRIPT' --pr 55 --auto </dev/null"
 	[ "$status" -eq 0 ]
 	[[ $output == *"currently FAILED"* ]]
+}
+
+@test "#2687 --auto: gh fails after an immediate merge at the verified head: reports the merge (rc 0)" {
+	_install_gh_shim
+	export FAKE_STATE FAKE_POST FAKE_MERGE_RC=1 FAKE_PR_STATE=MERGED
+	FAKE_STATE=$(_state OPEN 0)
+	FAKE_POST='{"state":"MERGED","armed":false,"queued":false,"head":"beadbead000011112222333344445555666bead0"}'
+	run bash -c "APPROVE=1 bash '$SCRIPT' --pr 55 --auto </dev/null"
+	[ "$status" -eq 0 ] || {
+		echo "status $status; output: $output"
+		return 1
+	}
+	[[ $output == *"gh pr merge --auto exited 1, but GitHub shows PR #55 merged at the gate-verified head"* ]] || return 1
+	[[ $output == *"merged it IMMEDIATELY"* ]] || return 1
+}
+
+@test "#2687 --auto: gh fails and the PR merged at another head: rc 2, no merge report" {
+	_install_gh_shim
+	export FAKE_STATE FAKE_MERGE_RC=1 FAKE_PR_STATE=MERGED FAKE_PR_HEAD=1111111111111111111111111111111111111111
+	FAKE_STATE=$(_state OPEN 0)
+	run bash -c "APPROVE=1 bash '$SCRIPT' --pr 55 --auto </dev/null"
+	[ "$status" -eq 2 ]
+	[[ $output == *"merged, but at head 1111111111111111111111111111111111111111, not the gate-verified"* ]] || return 1
+	[[ $output != *"merged it IMMEDIATELY"* ]] || return 1
+}
+
+@test "#2687 --auto: gh fails and the PR is still open: rc 2 with the head-moved message" {
+	_install_gh_shim
+	export FAKE_STATE FAKE_MERGE_RC=1 FAKE_PR_STATE=OPEN
+	FAKE_STATE=$(_state OPEN 0)
+	run bash -c "APPROVE=1 bash '$SCRIPT' --pr 55 --auto </dev/null"
+	[ "$status" -eq 2 ]
+	[[ $output == *"gh pr merge --auto failed (rc=1)"* ]] || return 1
+	[[ $output != *"merged it IMMEDIATELY"* ]] || return 1
 }

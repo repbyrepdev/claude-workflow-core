@@ -1,7 +1,7 @@
 {
   "algorithm": "sha256",
   "files": {
-    ".coderabbit.base.yaml": "82616da9c4902e43398b63d716328e31943e9fc8d145a37260d8b7471a2e5524",
+    ".coderabbit.base.yaml": "c26189b652e27f072df819afd53bd1188f5f9d2648bdeced6ac2ed348fd98998",
     ".codex/config.toml": "dc2544585ac5b695db435ec6d814005d311326d9814b82901c7bf46d9bdd9af3",
     ".gemini/policy.toml": "c9f74f98b608c1bd188d6c2bda7910bc405a23148a06bbe3339488f57c31729a",
     ".gemini/settings.json": "70d6b428283918e0fbc517798d815aac925fffcbba03c733f5182ba5e5727621",
