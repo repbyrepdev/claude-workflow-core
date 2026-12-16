@@ -357,15 +357,26 @@ SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || merge_rc=$?
 if [ "$merge_rc" -ne 0 ]; then
 	# #2687: gh merges on GitHub first and deletes the local branch after.
 	# That deletion fails when a worktree has the branch checked out, and gh
-	# then exits non-zero although the PR merged. Ask GitHub: a merged PR
-	# still gets every post-merge step below (epic rollup, deploy, tag),
-	# which exiting here would skip.
-	merged_state=$(gh pr view "$PR" --json state --jq .state 2>/dev/null) || merged_state=""
-	if [ "$merged_state" != MERGED ]; then
-		echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
+	# then exits non-zero although the PR merged. Ask GitHub: a PR merged AT
+	# THE GATE-VERIFIED HEAD still gets every post-merge step below (epic
+	# rollup, deploy, tag), which exiting here would skip. Merged at another
+	# head (someone merged a newer push), or a head GitHub doesn't report:
+	# stop, since those steps run only for the head this skill verified.
+	merged=$(gh pr view "$PR" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || merged=""
+	if [ "$merged" != "MERGED $HEAD_OID" ]; then
+		case "$merged" in
+		MERGED\ *)
+			merged_head=${merged#MERGED }
+			case "$merged_head" in "" | null) merged_head="(not reported)" ;; esac
+			echo "gh pr merge failed (rc=$merge_rc). PR #$PR is merged, but at head $merged_head, not the gate-verified $HEAD_OID. Not running the post-merge steps for a head this skill did not verify." >&2
+			;;
+		*)
+			echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
+			;;
+		esac
 		exit 2
 	fi
-	echo "⚠ gh pr merge exited $merge_rc, but GitHub shows PR #$PR merged. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done. Going on with the post-merge steps." >&2
+	echo "⚠ gh pr merge exited $merge_rc, but GitHub shows PR #$PR merged at the gate-verified head $HEAD_OID. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done. Going on with the post-merge steps." >&2
 fi
 echo "✓ Merged PR #$PR ($METHOD)"
 
@@ -375,7 +386,9 @@ echo "✓ Merged PR #$PR ($METHOD)"
 # merge git hook) catches it. Belt-and-suspenders: catch at the source.
 # #2567 (r2 simplifier): the merged head IS $HEAD_OID by construction —
 # the merge above is pinned to it via --match-head-commit (gh headRefOid
-# from the STATE fetch, 40-hex-validated), so the pre-#2567 re-query and
+# from the STATE fetch, 40-hex-validated), and the #2687 recovery above
+# goes on only when GitHub reports the PR merged at that same head. So
+# the pre-#2567 re-query and
 # its `git rev-parse HEAD` fallback (the wrong-sha hazard its comment
 # warned about) are gone. REPO_ROOT is the top-of-file resolution (its
 # fallback is the plugin-root ancestor, not the caller's cwd — a second
