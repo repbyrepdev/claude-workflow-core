@@ -145,16 +145,17 @@ fi
 # refusals: the line-by-line reading of the original still runs, so an
 # unbalanced quote (an apostrophe in a heredoc body) can't hide a later skip
 # line. A `#` that starts a word outside quotes starts a comment: its
-# characters (an apostrophe in "don't") track no quote (T33). A failed join
-# refuses, as a failed grep does.
+# characters (an apostrophe in "don't") track no quote (T33). After an
+# escaped delimiter (`a\ #`) the `#` is mid-word, not a comment (T37). A
+# failed join refuses, as a failed grep does.
 if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
 	{
-		line = $0; out = ""; n = length(line)
+		line = $0; out = ""; n = length(line); esc = 0
 		for (i = 1; i <= n; i++) {
 			c = substr(line, i, 1)
 			if (q == "") {
-				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }
-				if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:];&|()<>]/)) { out = out substr(line, i); break }
+				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; esc = i; continue }
+				if (c == "#" && (i == 1 || (esc != i - 1 && substr(line, i - 1, 1) ~ /[[:space:];&|()<>]/))) { out = out substr(line, i); break }
 				if (c == "\047" || c == "\"") q = c
 			} else if (q == "\"") {
 				if (c == "\\") { out = out c substr(line, i + 1, 1); i++; continue }

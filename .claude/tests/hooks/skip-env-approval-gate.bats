@@ -327,6 +327,19 @@ y' PIPELINE_GATE_SKIP=1 git push"
 		echo "status $status; output: $output"
 		return 1
 	}
+	# The refusal came from the failure itself, not from the normal denial.
+	[[ $output != *"BLOCKED by skip-env-approval-gate"* ]] || return 1
+	[[ $output != *"approval-state path"* ]] || return 1
+}
+
+@test "a # after an escaped delimiter is not a comment, so the quote it hides still joins lines (T37, #2686)" {
+	# bash reads "a\ #" as one word, so the double quote after it opens a
+	# string; the skip after FOO's multi-line value two lines down is real.
+	_run_hook 'echo a\ #"
+x" ; FOO="b
+c" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
 }
 
 @test "a line of a quoted string that starts with a skip assignment is refused, by design (T35, #2686)" {
