@@ -139,6 +139,30 @@ if [[ $OWNER_NAME != */* ]]; then
 	exit 2
 fi
 
+# merged_at_verified_head RC LABEL (#2687): after a `gh pr merge` call (LABEL)
+# exited RC, ask GitHub whether the PR merged anyway at the gate-verified
+# head. That happens when gh merges on GitHub and then fails to delete the
+# local branch, because a worktree has it checked out. Returns 0 when it
+# did. Otherwise it says why the merge failed and returns 1: a PR merged at
+# another head (someone merged a newer push), or at a head GitHub doesn't
+# report, is not this skill's merge, so no post-merge step may run for it.
+merged_at_verified_head() {
+	local rc="$1" label="$2" merged merged_head
+	merged=$(gh pr view "$PR" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || merged=""
+	[ "$merged" = "MERGED $HEAD_OID" ] && return 0
+	case "$merged" in
+	MERGED\ *)
+		merged_head=${merged#MERGED }
+		case "$merged_head" in "" | null) merged_head="(not reported)" ;; esac
+		echo "$label failed (rc=$rc). PR #$PR is merged, but at head $merged_head, not the gate-verified $HEAD_OID. Not running the post-merge steps for a head this skill did not verify." >&2
+		;;
+	*)
+		echo "$label failed (rc=$rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
+		;;
+	esac
+	return 1
+}
+
 # --auto (#2487): ARM platform auto-merge and exit. The immediate path's
 # gates below (the mergeable bail, the FAILED-check warn that refuses under
 # non-interactive APPROVE=1, the stranded-thread check) do not run — GitHub
@@ -189,8 +213,11 @@ if [ "$AUTO" = "1" ]; then
 	arm_rc=0
 	SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || arm_rc=$?
 	if [ "$arm_rc" -ne 0 ]; then
-		echo "gh pr merge --auto failed (rc=$arm_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
-		exit 2
+		# #2687: the clean-status fallback merges at once and then deletes the
+		# local branch, which fails when a worktree has it checked out. A
+		# merge at the verified head goes on to the outcome report below.
+		merged_at_verified_head "$arm_rc" "gh pr merge --auto" || exit 2
+		echo "⚠ gh pr merge --auto exited $arm_rc, but GitHub shows PR #$PR merged at the gate-verified head $HEAD_OID. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done." >&2
 	fi
 	# Verify the outcome instead of asserting it: gh rc 0 covers BOTH
 	# "armed" and "merged immediately" (clean-status fallback).
@@ -355,8 +382,11 @@ MERGE_ARGS=(pr merge "$PR" "$METHOD" --match-head-commit "$HEAD_OID")
 merge_rc=0
 SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || merge_rc=$?
 if [ "$merge_rc" -ne 0 ]; then
-	echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
-	exit 2
+	# #2687: gh merges on GitHub first and deletes the local branch after;
+	# a PR merged at the gate-verified head still gets every post-merge step
+	# below (epic rollup, deploy, tag), which exiting here would skip.
+	merged_at_verified_head "$merge_rc" "gh pr merge" || exit 2
+	echo "⚠ gh pr merge exited $merge_rc, but GitHub shows PR #$PR merged at the gate-verified head $HEAD_OID. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done. Going on with the post-merge steps." >&2
 fi
 echo "✓ Merged PR #$PR ($METHOD)"
 
@@ -366,7 +396,9 @@ echo "✓ Merged PR #$PR ($METHOD)"
 # merge git hook) catches it. Belt-and-suspenders: catch at the source.
 # #2567 (r2 simplifier): the merged head IS $HEAD_OID by construction —
 # the merge above is pinned to it via --match-head-commit (gh headRefOid
-# from the STATE fetch, 40-hex-validated), so the pre-#2567 re-query and
+# from the STATE fetch, 40-hex-validated), and the #2687 recovery above
+# goes on only when GitHub reports the PR merged at that same head. So
+# the pre-#2567 re-query and
 # its `git rev-parse HEAD` fallback (the wrong-sha hazard its comment
 # warned about) are gone. REPO_ROOT is the top-of-file resolution (its
 # fallback is the plugin-root ancestor, not the caller's cwd — a second

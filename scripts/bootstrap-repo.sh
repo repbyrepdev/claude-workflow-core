@@ -1949,9 +1949,14 @@ issue_enrichment:
           "support for", "feature".
       - label: "epic"
         instructions: >-
-          Apply when the body has ≥3 occurrences of either `- [ ] #NNN`
-          (sub-issue ref) OR `- [ ] vX.Y.Z:` (version-stamped task). Multi-
-          phase work that decomposes into sub-issues.
+          Apply when the title names the issue an epic: `EPIC:` (as in
+          `EPIC: ...` or `vX.Y EPIC: ...`) or `tracking issue`. Decide from the
+          title only: a body lists issues for many reasons (#2688). An epic
+          made from a plan sits under its source issue and is still an epic.
+          NEVER apply it to an issue whose title doesn't name it an epic,
+          however its body reads: a sub-issue with a `## Parent epic` section,
+          or a title that only mentions epics (`github-epic-creation`), is
+          not one.
       - label: "documentation"
         instructions: >-
           Apply when the issue is solely about CLAUDE.md / SKILL.md / docs
