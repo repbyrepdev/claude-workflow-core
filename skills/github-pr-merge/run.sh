@@ -139,6 +139,30 @@ if [[ $OWNER_NAME != */* ]]; then
 	exit 2
 fi
 
+# merged_at_verified_head RC LABEL (#2687): after a `gh pr merge` call (LABEL)
+# exited RC, ask GitHub whether the PR merged anyway at the gate-verified
+# head. That happens when gh merges on GitHub and then fails to delete the
+# local branch, because a worktree has it checked out. Returns 0 when it
+# did. Otherwise it says why the merge failed and returns 1: a PR merged at
+# another head (someone merged a newer push), or at a head GitHub doesn't
+# report, is not this skill's merge, so no post-merge step may run for it.
+merged_at_verified_head() {
+	local rc="$1" label="$2" merged merged_head
+	merged=$(gh pr view "$PR" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || merged=""
+	[ "$merged" = "MERGED $HEAD_OID" ] && return 0
+	case "$merged" in
+	MERGED\ *)
+		merged_head=${merged#MERGED }
+		case "$merged_head" in "" | null) merged_head="(not reported)" ;; esac
+		echo "$label failed (rc=$rc). PR #$PR is merged, but at head $merged_head, not the gate-verified $HEAD_OID. Not running the post-merge steps for a head this skill did not verify." >&2
+		;;
+	*)
+		echo "$label failed (rc=$rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
+		;;
+	esac
+	return 1
+}
+
 # --auto (#2487): ARM platform auto-merge and exit. The immediate path's
 # gates below (the mergeable bail, the FAILED-check warn that refuses under
 # non-interactive APPROVE=1, the stranded-thread check) do not run — GitHub
@@ -189,8 +213,11 @@ if [ "$AUTO" = "1" ]; then
 	arm_rc=0
 	SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || arm_rc=$?
 	if [ "$arm_rc" -ne 0 ]; then
-		echo "gh pr merge --auto failed (rc=$arm_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
-		exit 2
+		# #2687: the clean-status fallback merges at once and then deletes the
+		# local branch, which fails when a worktree has it checked out. A
+		# merge at the verified head goes on to the outcome report below.
+		merged_at_verified_head "$arm_rc" "gh pr merge --auto" || exit 2
+		echo "⚠ gh pr merge --auto exited $arm_rc, but GitHub shows PR #$PR merged at the gate-verified head $HEAD_OID. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done." >&2
 	fi
 	# Verify the outcome instead of asserting it: gh rc 0 covers BOTH
 	# "armed" and "merged immediately" (clean-status fallback).
@@ -355,27 +382,10 @@ MERGE_ARGS=(pr merge "$PR" "$METHOD" --match-head-commit "$HEAD_OID")
 merge_rc=0
 SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || merge_rc=$?
 if [ "$merge_rc" -ne 0 ]; then
-	# #2687: gh merges on GitHub first and deletes the local branch after.
-	# That deletion fails when a worktree has the branch checked out, and gh
-	# then exits non-zero although the PR merged. Ask GitHub: a PR merged AT
-	# THE GATE-VERIFIED HEAD still gets every post-merge step below (epic
-	# rollup, deploy, tag), which exiting here would skip. Merged at another
-	# head (someone merged a newer push), or a head GitHub doesn't report:
-	# stop, since those steps run only for the head this skill verified.
-	merged=$(gh pr view "$PR" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || merged=""
-	if [ "$merged" != "MERGED $HEAD_OID" ]; then
-		case "$merged" in
-		MERGED\ *)
-			merged_head=${merged#MERGED }
-			case "$merged_head" in "" | null) merged_head="(not reported)" ;; esac
-			echo "gh pr merge failed (rc=$merge_rc). PR #$PR is merged, but at head $merged_head, not the gate-verified $HEAD_OID. Not running the post-merge steps for a head this skill did not verify." >&2
-			;;
-		*)
-			echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
-			;;
-		esac
-		exit 2
-	fi
+	# #2687: gh merges on GitHub first and deletes the local branch after;
+	# a PR merged at the gate-verified head still gets every post-merge step
+	# below (epic rollup, deploy, tag), which exiting here would skip.
+	merged_at_verified_head "$merge_rc" "gh pr merge" || exit 2
 	echo "⚠ gh pr merge exited $merge_rc, but GitHub shows PR #$PR merged at the gate-verified head $HEAD_OID. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done. Going on with the post-merge steps." >&2
 fi
 echo "✓ Merged PR #$PR ($METHOD)"
