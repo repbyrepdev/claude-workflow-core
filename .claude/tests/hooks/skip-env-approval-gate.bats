@@ -116,16 +116,15 @@ _run_hook() {
 	[[ $output != *"BLOCKED by skip-env-approval-gate"* ]]
 }
 
-@test "skip var embedded mid-command (not a leading prefix) is not gated (T16)" {
-	# security-review (#178 r1): a skip token embedded inside a quoted string or
-	# a command-substitution is out of scope (not a top-level env assignment).
-	# #2685 widened detection to every command segment, not to this: quoted
-	# text is not a segment start. Documented so it isn't re-litigated.
-	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
-	[ "$status" -eq 0 ]
-	# Plain quoted-string variant (no command-substitution) — also out of scope.
+@test "a skip var only mentioned in quoted text is not gated; beside text that runs as code it is (T16)" {
+	# security-review (#178 r1): a mention inside a quoted string is not an
+	# assignment, so it stays ungated.
 	_run_hook 'echo "this line merely mentions LINT_GATE_SKIP=1 in prose"'
 	[ "$status" -eq 0 ]
+	# #2686: where the command can run quoted text as code, $( ) here, the gate
+	# can't tell a mention from a skip (T45), so it refuses: one approval.
+	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
+	[ "$status" -eq 2 ]
 }
 
 @test "leading-whitespace skip prefix is detected — refused (T17, #224)" {
@@ -379,6 +378,55 @@ FOO=\"a
 b\" LINT_GATE_SKIP=1 echo hi"
 	[ "$status" -eq 2 ]
 	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip after a case pattern's ) is detected — refused (T41, #2686 backup review)" {
+	_run_hook 'case 1 in 1) LINT_GATE_SKIP=1 git push --force ;; esac'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip behind a command the start grammar doesn't list is refused (T42, #2686)" {
+	# xargs runs env, which runs git push with the skip set.
+	_run_hook 'echo x | xargs env LINT_GATE_SKIP=1 git push'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "after heredocs, a skip that follows a two-line value is refused (T43, #2686)" {
+	# Two apostrophes in heredoc bodies balance, but the reader would track the
+	# text between them as quoted; heredocs make the command fall back.
+	_run_hook "cat <<EOF
+don't
+EOF
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi
+cat <<EOF
+won't
+EOF"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "after a \$'...' string, a skip that follows a two-line value is refused (T44, #2686)" {
+	_run_hook "echo \$'it\\'s'
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test 'a skip inside $( ) within quotes is refused (T45, #2686)' {
+	_run_hook 'echo "$(LINT_GATE_SKIP=1 git push)"'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip in a string run by bash -c or eval is refused (T46, #2686)" {
+	_run_hook "bash -c 'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
+	_run_hook "eval 'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
 }
 
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {

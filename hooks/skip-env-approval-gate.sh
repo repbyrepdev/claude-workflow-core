@@ -108,13 +108,12 @@ rm -f "$_jq_err"
 # until !`). The skip variable's own value must be non-empty: an empty
 # `*_SKIP=` is not a truthy bypass.
 #
-# Bounds: a skip variable only MENTIONED in quoted text or inside `$( )` is
-# not a command start and stays ungated (T16). Over-refusal is accepted
-# instead: a heredoc line that starts with a skip assignment is refused,
-# which costs one approval, and so is a line of a quoted string that spans
-# lines when the line starts with one (T35). The line-by-line pass can't
-# tell those from commands; a quote-aware pass would let an apostrophe in a
-# heredoc body hide a real skip line after it (T32).
+# Bounds: a skip variable only MENTIONED inside quotes or a comment stays
+# ungated (T16, T28, T31), unless the command can run quoted text as code or
+# uses quoting the reader below doesn't model: then any mention is refused.
+# Over-refusal is accepted: such a mention, a heredoc line that starts with a
+# skip assignment, and a line of a quoted string that spans lines when the
+# line starts with one (T35) each cost one approval; no skip gets through.
 LIB_CMD_ANCHOR="$HOOK_DIR/../_lib/cmd-anchor.sh"
 SKIP_NAME_RE='(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
 SKIP_LEAD_ALT='(if|then|do|else|elif|while|until|!)[[:space:]]+|(export|declare|typeset|readonly|local)([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
@@ -151,46 +150,85 @@ fi
 # "don't") track no quote (T33). After an escaped delimiter (`a\ #`, T37) or
 # a continued line that ended mid-word (`a\` then `#`, T38), the `#` is
 # mid-word. A failed join refuses, as a failed grep does.
-if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk '
+# The same reader also writes a skeleton of the command: every quoted
+# character (quotes included) becomes `_`, comments are dropped, and continued
+# lines are joined. A skip assignment ANYWHERE in the skeleton is a skip
+# (#2686 backup review): wherever a command can start, after a case pattern's
+# `)`, a keyword, a wrapper or a separator, it stands outside quotes, so no
+# list of command starts has to be complete (T41, T42). Mentions inside
+# quotes or comments stay ungated (T16, T28, T31). Where the quote reading
+# can't be trusted, a skip assignment anywhere in the command itself counts:
+# text that can run as code ($( ), backticks, eval, -c and -e strings,
+# heredocs and here-strings), $'...' strings the reader doesn't model, or a
+# command it leaves inside an open quote (T43-T46).
+JOIN_AWK='
+	function emit(s, quoted,  k, r) {
+		if (mode == "skeleton" && quoted) { r = ""; for (k = 1; k <= length(s); k++) r = r "_"; s = r }
+		out = out s
+	}
 	{
 		line = $0; n = length(line)
 		for (i = 1; i <= n; i++) {
-			c = substr(line, i, 1)
+			c = substr(line, i, 1); inq = (q != "")
 			if (q == "") {
 				if (c == "\\") {
 					if (i == n) { cont = 1; break }
-					out = out c substr(line, i + 1, 1); i++; esc = length(out); continue
+					emit(c substr(line, i + 1, 1), 0); i++; esc = length(out); continue
 				}
-				if (c == "#" && (out == "" || (esc != length(out) && substr(out, length(out), 1) ~ /[[:space:];&|()<>]/))) { out = out substr(line, i); break }
+				if (c == "#" && (out == "" || (esc != length(out) && substr(out, length(out), 1) ~ /[[:space:];&|()<>]/))) {
+					if (mode != "skeleton") out = out substr(line, i)
+					break
+				}
 				if (c == "\047" || c == "\"") q = c
 			} else if (q == "\"") {
 				if (c == "\\") {
 					if (i == n) { cont = 1; break }
-					out = out c substr(line, i + 1, 1); i++; continue
+					emit(c substr(line, i + 1, 1), 1); i++; continue
 				}
 				if (c == "\"") q = ""
 			} else if (c == "\047") {
 				q = ""
 			}
-			out = out c
+			emit(c, inq || q != "")
 		}
 		if (cont) { cont = 0; next }
-		if (q == "") { print out; out = ""; esc = 0 } else out = out " "
+		if (q == "") { print out; out = ""; esc = 0 } else emit(" ", 1)
 	}
-	END { if (out != "") print out }'); then
-	echo "skip-env-approval-gate: ERROR joining quoted lines failed — refusing" >&2
+	END {
+		if (out != "") print out
+		if (mode == "skeleton") print (q == "" ? "BALANCED" : "OPEN")
+	}'
+if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk -v mode=join "$JOIN_AWK") ||
+	! CMD_SKELETON=$(printf '%s\n' "$CMD" | awk -v mode=skeleton "$JOIN_AWK"); then
+	echo "skip-env-approval-gate: ERROR reading the command's quotes failed — refusing" >&2
 	exit 2
 fi
+SKELETON_STATE=${CMD_SKELETON##*$'\n'}
+CMD_SKELETON=${CMD_SKELETON%"$SKELETON_STATE"}
+SKIP_PATTERN_ANY="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
+UNMODELLED=0
+[ "$SKELETON_STATE" = BALANCED ] || UNMODELLED=1
+case "$CMD" in
+*'$('* | *'`'* | *'<<'* | *"\$'"* | *eval* | *-c[[:space:]]* | *-e[[:space:]]*) UNMODELLED=1 ;;
+esac
 # grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
 # Its input comes from a here-string, not a pipe: with pipefail, grep -m1
 # stopping early on a command larger than the pipe buffer would leave the
 # writer killed by SIGPIPE (rc 141), refusing an approved command (T34).
-_grep_rc=0
-SKIP_MATCH=$(grep -m1 -oE -- "$SKIP_PATTERN" <<<"$CMD"$'\n'"$CMD_JOINED") || _grep_rc=$?
-if [ "$_grep_rc" -gt 1 ]; then
-	echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$_grep_rc) — refusing" >&2
-	exit 2
-fi
+SKIP_MATCH=""
+_skip_scan() { # PATTERN TEXT: keeps the first match of the scans run so far
+	local found rc=0
+	[ -z "$SKIP_MATCH" ] || return 0
+	found=$(grep -m1 -oE -- "$1" <<<"$2") || rc=$?
+	if [ "$rc" -gt 1 ]; then
+		echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$rc) — refusing" >&2
+		exit 2
+	fi
+	SKIP_MATCH=$found
+}
+_skip_scan "$SKIP_PATTERN" "$CMD"$'\n'"$CMD_JOINED"
+_skip_scan "$SKIP_PATTERN_ANY" "$CMD_SKELETON"
+[ "$UNMODELLED" = 0 ] || _skip_scan "$SKIP_PATTERN_ANY" "$CMD"
 SKIP_VAR=""
 if [ -n "$SKIP_MATCH" ]; then
 	# The first match ends with the skip variable's `NAME=` and one value

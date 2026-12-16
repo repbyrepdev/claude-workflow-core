@@ -148,7 +148,7 @@
     "hooks/ship-cycle-director-gate.sh": "7b112cd19163fc81c339d38162f13f9941f4c465a650f1c8073d192debd27862",
     "hooks/ship-cycle-guard.sh": "dae019752d71bad6974083b057cceb3dcca127d619f06e28de6ccb53e2772b66",
     "hooks/skill-bypass-guard.sh": "a687cc4ef72117fd3c3375b9727cf05b2f0de2fe436cd5ecb9626ff936e9afa5",
-    "hooks/skip-env-approval-gate.sh": "b1a24326f0e8e41b9925c6446ce9609852c98064a7750678369e8845f7ba5a84",
+    "hooks/skip-env-approval-gate.sh": "d9d88b7520a99970997be876078789bf56385217df5628a542a830af6f0c416e",
     "hooks/stale-state-gate.sh": "28ba5ba31cf8dd57d8d3f11387da86f315516db5ae0bdcce4523db3b8a8f1183",
     "hooks/stop-uncommitted-changes.sh": "3a783d444afa6e7a8531f142df0fc6783c524a841213df6cb81cd4a62cdc0fcd",
     "hooks/symlink-write-guard.sh": "55aaf3d789eba745a46e4e4c3b8fffbb3494b5c68aa510ae2b8889b1dc54d09b",
