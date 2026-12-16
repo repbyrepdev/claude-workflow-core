@@ -107,11 +107,20 @@ case "$1 $2" in
 		exit 0
 		;;
 	*mergeCommit*) printf '%s\n' "$FAKE_MERGE_SHA" ;;
+	*"--json state --jq"*) printf '%s\n' "${FAKE_PR_STATE:-OPEN}" ;;
 	*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
 	*) echo "{}" ;;
 	esac
 	;;
-"pr merge") exit 0 ;;
+"pr merge")
+	# FAKE_MERGE_RC: gh merged on GitHub (or not, per FAKE_PR_STATE) and then
+	# failed, as when a worktree holds the branch it tries to delete (#2687).
+	if [ -n "${FAKE_MERGE_RC:-}" ]; then
+		echo "failed to delete local branch feat/x: failed to run git: error: cannot delete branch 'feat/x' used by worktree at '/tmp/wt'" >&2
+		exit "$FAKE_MERGE_RC"
+	fi
+	exit 0
+	;;
 "repo view")
 	case "$*" in
 	*nameWithOwner*) printf 'testowner/testrepo\n' ;;
@@ -774,4 +783,30 @@ PY
 		echo "the rollup ran UNCAPPED with a bad cap value: $(cat "$AC_LOG")"
 		return 1
 	}
+}
+
+@test "#2687: a merge gh reports as failed but GitHub shows merged still runs the post-merge steps" {
+	_install_gh_shim
+	export FAKE_MERGE_RC=1 FAKE_PR_STATE=MERGED FAKE_CLOSING=$'2551\n'
+	_run_merge
+	[ "$status" -eq 0 ] || {
+		echo "status $status; output: $output"
+		return 1
+	}
+	[[ $output == *"gh pr merge exited 1, but GitHub shows PR #2638 merged"* ]] || return 1
+	[[ $output == *"Merged PR #2638"* ]] || return 1
+	_called_with 2551 || {
+		echo "the epic rollup never ran; log: $(cat "$AC_LOG")"
+		return 1
+	}
+}
+
+@test "#2687: a merge that failed and GitHub shows not merged still stops with rc 2" {
+	_install_gh_shim
+	export FAKE_MERGE_RC=1 FAKE_PR_STATE=OPEN FAKE_CLOSING=$'2551\n'
+	_run_merge
+	[ "$status" -eq 2 ]
+	[[ $output == *"gh pr merge failed (rc=1)"* ]] || return 1
+	[[ $output != *"Merged PR #2638"* ]] || return 1
+	[ ! -s "$AC_LOG" ]
 }

@@ -355,8 +355,17 @@ MERGE_ARGS=(pr merge "$PR" "$METHOD" --match-head-commit "$HEAD_OID")
 merge_rc=0
 SKILL_WRAPPER=1 gh "${MERGE_ARGS[@]}" || merge_rc=$?
 if [ "$merge_rc" -ne 0 ]; then
-	echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
-	exit 2
+	# #2687: gh merges on GitHub first and deletes the local branch after.
+	# That deletion fails when a worktree has the branch checked out, and gh
+	# then exits non-zero although the PR merged. Ask GitHub: a merged PR
+	# still gets every post-merge step below (epic rollup, deploy, tag),
+	# which exiting here would skip.
+	merged_state=$(gh pr view "$PR" --json state --jq .state 2>/dev/null) || merged_state=""
+	if [ "$merged_state" != MERGED ]; then
+		echo "gh pr merge failed (rc=$merge_rc). If the error above says the head branch was modified: the head moved past the gate-verified sha $HEAD_OID — re-run this skill to re-gate the new head." >&2
+		exit 2
+	fi
+	echo "⚠ gh pr merge exited $merge_rc, but GitHub shows PR #$PR merged. The error above is likely the local branch cleanup: a worktree that has the branch checked out keeps it, so delete it once that worktree is done. Going on with the post-merge steps." >&2
 fi
 echo "✓ Merged PR #$PR ($METHOD)"
 
