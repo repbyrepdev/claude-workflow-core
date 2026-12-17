@@ -151,19 +151,23 @@ fi
 # a continued line that ended mid-word (`a\` then `#`, T38), the `#` is
 # mid-word. A failed join refuses, as a failed grep does.
 # The same reader also writes a skeleton of the command: every quoted
-# character (quotes included) becomes `_`, comments are dropped, and continued
+# character (quotes included) becomes `.`, a non-word character, so a match
+# next to quoted text still names the variable exactly (T49). Comments are
+# dropped, and continued
 # lines are joined. A skip assignment ANYWHERE in the skeleton is a skip
 # (#2686 backup review): wherever a command can start, after a case pattern's
 # `)`, a keyword, a wrapper or a separator, it stands outside quotes, so no
 # list of command starts has to be complete (T41, T42). Mentions inside
 # quotes or comments stay ungated (T16, T28, T31). Where the quote reading
 # can't be trusted, a skip assignment anywhere in the command itself counts:
-# text that can run as code ($( ), backticks, eval, -c and -e strings,
-# heredocs and here-strings), $'...' strings the reader doesn't model, or a
-# command it leaves inside an open quote (T43-T46).
+# text that can run as code ($( ), backticks, eval, -c and -e strings, also
+# clustered or attached as in -lc and -c'...', heredocs and here-strings),
+# commands that take a quoted NAME=value as an assignment (env, export,
+# declare, typeset, readonly, local, sudo), $'...' strings the reader doesn't
+# model, or a command it leaves inside an open quote (T43-T48).
 JOIN_AWK='
 	function emit(s, quoted,  k, r) {
-		if (mode == "skeleton" && quoted) { r = ""; for (k = 1; k <= length(s); k++) r = r "_"; s = r }
+		if (mode == "skeleton" && quoted) { r = ""; for (k = 1; k <= length(s); k++) r = r "."; s = r }
 		out = out s
 	}
 	{
@@ -208,8 +212,14 @@ CMD_SKELETON=${CMD_SKELETON%"$SKELETON_STATE"}
 SKIP_PATTERN_ANY="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
 UNMODELLED=0
 [ "$SKELETON_STATE" = BALANCED ] || UNMODELLED=1
+# Glob, not regex: -[A-Za-z]*[ce] is a letter, then anything, then c or e, so
+# the bare -c and -e forms need their own patterns.
 case "$CMD" in
-*'$('* | *'`'* | *'<<'* | *"\$'"* | *eval* | *-c[[:space:]]* | *-e[[:space:]]*) UNMODELLED=1 ;;
+*'$('* | *'`'* | *'<<'* | *"\$'"* | *eval* | *--command* | \
+	*-[ce][[:space:]]* | *-[ce]\"* | *-[ce]\'* | \
+	*-[A-Za-z]*[ce][[:space:]]* | *-[A-Za-z]*[ce]\"* | *-[A-Za-z]*[ce]\'* | \
+	*env[[:space:]]* | *export[[:space:]]* | *declare[[:space:]]* | *typeset[[:space:]]* | \
+	*readonly[[:space:]]* | *local[[:space:]]* | *sudo[[:space:]]*) UNMODELLED=1 ;;
 esac
 # grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
 # Its input comes from a here-string, not a pipe: with pipefail, grep -m1

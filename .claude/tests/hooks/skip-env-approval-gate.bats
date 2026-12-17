@@ -125,6 +125,7 @@ _run_hook() {
 	# can't tell a mention from a skip (T45), so it refuses: one approval.
 	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
 	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
 }
 
 @test "leading-whitespace skip prefix is detected — refused (T17, #224)" {
@@ -298,9 +299,11 @@ y' PIPELINE_GATE_SKIP=1 git push"
 	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
 }
 
-@test "a command larger than the pipe buffer is refused for approval, not as a failed scan, and runs once approved (T34, #2686)" {
+@test "a command larger than the pipe buffer (100 KB) is refused for approval, not as a failed scan, and runs once approved (T34, #2686)" {
 	local cmd file
-	cmd="LINT_GATE_SKIP=1 echo $(head -c 300000 /dev/zero | tr '\0' 'x')"
+	# 100 KB: past any pipe buffer (64 KiB), under Linux's 128 KiB limit for
+	# one argument (jq --arg below).
+	cmd="LINT_GATE_SKIP=1 echo $(head -c 100000 /dev/zero | tr '\0' 'x')"
 	_run_hook "$cmd"
 	[ "$status" -eq 2 ]
 	[[ $output != *"skip detection failed"* ]] || return 1
@@ -425,8 +428,50 @@ b\" LINT_GATE_SKIP=1 echo hi"
 @test "a skip in a string run by bash -c or eval is refused (T46, #2686)" {
 	_run_hook "bash -c 'LINT_GATE_SKIP=1 git push'"
 	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
 	_run_hook "eval 'LINT_GATE_SKIP=1 git push'"
 	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+# _skip_var_is NAME OUTPUT: the refusal in OUTPUT names exactly NAME.
+_skip_var_is() {
+	printf '%s\n' "$2" | grep -qE "^[[:space:]]*skip_var:[[:space:]]+$1\$"
+}
+
+@test "a skip in a shell string run with a clustered or attached -c is refused (T47, #2690)" {
+	_run_hook "bash -lc 'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || return 1
+	_run_hook 'bash -ec "LINT_GATE_SKIP=1 git push"'
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || return 1
+	_run_hook "sh -c'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || return 1
+}
+
+@test "a quoted assignment handed to env, export or declare is refused (T48, #2690)" {
+	_run_hook "env 'LINT_GATE_SKIP=1' git push"
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || return 1
+	_run_hook 'export "PIPELINE_GATE_SKIP=1"; git push'
+	[ "$status" -eq 2 ]
+	_skip_var_is PIPELINE_GATE_SKIP "$output" || return 1
+	_run_hook "declare -x 'LINT_GATE_SKIP=1'"
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || return 1
+}
+
+@test "a skip right after quoted text is named exactly, with no blanking glued on (T49, #2690)" {
+	# The skeleton blanks quoted text; with a word character as the blank, the
+	# name came out as ___LINT_GATE_SKIP.
+	_run_hook '"x"LINT_GATE_SKIP=1 git push'
+	[ "$status" -eq 2 ]
+	_skip_var_is LINT_GATE_SKIP "$output" || {
+		echo "output: $output"
+		return 1
+	}
 }
 
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
