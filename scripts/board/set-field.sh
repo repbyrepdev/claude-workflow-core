@@ -14,6 +14,7 @@ set -euo pipefail
 # Exit 0 on success; 2 on invalid field/value or issue not on board.
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC2034 # read by ../_common.sh, sourced below
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$SCRIPT_DIR/../../.." && pwd; })
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"
@@ -35,7 +36,7 @@ ISSUE="${ARGS[0]}"
 FIELD="${ARGS[1]}"
 VALUE="${ARGS[2]}"
 
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
+[[ $ISSUE =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
 
 case "$FIELD" in
 Status | Type | Area | Priority) ;;
@@ -73,7 +74,7 @@ mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   }) {
     projectV2Item { id }
   }
-}' -F "project=$BOARD_PROJECT_ID" -F "item=$ITEM_ID" -F "field=$FIELD_ID" -F "option=$OPTION_ID" 2>&1) || {
+}' -f "project=$BOARD_PROJECT_ID" -f "item=$ITEM_ID" -f "field=$FIELD_ID" -f "option=$OPTION_ID" 2>&1) || {
 	echo "✗ graphql mutation failed: $RESULT" >&2
 	exit 2
 }
