@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+# Fail CLOSED on anything unexpected (#2686): Claude Code blocks a tool call
+# only on exit 2 and runs it after any other failure. An error that set -e
+# turns into an exit, such as a pipe writer killed by SIGPIPE (rc 141) on a
+# command larger than the pipe buffer, would otherwise let the command run.
+trap 'exit 2' ERR
 # event: PreToolUse
 # matcher: Bash
 # auto-register: true
@@ -16,14 +21,15 @@ set -euo pipefail
 # that was skipped." User feedback 2026-05-28: every use must require
 # explicit per-call approval, not session-wide grant.
 #
-# This hook fires on PreToolUse Bash. If the command — after optional
-# leading whitespace, an `export ` prefix, and/or preceding env-var
-# assignments — sets one or more `*_SKIP=N` (`*_BYPASS=N` /
-# `HOOK_ACK_CLEAR=N`) env vars (see the SKIP_RE grammar below),
-# the hook refuses with a structured deny message that explains what
-# skip was attempted and prompts the operator to authorize via a popup
-# (AskUserQuestion). Approval is per-PID-keyed and consumed-on-use, so
-# the operator can't accidentally grant a session-wide bypass.
+# This hook fires on PreToolUse Bash. If the command sets one or more
+# `*_SKIP=N` (`*_BYPASS=N` / `HOOK_ACK_CLEAR=N`) env vars where a command
+# can start — the start of any line, after `;` `&` `|`, inside `( )` or
+# `{ }`, or behind wrappers, shell keywords, `export` and other assignments
+# (see SKIP_PATTERN below) — the hook refuses with a structured deny message
+# that explains what skip was attempted and prompts the operator to
+# authorize via a popup (AskUserQuestion). Approval is keyed to the exact
+# command and consumed on use, so the operator can't accidentally grant a
+# session-wide bypass.
 #
 # Approval state: $REPO_ROOT/.claude/.session-state/skip-approvals/${HASH}.txt
 #   HASH = sha256(skip_var_name + "|" + full_cmd)
@@ -84,31 +90,155 @@ fi
 rm -f "$_jq_err"
 [ -z "$CMD" ] && exit 0
 
-# CR fix #7: quote-aware detection via bash regex on the WHOLE string.
-# Prior `for tok in $CMD` word-split on IFS, breaking quoted values:
-# `FOO="bar baz" LINT_GATE_SKIP=1 cmd` → tokens FOO="bar / baz" /
-# LINT_GATE_SKIP=1 / cmd. The case-glob saw `baz"` (no `=`) before
-# reaching LINT_GATE_SKIP=1, breaking out of the loop. Regex below
-# matches env-prefix tokens where the value is either non-quote-non-space,
-# OR a double-quoted string, OR a single-quoted string. Skip-var name is
-# captured in BASH_REMATCH[4] without needing a post-walk.
-# v0.31 #224: also catch leading whitespace + a leading `export ` prefix
-# (e.g. `  LINT_GATE_SKIP=1 cmd`, `export LINT_GATE_SKIP=1; cmd`) — the old
-# `^`-anchored form let both slip past the approval popup. The `(export …)?`
-# group is why the skip-var name is now BASH_REMATCH[4] (was [3]).
-# v0.31 #224 r2 (silent-failure-hunter): the LEADING-assignment name class is
-# [A-Za-z_][A-Za-z0-9_]* (not [A-Z_]…) so a lowercase benign prefix like
-# `foo=bar LINT_GATE_SKIP=1 cmd` can't fail the whole match → SKIP_VAR="" →
-# silent exit-0 let-through. Mirrors the sibling skill-bypass-guard ENV_PREFIX
-# (CR #634 #136). The skip-var alternation itself stays UPPERCASE by convention.
-# v0.31 #224 CR-CLI r2 (critical): the LEADING-assignment unquoted value uses `*`
-# (not `+`) so an EMPTY assignment (`FOO= LINT_GATE_SKIP=1 cmd`) doesn't fail the
-# whole match → SKIP_VAR="" → silent let-through. The skip-var's OWN value keeps
-# `+` (an empty `*_SKIP=` is not a truthy bypass, so it need not be caught).
-SKIP_RE='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=([^[:space:]"'\'']*|"[^"]*"|'\''[^'\'']*'\'')[[:space:]]+)*(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)=([^[:space:]]+|"[^"]*"|'\''[^'\'']*'\'')'
+# Skip detection (#2685). A skip assignment counts wherever a command can
+# start, not only at the very start of the payload. The previous matcher was
+# bash `=~` against the WHOLE command, anchored at `^`: anything in front of
+# the skip — a `cd <dir> || exit 1` line, `x && `, `x; `, `( `, `env ` — let it
+# through with no refusal and no audit entry (live on 2026-12-16).
+#
+# The command-start grammar is the shared one in _lib/cmd-anchor.sh (#677,
+# #2396), which the sibling gates already use:
+#   - grep reads the command line by line, so every line start is an anchor;
+#   - CMD_SEGMENT_ANCHOR adds the separators `;` `&` `|` (so `&&`, `||`, pipes);
+#   - CMD_HARDENED_PREFIX lets grouping openers `(` `{`, the wrappers (env,
+#     sudo, command, exec, nohup, nice, time, stdbuf) and other assignments
+#     sit in front, with quote-aware assignment values (CR fix #7, #224).
+# This gate adds, in any order with those, the `export`-style builtins (#224)
+# and the shell keywords a command can follow (`if then do else elif while
+# until !`). The skip variable's own value must be non-empty: an empty
+# `*_SKIP=` is not a truthy bypass.
+#
+# Bounds: a skip variable only MENTIONED inside quotes or a comment stays
+# ungated (T16, T28, T31), unless the command can run quoted text as code or
+# uses quoting the reader below doesn't model: then any mention is refused.
+# Over-refusal is accepted: such a mention, a heredoc line that starts with a
+# skip assignment, and a line of a quoted string that spans lines when the
+# line starts with one (T35) each cost one approval; no skip gets through.
+LIB_CMD_ANCHOR="$HOOK_DIR/../_lib/cmd-anchor.sh"
+SKIP_NAME_RE='(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
+SKIP_LEAD_ALT='(if|then|do|else|elif|while|until|!)[[:space:]]+|(export|declare|typeset|readonly|local)([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
+SKIP_PATTERN=""
+if [ -f "$LIB_CMD_ANCHOR" ]; then
+	# shellcheck source=../_lib/cmd-anchor.sh
+	source "$LIB_CMD_ANCHOR"
+	# The shared prefix is one `( … )*` group; its alternatives join this
+	# gate's inside a single repeated group, so they combine in any order.
+	case "${CMD_HARDENED_PREFIX:-}" in
+	'('*')*')
+		if [ -n "${CMD_SEGMENT_ANCHOR:-}" ]; then
+			SKIP_PATTERN="${CMD_SEGMENT_ANCHOR}[[:space:]]*(${SKIP_LEAD_ALT}|${CMD_HARDENED_PREFIX%\*})*${SKIP_NAME_RE}=[^[:space:]]"
+		fi
+		;;
+	esac
+fi
+if [ -z "$SKIP_PATTERN" ]; then
+	# Fail CLOSED: without the shared grammar, a skip assignment anywhere is a
+	# skip. That over-refuses quoted mentions; it never lets a skip through.
+	echo "skip-env-approval-gate: _lib/cmd-anchor.sh missing or reshaped — treating a skip assignment anywhere as a skip" >&2
+	SKIP_PATTERN="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
+fi
+# A quoted value can span lines (#2686 review): after FOO="a<newline>b" the
+# skip assignment sits on a line that starts inside the quotes, where no line
+# start reaches it. So a second copy of the command, with each newline inside
+# quotes turned into a space, is searched as well. Searching both only adds
+# refusals: the line-by-line reading of the original still runs, so an
+# unbalanced quote (an apostrophe in a heredoc body) can't hide a later skip
+# line. A backslash at the end of a line outside single quotes joins the
+# next line with nothing between, as bash does (T39). A `#` starts a comment
+# only where bash would: at the start of a command line, or after an
+# unescaped delimiter in the joined text. Its characters (an apostrophe in
+# "don't") track no quote (T33). After an escaped delimiter (`a\ #`, T37) or
+# a continued line that ended mid-word (`a\` then `#`, T38), the `#` is
+# mid-word. A failed join refuses, as a failed grep does.
+# The same reader also writes a skeleton of the command: every quoted
+# character (quotes included) becomes `_`, comments are dropped, and continued
+# lines are joined. A skip assignment ANYWHERE in the skeleton is a skip
+# (#2686 backup review): wherever a command can start, after a case pattern's
+# `)`, a keyword, a wrapper or a separator, it stands outside quotes, so no
+# list of command starts has to be complete (T41, T42). Mentions inside
+# quotes or comments stay ungated (T16, T28, T31). Where the quote reading
+# can't be trusted, a skip assignment anywhere in the command itself counts:
+# text that can run as code ($( ), backticks, eval, -c and -e strings,
+# heredocs and here-strings), $'...' strings the reader doesn't model, or a
+# command it leaves inside an open quote (T43-T46).
+JOIN_AWK='
+	function emit(s, quoted,  k, r) {
+		if (mode == "skeleton" && quoted) { r = ""; for (k = 1; k <= length(s); k++) r = r "_"; s = r }
+		out = out s
+	}
+	{
+		line = $0; n = length(line)
+		for (i = 1; i <= n; i++) {
+			c = substr(line, i, 1); inq = (q != "")
+			if (q == "") {
+				if (c == "\\") {
+					if (i == n) { cont = 1; break }
+					emit(c substr(line, i + 1, 1), 0); i++; esc = length(out); continue
+				}
+				if (c == "#" && (out == "" || (esc != length(out) && substr(out, length(out), 1) ~ /[[:space:];&|()<>]/))) {
+					if (mode != "skeleton") out = out substr(line, i)
+					break
+				}
+				if (c == "\047" || c == "\"") q = c
+			} else if (q == "\"") {
+				if (c == "\\") {
+					if (i == n) { cont = 1; break }
+					emit(c substr(line, i + 1, 1), 1); i++; continue
+				}
+				if (c == "\"") q = ""
+			} else if (c == "\047") {
+				q = ""
+			}
+			emit(c, inq || q != "")
+		}
+		if (cont) { cont = 0; next }
+		if (q == "") { print out; out = ""; esc = 0 } else emit(" ", 1)
+	}
+	END {
+		if (out != "") print out
+		if (mode == "skeleton") print (q == "" ? "BALANCED" : "OPEN")
+	}'
+if ! CMD_JOINED=$(printf '%s\n' "$CMD" | awk -v mode=join "$JOIN_AWK") ||
+	! CMD_SKELETON=$(printf '%s\n' "$CMD" | awk -v mode=skeleton "$JOIN_AWK"); then
+	echo "skip-env-approval-gate: ERROR reading the command's quotes failed — refusing" >&2
+	exit 2
+fi
+SKELETON_STATE=${CMD_SKELETON##*$'\n'}
+CMD_SKELETON=${CMD_SKELETON%"$SKELETON_STATE"}
+SKIP_PATTERN_ANY="(^|[^A-Za-z0-9_])${SKIP_NAME_RE}=[^[:space:]]"
+UNMODELLED=0
+[ "$SKELETON_STATE" = BALANCED ] || UNMODELLED=1
+case "$CMD" in
+*'$('* | *'`'* | *'<<'* | *"\$'"* | *eval* | *-c[[:space:]]* | *-e[[:space:]]*) UNMODELLED=1 ;;
+esac
+# grep exits 0 on a match, 1 on none, 2+ on an error. An error must refuse.
+# Its input comes from a here-string, not a pipe: with pipefail, grep -m1
+# stopping early on a command larger than the pipe buffer would leave the
+# writer killed by SIGPIPE (rc 141), refusing an approved command (T34).
+SKIP_MATCH=""
+_skip_scan() { # PATTERN TEXT: keeps the first match of the scans run so far
+	local found rc=0
+	[ -z "$SKIP_MATCH" ] || return 0
+	found=$(grep -m1 -oE -- "$1" <<<"$2") || rc=$?
+	if [ "$rc" -gt 1 ]; then
+		echo "skip-env-approval-gate: ERROR skip detection failed (grep rc=$rc) — refusing" >&2
+		exit 2
+	fi
+	SKIP_MATCH=$found
+}
+_skip_scan "$SKIP_PATTERN" "$CMD"$'\n'"$CMD_JOINED"
+_skip_scan "$SKIP_PATTERN_ANY" "$CMD_SKELETON"
+[ "$UNMODELLED" = 0 ] || _skip_scan "$SKIP_PATTERN_ANY" "$CMD"
 SKIP_VAR=""
-if [[ $CMD =~ $SKIP_RE ]]; then
-	SKIP_VAR="${BASH_REMATCH[4]}"
+if [ -n "$SKIP_MATCH" ]; then
+	# The first match ends with the skip variable's `NAME=` and one value
+	# character: drop those two, then keep the trailing name.
+	SKIP_MATCH=${SKIP_MATCH%%$'\n'*}
+	SKIP_MATCH=${SKIP_MATCH%?}
+	SKIP_MATCH=${SKIP_MATCH%=}
+	SKIP_VAR=${SKIP_MATCH##*[!A-Za-z0-9_]}
+	# A detected skip must never turn into a pass through a parse slip.
+	[ -n "$SKIP_VAR" ] || SKIP_VAR="UNPARSED_SKIP"
 fi
 
 # No skip detected — let it through.
@@ -137,7 +267,9 @@ fi
 # preview window let two commands sharing a prefix collide on the same
 # approval file — approving X granted approval for Y. CMD_PREVIEW stays
 # for logging/display only.
-CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 50)
+# A substring, not `printf | head -c 50`: head closing the pipe early would
+# kill the writer with SIGPIPE on a large command (T34).
+CMD_PREVIEW=${CMD:0:50}
 HASH_INPUT="${SKIP_VAR}|${CMD}"
 if command -v sha256sum >/dev/null 2>&1; then
 	HASH=$(printf '%s' "$HASH_INPUT" | sha256sum | awk '{print $1}')

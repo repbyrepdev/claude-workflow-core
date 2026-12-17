@@ -7,9 +7,9 @@
 # re-open the fail-open holes. Covers the highest-priority gaps T1/T2/T3/T5/T16.
 #
 # The hook is a PreToolUse Bash gate: it reads a JSON payload on stdin, extracts
-# .tool_input.command, and refuses (rc 2) when the command LEADS with a
-# `*_SKIP=` / `*_BYPASS=` / HOOK_ACK_CLEAR= env prefix lacking a per-call
-# approval file. REPO_ROOT is resolved from cwd via git.
+# .tool_input.command, and refuses (rc 2) when any command segment in it
+# (#2685) sets a `*_SKIP=` / `*_BYPASS=` / HOOK_ACK_CLEAR= env var lacking a
+# per-call approval file. REPO_ROOT is resolved from cwd via git.
 
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/skip-env-approval-gate.sh"
@@ -116,23 +116,22 @@ _run_hook() {
 	[[ $output != *"BLOCKED by skip-env-approval-gate"* ]]
 }
 
-@test "skip var embedded mid-command (not a leading prefix) is not gated (T16)" {
-	# security-review (#178 r1) confirmed the anchored `^` regex only matches
-	# LEADING skip-env prefixes; a skip token embedded inside a quoted string or
-	# a command-substitution is out of scope (not a top-level env assignment).
-	# This documents that analysis so it isn't re-litigated.
-	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
-	[ "$status" -eq 0 ]
-	# Plain quoted-string variant (no command-substitution) — also out of scope.
+@test "a skip var only mentioned in quoted text is not gated; beside text that runs as code it is (T16)" {
+	# security-review (#178 r1): a mention inside a quoted string is not an
+	# assignment, so it stays ungated.
 	_run_hook 'echo "this line merely mentions LINT_GATE_SKIP=1 in prose"'
 	[ "$status" -eq 0 ]
+	# #2686: where the command can run quoted text as code, $( ) here, the gate
+	# can't tell a mention from a skip (T45), so it refuses: one approval.
+	_run_hook 'echo "$(date): LINT_GATE_SKIP=1 is just text here"'
+	[ "$status" -eq 2 ]
 }
 
 @test "leading-whitespace skip prefix is detected — refused (T17, #224)" {
 	# v0.31 #224: the old `^`-anchored SKIP_RE missed a leading-whitespace prefix
-	# (indented copy-paste). `^[[:space:]]*` now catches whitespace before the
-	# first token so it can't slip past the approval popup. (Interior heredoc
-	# lines remain out of scope — `^` is not multiline; see T16.)
+	# (indented copy-paste). Whitespace before the first token is now allowed so
+	# it can't slip past the approval popup. (Since #2685 every line is checked,
+	# so a heredoc line that starts with a skip assignment is refused too.)
 	_run_hook "  LINT_GATE_SKIP=1 echo hi"
 	[ "$status" -eq 2 ]
 	[[ $output == *"LINT_GATE_SKIP"* ]]
@@ -177,5 +176,267 @@ _run_hook() {
 	# SKIP_VAR="" → silent let-through. `*` (zero-or-more) closes it.
 	_run_hook "FOO= LINT_GATE_SKIP=1 echo hi"
 	[ "$status" -eq 2 ]
+	[[ $output == *"LINT_GATE_SKIP"* ]]
+}
+
+@test "skip on a later line, after a cd line, is detected — refused and audited (T23, #2685)" {
+	# #2685, the live miss: `cd <dir> || exit 1` on the first line and the skip
+	# on the second. The old `^`-anchored =~ saw only the payload's start.
+	_run_hook "cd /tmp || exit 1
+PIPELINE_GATE_SKIP=1 git status"
+	[ "$status" -eq 2 ]
+	[[ $output == *"PIPELINE_GATE_SKIP"* ]] || return 1
+	# The refusal is audited, not only printed.
+	grep -q '"event":"refused","skip_var":"PIPELINE_GATE_SKIP"' "$TEST_TMP/.claude/logs/skip-approvals.jsonl"
+}
+
+# T24-T26: every command in the list must be refused (rc 2) and name
+# LINT_GATE_SKIP; the first one that isn't fails the test, by name.
+@test "skip after a separator (&&, ;, ||, |) is detected — refused (T24, #2685)" {
+	local c
+	for c in "cd /tmp && LINT_GATE_SKIP=1 echo hi" "true; LINT_GATE_SKIP=1 echo hi" \
+		"false || LINT_GATE_SKIP=1 echo hi" "echo x | LINT_GATE_SKIP=1 cat"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "skip inside a group or behind a wrapper is detected — refused (T25, #2685)" {
+	local c
+	for c in "( LINT_GATE_SKIP=1 echo hi )" "{ LINT_GATE_SKIP=1 echo hi; }" \
+		"env LINT_GATE_SKIP=1 echo hi" "sudo -E LINT_GATE_SKIP=1 echo hi" \
+		"{ export LINT_GATE_SKIP=1; echo hi; }"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "skip after a shell keyword is detected — refused (T26, #2685)" {
+	local c
+	for c in "if true; then LINT_GATE_SKIP=1 echo hi; fi" \
+		"while false; do LINT_GATE_SKIP=1 echo hi; done" "! LINT_GATE_SKIP=1 echo hi"; do
+		_run_hook "$c"
+		if [ "$status" -ne 2 ]; then
+			echo "not refused (rc $status): $c"
+			return 1
+		fi
+		[[ $output == *"LINT_GATE_SKIP"* ]] || return 1
+	done
+}
+
+@test "an approval lets the exact multi-line command through once (T27, #2685)" {
+	local cmd="cd /tmp || exit 1
+PIPELINE_GATE_SKIP=1 git status" file
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+	file=$(printf '%s\n' "$output" | sed -nE 's/^[[:space:]]*approval-state path:[[:space:]]*//p' | head -1)
+	[ -n "$file" ]
+	touch "$file"
+	_run_hook "$cmd"
+	[ "$status" -eq 0 ]
+	[ ! -e "$file" ]
+	# Consumed on use: the same command is refused again.
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+}
+
+@test "a comment or a quoted mention on another line stays ungated (T28, #2685 negative)" {
+	_run_hook "echo hi
+# PIPELINE_GATE_SKIP=1 is only named in this comment"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	_run_hook "grep -n 'LINT_GATE_SKIP=1' notes.txt; echo done"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "a skip after a quoted value that spans lines is detected — refused (T30, #2686)" {
+	_run_hook 'FOO="a
+b" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	_run_hook "cd /tmp; BAR='x
+y' PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
+}
+
+@test "a quoted mention that spans lines stays ungated (T31, #2686 negative)" {
+	_run_hook 'echo "first line
+second line names LINT_GATE_SKIP=1 only as text"'
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "an apostrophe in a heredoc body cannot hide a later skip line (T32, #2686)" {
+	_run_hook "cat <<EOF
+it's only text
+EOF
+PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
+}
+
+@test "an apostrophe in a comment cannot hide a skip after a quoted value that spans lines (T33, #2686)" {
+	_run_hook "# don't
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	_run_hook "echo hi # it's a comment
+BAR='x
+y' PIPELINE_GATE_SKIP=1 git push"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"PIPELINE_GATE_SKIP"* ]] || return 1
+}
+
+@test "a command larger than the pipe buffer is refused for approval, not as a failed scan, and runs once approved (T34, #2686)" {
+	local cmd file
+	cmd="LINT_GATE_SKIP=1 echo $(head -c 300000 /dev/zero | tr '\0' 'x')"
+	_run_hook "$cmd"
+	[ "$status" -eq 2 ]
+	[[ $output != *"skip detection failed"* ]] || return 1
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+	file=$(printf '%s\n' "$output" | sed -nE 's/^[[:space:]]*approval-state path:[[:space:]]*//p' | head -1)
+	[ -n "$file" ]
+	touch "$file"
+	_run_hook "$cmd"
+	[ "$status" -eq 0 ]
+	[ ! -e "$file" ]
+}
+
+@test "an unexpected failure inside the gate refuses with exit 2, never another code (T36, #2686)" {
+	# Claude Code runs a command whose hook failed with any code but 2. A gate
+	# that dies mid-check must refuse: here sha256sum and shasum both fail.
+	mkdir -p "$TEST_TMP/failbin"
+	printf '#!/bin/bash\nexit 3\n' >"$TEST_TMP/failbin/sha256sum"
+	printf '#!/bin/bash\nexit 3\n' >"$TEST_TMP/failbin/shasum"
+	chmod +x "$TEST_TMP/failbin/sha256sum" "$TEST_TMP/failbin/shasum"
+	jq -nc --arg c 'PIPELINE_GATE_SKIP=1 git status' '{tool_input:{command:$c}}' >"$TEST_TMP/payload.json"
+	run bash -c "cd '$TEST_TMP' && PATH='$TEST_TMP/failbin':\"\$PATH\" bash '$HOOK' < '$TEST_TMP/payload.json'"
+	[ "$status" -eq 2 ] || {
+		echo "status $status; output: $output"
+		return 1
+	}
+	# The refusal came from the failure itself, not from the normal denial.
+	[[ $output != *"BLOCKED by skip-env-approval-gate"* ]] || return 1
+	[[ $output != *"approval-state path"* ]] || return 1
+}
+
+@test "a # after an escaped delimiter is not a comment, so the quote it hides still joins lines (T37, #2686)" {
+	# bash reads "a\ #" as one word, so the double quote after it opens a
+	# string; the skip after FOO's multi-line value two lines down is real.
+	_run_hook 'echo a\ #"
+x" ; FOO="b
+c" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a line of a quoted string that starts with a skip assignment is refused, by design (T35, #2686)" {
+	# The accepted over-refusal (see the hook's Bounds): telling this line from
+	# a command needs quote tracking, which a heredoc apostrophe defeats (T32).
+	_run_hook 'echo "first line
+LINT_GATE_SKIP=1 starts this line, inside the quotes"'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a # that starts a continued line after a mid-word backslash is not a comment (T38, #2686)" {
+	# bash drops backslash-newline, so line 2 continues the word "a": its #
+	# is mid-word, its quote opens a string, and line 4 runs a real skip.
+	_run_hook 'echo a\
+#"
+x"; FOO="b
+c" LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a backslash-newline inside an assignment joins the lines, so the skip after it is seen (T39, #2686)" {
+	# bash reads this as FOO=ab LINT_GATE_SKIP=1 echo hi.
+	_run_hook 'echo x; FOO=a\
+b LINT_GATE_SKIP=1 echo hi'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a comment after a continued line that ended in a space stays a comment (T40, #2686)" {
+	# bash reads lines 1-2 as "echo a # don't": a comment, so its apostrophe
+	# opens nothing, and the skip after FOO's two-line value is real.
+	_run_hook "echo a \\
+# don't
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip after a case pattern's ) is detected — refused (T41, #2686 backup review)" {
+	_run_hook 'case 1 in 1) LINT_GATE_SKIP=1 git push --force ;; esac'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip behind a command the start grammar doesn't list is refused (T42, #2686)" {
+	# xargs runs env, which runs git push with the skip set.
+	_run_hook 'echo x | xargs env LINT_GATE_SKIP=1 git push'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "after heredocs, a skip that follows a two-line value is refused (T43, #2686)" {
+	# Two apostrophes in heredoc bodies balance, but the reader would track the
+	# text between them as quoted; heredocs make the command fall back.
+	_run_hook "cat <<EOF
+don't
+EOF
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi
+cat <<EOF
+won't
+EOF"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "after a \$'...' string, a skip that follows a two-line value is refused (T44, #2686)" {
+	_run_hook "echo \$'it\\'s'
+FOO=\"a
+b\" LINT_GATE_SKIP=1 echo hi"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test 'a skip inside $( ) within quotes is refused (T45, #2686)' {
+	_run_hook 'echo "$(LINT_GATE_SKIP=1 git push)"'
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:"*"LINT_GATE_SKIP"* ]] || return 1
+}
+
+@test "a skip in a string run by bash -c or eval is refused (T46, #2686)" {
+	_run_hook "bash -c 'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
+	_run_hook "eval 'LINT_GATE_SKIP=1 git push'"
+	[ "$status" -eq 2 ]
+}
+
+@test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
+	# A copy of the hook with no _lib beside it: detection falls back to "a skip
+	# assignment anywhere", which over-refuses but never lets a skip through.
+	mkdir -p "$TEST_TMP/bare/hooks"
+	cp "$HOOK" "$TEST_TMP/bare/hooks/"
+	jq -nc --arg c 'echo "mentions LINT_GATE_SKIP=1 in prose"' '{tool_input:{command:$c}}' >"$TEST_TMP/payload.json"
+	run bash -c "cd '$TEST_TMP' && bash '$TEST_TMP/bare/hooks/skip-env-approval-gate.sh' < '$TEST_TMP/payload.json'"
+	[ "$status" -eq 2 ]
+	[[ $output == *"treating a skip assignment anywhere as a skip"* ]] || return 1
 	[[ $output == *"LINT_GATE_SKIP"* ]]
 }
