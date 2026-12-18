@@ -101,7 +101,7 @@ This repo has three independent gitleaks layers sharing the same `.gitleaks.toml
 
 1. **Pre-commit** (local, on staged files) — 700+ secret patterns + blocks `.env` files. **Bypassable with `--no-verify`** — NEVER use `--no-verify` to skip this; if a scan fails, fix the secret or update `.gitleaks.toml` allowlist.
 2. **Gitleaks GitHub Action** (server, on PR + push to main) — same config, server-side scan. Cannot be bypassed. Catches anything `--no-verify` slipped past.
-3. **Full history scanned clean** — allowlists in `.gitleaks.toml` cover `.enc` files and pre-SOPS commits.
+3. **Full history scanned clean** — known false positives in old commits are allowlisted in `.gitleaks.toml`.
 
 If pre-commit blocks a commit, DO NOT run `--no-verify`. Read the error, remove the secret, re-stage, try again. If the finding is a false positive, update `.gitleaks.toml` allowlist.
 
@@ -123,7 +123,7 @@ If pre-commit blocks a commit, DO NOT run `--no-verify`. Read the error, remove 
 - **Commit succeeded, branch ready for review** → auto-run pr-review-toolkit → push → invoke github-pr-creation (GATE is at PR create, user approves title/body/labels)
 - **Commit succeeded, more work coming** → stay on branch, keep editing
 - **Pre-commit blocked** → auto-diagnose the error and fix:
-  - Secret detected → SOPS-encrypt, commit `.enc`, NEVER `--no-verify`
+  - Secret detected → take the value out of the file and keep it in the repo's secrets store, NEVER `--no-verify`
   - False positive → update `.gitleaks.toml` allowlist
   - Lint issue → fix the code, re-stage, NEW commit (never `--amend`)
 

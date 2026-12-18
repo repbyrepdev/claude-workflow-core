@@ -168,7 +168,7 @@ _all_files_match() {
 # risk is high enough that floor=3 regardless of LOC.
 _touches_sensitive_path() {
 	local base=$1 sha=$2
-	_diff_files "$base" "$sha" | grep -qE '^(\.github/workflows/|\.pre-commit-config\.yaml$|scripts/(maintain|restore)\.sh$|\.claude/hooks/skill-bypass-guard\.sh$|\.claude/hooks/.*-pipeline-gate\.sh$|config/.*\.enc$)'
+	_diff_files "$base" "$sha" | grep -qE '^(\.github/workflows/|\.pre-commit-config\.yaml$|scripts/(maintain|restore)\.sh$|\.claude/hooks/skill-bypass-guard\.sh$|\.claude/hooks/.*-pipeline-gate\.sh$)'
 }
 
 # Detects generated files. Lockfiles + compiled artifacts + minified bundles.

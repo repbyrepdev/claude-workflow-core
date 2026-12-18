@@ -292,28 +292,13 @@ done
 #         the deploy as requiring manual verification before proceeding.
 ```
 
-If config-only changes (e.g. `prometheus.yml.enc`, `alert_rules.yml.enc`, `alertmanager.yml.enc`, `authelia/configuration.yml.enc`, `loki/encrypted/alerts.yml.enc`), run the decrypt-THEN-reload dance maintain.sh does nightly. CR #357: **decrypt BEFORE reload** — `/-/reload` re-reads the plaintext on disk, so if you skip the decrypt step, Prometheus reloads the stale plaintext unchanged and the deploy is a no-op.
+If the change is config-only (a Prometheus or Alertmanager rules file, say), bring the file on disk up to date BEFORE the reload. CR #357: `/-/reload` re-reads the file on disk, so a config the repo renders from its secrets store has to be rendered again first, with the repo's own tooling. Otherwise the service reloads the old file and the deploy is a no-op.
 
 ```bash
-# Step 1 — decrypt the affected .enc files. For ad-hoc post-merge deploys,
-# source maintain.sh's helper OR call age/sops directly on the specific
-# files that changed (see scripts/maintain.sh `decrypt_all_configs()`).
-#
-# Platform note (CR #357): this runbook uses macOS Keychain via `security
-# find-generic-password` — same as scripts/maintain.sh + restore.sh. The
-# entire deploy target for this repo is a single Mac Mini, so cross-platform
-# portability is not a goal here. On a hypothetical Linux relocation, swap
-# the `security ...` line for `AGE_KEY=$(cat "$SOPS_AGE_KEY_FILE")` with
-# the age-identity path set per the user's keyring tool (pass/gpg/etc.).
-# Example for Prometheus plus Alertmanager (plain age YAML):
-AGE_KEY=$(security find-generic-password -a "$USER" -s sops-age-key -w)
-for cfg in config/prometheus/prometheus.yml config/prometheus/alert_rules.yml config/alertmanager/alertmanager.yml; do
-  [ -f "${cfg}.enc" ] || continue
-  echo "$AGE_KEY" | age -d -i - "${cfg}.enc" > "$cfg"
-  chmod 600 "$cfg"
-done
+# Step 1 — re-render any changed config the repo builds from its secrets
+# store, with the repo's own tooling. Never write secrets into it by hand.
 
-# Step 2 — signal the running services to re-read the refreshed plaintext.
+# Step 2 — signal the running services to re-read the refreshed files.
 # `-m 3` timeout so an unhealthy endpoint can't hang the runbook.
 curl -fsS -m 3 -X POST http://127.0.0.1:9090/-/reload   # Prometheus
 curl -fsS -m 3 -X POST http://127.0.0.1:9093/-/reload   # Alertmanager

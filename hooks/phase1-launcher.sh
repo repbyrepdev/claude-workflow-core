@@ -204,9 +204,8 @@ if [ "$ROUND" -gt 1 ]; then
 fi
 
 # v4.28-W5 (#788 follow-up) — content-aware short-circuit. When the
-# diff BASE_REF..HEAD contains no agent-relevant files (none matches
-# any agent's required_extensions or required_paths in review-config.yml,
-# per agent-relevant-files.sh), the most-recent clean round
+# diff BASE_REF..HEAD contains no agent-relevant files (as decided by
+# agent-relevant-files.sh from review-config.yml), the most-recent clean round
 # at BASE_REF can be carried forward to HEAD. The streak walker in
 # pre-push-pipeline-gate dedupes on (sha, round) tuple, so a carried
 # entry with .sha=HEAD counts as a fresh clean round. This breaks
