@@ -13,7 +13,7 @@ set -euo pipefail
 #   Either has <3 findings total                → 2 rounds (minimal)
 #   3-10 findings total                         → 3 rounds
 #   11+ findings total                          → 5 rounds
-# Sensitive-path floor: compose/crypto/auth touched → min 2 rounds.
+# Sensitive-path floor: compose/auth/proxy/gitleaks touched → min 2 rounds.
 # Override: PHASE1_ROUNDS=<N> env var wins always.
 #
 # PINNED PER BRANCH (#2544): the tier is resolved ONCE per branch and held.
@@ -868,7 +868,7 @@ elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ] && [ "$REPIN" = "0" ]; then
 	fi
 fi
 
-# Sensitive-path floor — compose/crypto/auth edits force min 2 rounds.
+# Sensitive-path floor — compose/auth/proxy/gitleaks edits force min 2 rounds.
 # (#2665) Diffed from the merge-base with the freshest ref for $BASE, like
 # every other Phase 1 reader (_lib/review-base.sh is the SSOT): with a stale
 # local main, an already-merged PR's compose or auth file landed in this list
@@ -881,7 +881,7 @@ fi
 sensitive=0
 changed_files=$(git diff --name-only "${_scope_base}..HEAD" 2>/dev/null || echo "")
 case "$changed_files" in
-*"stacks/"*compose.yaml* | *"config/"*.enc* | *"authelia/"* | *"swag/"* | *".gitleaks"*)
+*"stacks/"*compose.yaml* | *"authelia/"* | *"swag/"* | *".gitleaks"*)
 	sensitive=1
 	;;
 esac

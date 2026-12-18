@@ -146,5 +146,5 @@ zero-touch, and check the lane periodically.
 | Repo | What to read it for |
 |---|---|
 | `repbyrepdev/yahoo_losers_webapp` | `openwiki-update.yml` (cron + dispatch, pinned toolchain, watermark revert), `openwiki/INSTRUCTIONS.md` (brief format), `tools/check_wiki_facts.py`, `tools/wiki_crosslink.py` |
-| `repbyrepdev/plex_arr_media_stack` | the same pattern in a consumer repo; its INSTRUCTIONS.md adds "SOPS secrets are never described by value" |
+| `repbyrepdev/plex_arr_media_stack` | the same pattern in a consumer repo; its INSTRUCTIONS.md adds a rule that secret values are never described |
 | `repbyrepdev/repbyrep-wiki` | private MkDocs hub behind Cloudflare Access; `tools/build_hub.py`; `.mermaid-toolchain/` — a self-hosted mermaid+ELK bundle, required because Material for MkDocs CDN-loads mermaid and cannot register ELK (flowcharts silently render as blank divs)

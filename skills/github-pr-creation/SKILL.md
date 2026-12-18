@@ -198,8 +198,8 @@ After any CR round (CLI or CI), log it via `.claude/hooks/cr-log-invocation.sh` 
 **Post-push**: CR-in-CI is the required status check. With Phases 1+2 done right, it should find nothing. Any finding = Phase 1 coverage regression; fix + tighten the specific Phase 1 agent's scope in a follow-up commit.
 
 ```bash
-# Verify .enc files are up to date for any configs touched
-git status  # no plaintext secrets staged
+# No secret staged in plain text: secrets belong in the repo's secrets store
+git status
 ```
 
 ### 1. Confirm target branch

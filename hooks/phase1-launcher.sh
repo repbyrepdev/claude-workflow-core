@@ -204,8 +204,8 @@ if [ "$ROUND" -gt 1 ]; then
 fi
 
 # v4.28-W5 (#788 follow-up) — content-aware short-circuit. When the
-# diff BASE_REF..HEAD contains no agent-relevant files (only audit
-# logs, memory, .enc re-encrypts, etc.), the most-recent clean round
+# diff BASE_REF..HEAD contains no agent-relevant files (as decided by
+# agent-relevant-files.sh from review-config.yml), the most-recent clean round
 # at BASE_REF can be carried forward to HEAD. The streak walker in
 # pre-push-pipeline-gate dedupes on (sha, round) tuple, so a carried
 # entry with .sha=HEAD counts as a fresh clean round. This breaks
@@ -259,7 +259,7 @@ if [ "$BASE_REF" != "$FULL_BASE_REF" ] && [ -x "$ARF" ] && [ -x "$CARRY" ]; then
 === Phase 1 Round $ROUND — CARRIED FORWARD ===
 
 No agent-relevant files changed between ${BASE_REF:0:8}..${SHA:0:8}
-(only audit-logs / memory / .enc re-encrypts / docs were touched).
+(no changed file matches an agent's file filters in .claude/review-config.yml).
 
 Carried clean entries from ${BASE_REF:0:8} → ${SHA:0:8}.
 Streak counter advances WITHOUT re-running agents.

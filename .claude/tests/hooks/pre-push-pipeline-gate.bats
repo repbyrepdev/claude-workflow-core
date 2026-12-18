@@ -576,3 +576,29 @@ _GRAD_LIB="${BATS_TEST_DIRNAME}/../../../_lib/phase-graduation.sh"
 		return 1
 	}
 }
+
+@test "_touches_sensitive_path: a config/*.enc change no longer raises the floor (#2694)" {
+	# SOPS is retired and no consumer keeps .enc files, so their alternative
+	# left the sensitive-path list. A workflow change still raises the floor.
+	_diff_files() { printf '%s\n' "$STUB_FILES"; }
+	STUB_FILES=config/prometheus/prometheus.yml.enc
+	run _touches_sensitive_path base sha
+	[ "$status" -eq 1 ] || {
+		echo "a .enc-only change still counted as sensitive (rc $status)"
+		return 1
+	}
+	[ -z "$output" ] || {
+		echo "expected no output from the grep -q check, got: $output"
+		return 1
+	}
+	STUB_FILES=.github/workflows/ci.yml
+	run _touches_sensitive_path base sha
+	[ "$status" -eq 0 ] || {
+		echo "a workflow change no longer counted as sensitive (rc $status)"
+		return 1
+	}
+	[ -z "$output" ] || {
+		echo "expected no output from the grep -q check, got: $output"
+		return 1
+	}
+}

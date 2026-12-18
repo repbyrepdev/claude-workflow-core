@@ -353,6 +353,23 @@ _scaler_pin() { # $1 = extra env words
 	}
 }
 
+@test "scaler pin: a config/*.enc change no longer raises the floor (#2694)" {
+	# SOPS is retired and no consumer keeps .enc files, so their sensitive-path
+	# alternative went with it. authelia/ (the case above) still counts.
+	_log_cr 0
+	(cd "$WORK" && mkdir -p config && printf 'x\n' >config/app.enc &&
+		git add -A && git -c user.email=t@t.t -c user.name=t commit -qm enc) || return 1
+	_scaler_pin
+	[ "$status" -eq 0 ]
+	# The REASON line's own flag is the signal. The round count cannot be:
+	# this fixture runs no Phase 0.5, so its tier is already 2 rounds, the
+	# same count the floor would set.
+	[[ $output == *"sensitive=0"* ]] || {
+		echo "a .enc-only change still counted as sensitive: $output"
+		return 1
+	}
+}
+
 @test "scaler pin: --repin does not persist the marker into the tier" {
 	# `tier="${tier}+repinned"` wrote the marker into the new pin file, so
 	# every later read reported `moderate+repinned` forever — a one-off event

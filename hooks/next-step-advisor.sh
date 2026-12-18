@@ -87,13 +87,10 @@ case "$COMMAND" in
 	;;
 
 *"mkdir"*"stacks/"*)
-	# NEW STACK DIRECTORY — invoke add-container skill for guided workflow
-	emit "New stack directory detected — invoke the add-container skill for the full guided workflow (context7 lookup → compose template with required invariants → SOPS-first encryption with auto round-trip → maintain.sh + restore.sh sync → trivy → deploy → health → Prometheus target → homepage labels → issue + PR). User interrupt phrases: 'wait', 'different approach', 'I'll do it manually'."
-	;;
-
-*"sops encrypt"* | *"age -r "*"-o "*".enc"*)
-	# POST-ENCRYPT — remind about round-trip test (pre-commit hook enforces, but nudge earlier)
-	emit "Auto-continuing after encrypt: verify round-trip immediately — decrypt the .enc back to a temp file and diff against the plaintext. If it's a config .enc file, also confirm the path is in BOTH scripts/maintain.sh decrypt_all_configs() AND scripts/restore.sh Step 2b. Pre-commit hooks (check-enc-sync, roundtrip-encrypt) will block the commit if you skip these — verify up-front to avoid the block."
+	# NEW STACK DIRECTORY — invoke add-container skill for guided workflow.
+	# The skill's SKILL.md is the step list. A copy of it here went stale
+	# when the consumer changed how it stores secrets (#2694).
+	emit "New stack directory detected — invoke the add-container skill for the full guided workflow (its SKILL.md lists the steps). User interrupt phrases: 'wait', 'different approach', 'I'll do it manually'."
 	;;
 
 *"gh pr close"*)
