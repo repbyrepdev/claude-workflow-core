@@ -41,17 +41,12 @@ setup() {
 	}
 }
 
-# Runs the hook with $1 as its stdin.
-_feed_hook() {
-	run "$HOOK" <<<"$1"
-}
-
 # $1 = the Bash command, $2 = the exit code the gate should see (default 0).
 _run_hook() {
 	local payload
 	payload=$(jq -cn --arg c "$1" --argjson rc "${2:-0}" \
 		'{tool_name: "Bash", tool_input: {command: $c}, tool_response: {exitCode: $rc}}') || return 1
-	_feed_hook "$payload"
+	run "$HOOK" <<<"$payload"
 }
 
 _assert_silent() {

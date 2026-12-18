@@ -292,13 +292,10 @@ done
 #         the deploy as requiring manual verification before proceeding.
 ```
 
-If the change is config-only (a Prometheus or Alertmanager rules file, say), bring the file on disk up to date BEFORE the reload. CR #357: `/-/reload` re-reads the file on disk, so a config the repo renders from its secrets store has to be rendered again first, with the repo's own tooling. Otherwise the service reloads the old file and the deploy is a no-op.
+If the change is config-only (a Prometheus or Alertmanager rules file, say), first bring the file on disk up to date: re-render any changed config the repo builds from its secrets store, with the repo's own tooling, and never write secrets into it by hand. Only then signal the services. CR #357: `/-/reload` re-reads the file on disk, so a reload before the re-render reloads the old file and the deploy is a no-op.
 
 ```bash
-# Step 1 — re-render any changed config the repo builds from its secrets
-# store, with the repo's own tooling. Never write secrets into it by hand.
-
-# Step 2 — signal the running services to re-read the refreshed files.
+# Signal the running services to re-read the refreshed files.
 # `-m 3` timeout so an unhealthy endpoint can't hang the runbook.
 curl -fsS -m 3 -X POST http://127.0.0.1:9090/-/reload   # Prometheus
 curl -fsS -m 3 -X POST http://127.0.0.1:9093/-/reload   # Alertmanager
