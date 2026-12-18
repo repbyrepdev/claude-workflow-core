@@ -58,6 +58,17 @@ _run_hook() {
 	[[ $output == *"MEMORY_DRIFT_GATE_SKIP"* ]]
 }
 
+@test "TEST_GATE_WEAKEN_OK needs the owner's approval, like any skip (#2692)" {
+	# It lets bats-gate accept weakened assertions, so it switches a check off
+	# although its name ends in _OK.
+	_run_hook "TEST_GATE_WEAKEN_OK=1 TEST_GATE_WEAKEN_REASON=x git commit -m y"
+	[ "$status" -eq 2 ]
+	[[ $output == *"skip_var:    TEST_GATE_WEAKEN_OK"* ]] || return 1
+	# Only mentioned in quoted text, it stays ungated, as the others do.
+	_run_hook "echo 'TEST_GATE_WEAKEN_OK=1 is the override'"
+	[ "$status" -eq 0 ]
+}
+
 @test "SKIP_APPROVAL_GATE_RECURSED=1 lets a skip command through (T3 recursion guard)" {
 	jq -nc --arg c "LINT_GATE_SKIP=1 echo hi" '{tool_input:{command:$c}}' >"$TEST_TMP/payload.json"
 	run bash -c "cd '$TEST_TMP' && SKIP_APPROVAL_GATE_RECURSED=1 bash '$HOOK' < '$TEST_TMP/payload.json'"
