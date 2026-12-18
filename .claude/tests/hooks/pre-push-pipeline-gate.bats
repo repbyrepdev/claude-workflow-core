@@ -587,10 +587,18 @@ _GRAD_LIB="${BATS_TEST_DIRNAME}/../../../_lib/phase-graduation.sh"
 		echo "a .enc-only change still counted as sensitive (rc $status)"
 		return 1
 	}
+	[ -z "$output" ] || {
+		echo "expected no output from the grep -q check, got: $output"
+		return 1
+	}
 	STUB_FILES=.github/workflows/ci.yml
 	run _touches_sensitive_path base sha
 	[ "$status" -eq 0 ] || {
 		echo "a workflow change no longer counted as sensitive (rc $status)"
+		return 1
+	}
+	[ -z "$output" ] || {
+		echo "expected no output from the grep -q check, got: $output"
 		return 1
 	}
 }
