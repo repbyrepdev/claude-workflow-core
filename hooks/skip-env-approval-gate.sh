@@ -22,7 +22,8 @@ trap 'exit 2' ERR
 # explicit per-call approval, not session-wide grant.
 #
 # This hook fires on PreToolUse Bash. If the command sets one or more
-# `*_SKIP=N` (`*_BYPASS=N` / `HOOK_ACK_CLEAR=N`) env vars where a command
+# `*_SKIP=N` (`*_BYPASS=N` / `HOOK_ACK_CLEAR=N` / `TEST_GATE_WEAKEN_OK=N`)
+# env vars where a command
 # can start — the start of any line, after `;` `&` `|`, inside `( )` or
 # `{ }`, or behind wrappers, shell keywords, `export` and other assignments
 # (see SKIP_PATTERN below) — the hook refuses with a structured deny message
@@ -115,7 +116,9 @@ rm -f "$_jq_err"
 # skip assignment, and a line of a quoted string that spans lines when the
 # line starts with one (T35) each cost one approval; no skip gets through.
 LIB_CMD_ANCHOR="$HOOK_DIR/../_lib/cmd-anchor.sh"
-SKIP_NAME_RE='(HOOK_ACK_CLEAR|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
+# TEST_GATE_WEAKEN_OK lets bats-gate accept removed or weakened test
+# assertions, so it is a skip too, whatever its name ends in (#2692).
+SKIP_NAME_RE='(HOOK_ACK_CLEAR|TEST_GATE_WEAKEN_OK|[A-Z_][A-Z0-9_]*_SKIP|[A-Z_][A-Z0-9_]*_BYPASS)'
 SKIP_LEAD_ALT='(if|then|do|else|elif|while|until|!)[[:space:]]+|(export|declare|typeset|readonly|local)([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
 SKIP_PATTERN=""
 if [ -f "$LIB_CMD_ANCHOR" ]; then
