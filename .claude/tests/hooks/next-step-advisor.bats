@@ -108,6 +108,14 @@ _advice() {
 	_assert_silent
 }
 
+@test "a result with no exit code gets no advice" {
+	# The hook reads a missing tool_response.exitCode as a failure, so a
+	# result it cannot read never earns advice.
+	run bash -c 'printf "%s" "$1" | "$2"' _ \
+		'{"tool_name":"Bash","tool_input":{"command":"git tag v1.2.3"},"tool_response":{}}' "$HOOK"
+	_assert_silent
+}
+
 @test "an unrelated command gets no advice" {
 	_run_hook "ls -la"
 	_assert_silent
