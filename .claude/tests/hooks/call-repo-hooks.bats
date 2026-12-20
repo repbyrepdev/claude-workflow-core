@@ -401,3 +401,26 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 	_run_in_a recreate-baseline-gate.sh "$(_bash_pre "cd \"$B\" && docker compose up -d --force-recreate grafana")"
 	assert_output_contains 'without recent health-check baseline'
 }
+
+@test "issue-before-code looks the issue up in the repo a git -C or a leading cd names (#2697)" {
+	local c
+	for c in "git -C \"$B\" checkout -b fix/v0.0.2/2-y" "git -C \"$B\" switch -c fix/v0.0.2/2-y" \
+		"cd \"$B\" && git checkout -b fix/v0.0.2/2-y" "(cd \"$B\" && git checkout -b fix/v0.0.2/2-y)"; do
+		_run_in_a issue-before-code.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
+@test "an inline ISSUE_BEFORE_CODE_SKIP behind a leading cd is honoured, its row in the named repo (#2697)" {
+	# skip-env-approval-gate asks the owner for a skip after `&&`, so the gate
+	# must honour it, or the approved call is blocked anyway.
+	_run_in_a issue-before-code.sh \
+		"$(_bash_pre "cd \"$B\" && ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=test git checkout -b fix/v0.0.2/2-y")"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "bypassing (reason: test; logged to $B/.claude/logs/issue-before-code-skip.jsonl)" || return 1
+	[ -s "$B/.claude/logs/issue-before-code-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/issue-before-code-skip.jsonl" ]
+}
