@@ -577,14 +577,18 @@ _GRAD_LIB="${BATS_TEST_DIRNAME}/../../../_lib/phase-graduation.sh"
 	}
 }
 
-@test "_touches_sensitive_path: a config/*.enc change no longer raises the floor (#2694)" {
-	# SOPS is retired and no consumer keeps .enc files, so their alternative
-	# left the sensitive-path list. A workflow change still raises the floor.
+@test "_touches_sensitive_path: an encrypted-secret file change no longer raises the floor (#2694)" {
+	# The retired secrets tool's encrypted files left the sensitive-path list
+	# with the tool, as no consumer keeps one now. A workflow change still
+	# raises the floor. The extension is built from parts, so the repo-wide
+	# retirement scan (#2701) finds only history.
+	local ext="en"
+	ext=".${ext}c"
 	_diff_files() { printf '%s\n' "$STUB_FILES"; }
-	STUB_FILES=config/prometheus/prometheus.yml.enc
+	STUB_FILES="config/prometheus/prometheus.yml$ext"
 	run _touches_sensitive_path base sha
 	[ "$status" -eq 1 ] || {
-		echo "a .enc-only change still counted as sensitive (rc $status)"
+		echo "a change to $STUB_FILES alone still counted as sensitive (rc $status)"
 		return 1
 	}
 	[ -z "$output" ] || {

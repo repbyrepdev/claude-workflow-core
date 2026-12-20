@@ -1513,7 +1513,7 @@ patches ("fix the typo on line 12").
   disagree, the code wins and the doc is the bug.
 - Never reproduce secret VALUES. Describe what a secret is for and where it
   is configured, never its contents — this includes anything under an
-  encrypted store (SOPS/age) and any CI secret.
+  encrypted store and any CI secret.
 - Diagrams: decompose, never truncate. If a view has more nodes than fit,
   split it into multiple complete views rather than capping the node count —
   a truncated diagram silently misrepresents the system.
@@ -1641,7 +1641,7 @@ model_reasoning_summary = "concise"
 [shell_environment_policy]
 # Never expose secrets to shell tools the model invokes.
 inherit = "core"
-exclude = ["AWS_*", "AZURE_*", "GCP_*", "GCLOUD_*", "DOCKER_*", "VAULT_*", "*_TOKEN", "*_KEY", "*_SECRET", "*_PASSWORD", "*_CREDENTIALS", "*_CERT*", "GH_TOKEN", "GITHUB_TOKEN", "DATABASE_URL", "AGE_*", "SOPS_*", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+exclude = ["AWS_*", "AZURE_*", "GCP_*", "GCLOUD_*", "DOCKER_*", "VAULT_*", "*_TOKEN", "*_KEY", "*_SECRET", "*_PASSWORD", "*_CREDENTIALS", "*_CERT*", "GH_TOKEN", "GITHUB_TOKEN", "DATABASE_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
 EOF
 
 _write .markdownlint-cli2.jsonc 644 <<'EOF'
@@ -1861,7 +1861,7 @@ reviews:
         Secret-scan config shared by the local pre-commit hook and the gitleaks
         Action. Allowlist must be CONSERVATIVE — question any new broad `paths`
         entry, any `commits` entry, and any `stopwords` (stopwords risk false
-        negatives; prefer path allowlists). Must cover *.enc files.
+        negatives; prefer path allowlists).
     - path: ".pre-commit-config.yaml"
       instructions: >-
         The `repo:` entry for github.com/repbyrepdev/claude-workflow-core pins a

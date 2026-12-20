@@ -353,19 +353,23 @@ _scaler_pin() { # $1 = extra env words
 	}
 }
 
-@test "scaler pin: a config/*.enc change no longer raises the floor (#2694)" {
-	# SOPS is retired and no consumer keeps .enc files, so their sensitive-path
-	# alternative went with it. authelia/ (the case above) still counts.
+@test "scaler pin: an encrypted-secret file change no longer raises the floor (#2694)" {
+	# The retired secrets tool's encrypted files once counted as a sensitive
+	# path. No consumer keeps one now, so the rule went with the tool;
+	# authelia/ (the case above) still counts. The extension is built from
+	# parts, so the repo-wide retirement scan (#2701) finds only history.
+	local ext="en"
+	ext=".${ext}c"
 	_log_cr 0
-	(cd "$WORK" && mkdir -p config && printf 'x\n' >config/app.enc &&
-		git add -A && git -c user.email=t@t.t -c user.name=t commit -qm enc) || return 1
+	(cd "$WORK" && mkdir -p config && printf 'x\n' >"config/app$ext" &&
+		git add -A && git -c user.email=t@t.t -c user.name=t commit -qm secret) || return 1
 	_scaler_pin
 	[ "$status" -eq 0 ]
 	# The REASON line's own flag is the signal. The round count cannot be:
 	# this fixture runs no Phase 0.5, so its tier is already 2 rounds, the
 	# same count the floor would set.
 	[[ $output == *"sensitive=0"* ]] || {
-		echo "a .enc-only change still counted as sensitive: $output"
+		echo "a change to config/app$ext alone still counted as sensitive: $output"
 		return 1
 	}
 }

@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Installs (via Homebrew on macOS):
 #   - gh, jq, yq, pre-commit, shellcheck, shfmt, actionlint
-#   - gitleaks, semgrep (via pip), age, sops
+#   - gitleaks, semgrep (via pip)
 #   - coderabbit CLI (npm), copilot CLI (gh extension)
 #   - openwiki CLI (npm, pinned via OPENWIKI_PIN)
 #
@@ -95,8 +95,6 @@ brew_packages=(
 	shfmt
 	actionlint
 	gitleaks
-	age
-	sops
 )
 
 _log "checking Homebrew packages..."
@@ -357,7 +355,6 @@ fi
 # Each consumer needs its own tokens. Print which entries the workflow
 # expects; operator creates them via `security add-generic-password`.
 expected_keychain_items=(
-	"sops-age-key — age secret key (~/.config/sops/age/keys.txt)"
 	"coalesce-access-token — Coalesce API token (FCP consumers only)"
 	"coalesce-catalog-token — Coalesce Catalog token (FCP consumers only)"
 	"firecrawl-api-key — Firecrawl API key (optional)"

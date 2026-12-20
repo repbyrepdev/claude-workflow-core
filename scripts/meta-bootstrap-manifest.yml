@@ -46,8 +46,6 @@ targets:
       - shfmt
       - actionlint
       - gitleaks
-      - age
-      - sops
     # PATH-resolvable commands (covers non-brew installs: gh-copilot extension, npm-installed CLIs).
     commands:
       - gh
@@ -61,9 +59,10 @@ targets:
       # the pin itself is enforced by bootstrap-machine, which compares the
       # installed version and reinstalls on drift.
       - openwiki
-    # Keychain entries — presence check only; never reads the value.
-    keychain_entries:
-      - sops-age-key
+    # Keychain entries — presence check only; never reads the value. None is
+    # required on every machine now (#2701); the key stays so a future entry
+    # has its place, and an empty list verifies clean.
+    keychain_entries: []
 
   plugin:
     # Plugin manifest version field must be non-empty + look like SemVer.

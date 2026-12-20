@@ -351,6 +351,36 @@ _dry_run() {
 	}
 }
 
+@test "bootstrap installs exactly the Homebrew packages machine verification requires (#2701)" {
+	# The two lists are kept by hand: brew_packages in this script, and
+	# targets.machine.brew_packages in the manifest meta-bootstrap.sh verifies
+	# against. A package only the manifest names fails verification on every
+	# machine this script set up; one only this script names is never
+	# verified. #2701 took two retired secrets tools out of both.
+	# rm FIRST: the fixture's brew is a symlink to the real one, and a write
+	# through it would land in the real Homebrew bin (see the REAL-run test).
+	rm -f "$TEST_TMP/bin/brew"
+	printf '#!/usr/bin/env bash\n[ "$1" = list ] && exit 1\nexit 0\n' >"$TEST_TMP/bin/brew"
+	chmod +x "$TEST_TMP/bin/brew"
+	_write_claude_json ""
+	_dry_run
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	# Every package reads as missing to the stub, so the dry run names each
+	# one it would install.
+	local planned declared
+	planned=$(printf '%s\n' "$output" | sed -n 's/^→ brew install \([^[:space:]]*\)$/\1/p' | sort)
+	declared=$(yq -r '.targets.machine.brew_packages[]' "$REPO_ROOT/scripts/meta-bootstrap-manifest.yml" | sort)
+	[ -n "$declared" ] || return 1
+	[ "$planned" = "$declared" ] || {
+		echo "bootstrap plans: $(printf '%s' "$planned" | tr '\n' ' ')"
+		echo "verify requires: $(printf '%s' "$declared" | tr '\n' ' ')"
+		return 1
+	}
+}
+
 @test "OPENWIKI_PIN overrides the default pin (toolchain stays controllable)" {
 	_write_claude_json ""
 	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" HOME="$TEST_TMP/home" OPENWIKI_PIN=9.9.9 \
