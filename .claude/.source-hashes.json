@@ -68,7 +68,7 @@
     "hooks/_lib.sh": "57ff0032f45b672fc9a501086bb6190ac5a8de99897a10175862a6401fddde44",
     "hooks/_otel-silence.sh": "606246aa6856494e99b2858fc07a230132a51aab2f3e624e52a67427b1d73e2b",
     "hooks/_phase1-collect-logs.sh": "eff5c172a3b1b1ba9e87c4a688498a930495dad44525f34e8e8a1d794fa80506",
-    "hooks/_pr-cr-findings.sh": "f38e2f2ec65991aae598d91021aa30a9c6ae452919ea12ee7068611a902fe641",
+    "hooks/_pr-cr-findings.sh": "9f4a89cd1ee0672af8198f2c6baf4f6fca95b3bf51887af88cdf62982fdc4b74",
     "hooks/_read-actions-mode.sh": "afa5d5dff6a4bf41f77e106cf9dc84e35b26ebeefa7fbf2a7efedd25135d9b7d",
     "hooks/agent-relevant-files.sh": "812bb921f4be08cc28cf26f0437eef77f03b65283a564869576cf323ee699bc3",
     "hooks/auto-close-parent.sh": "d956186878932f98c27d906c4fee2289e7dc26cf36695dbc3717fd7000bafb11",

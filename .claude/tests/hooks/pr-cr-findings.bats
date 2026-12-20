@@ -505,3 +505,38 @@ _run_gate_threads() {
 		;;
 	esac
 }
+
+@test "#2697 counter: a counter image the parser cannot read → FAIL CLOSED, never dropped (CR #2702)" {
+	# CR's case: a passed counter, then a FAILED one. The upper-case state
+	# matched no token, the image went with the other tags, and the counts
+	# agreed on the passed one alone: zero failures. Each variant must refuse.
+	local tail
+	for tail in "$(_counter_img FAILED) 14" "$(_counter_img Failed) 2" "$(_counter_img fail3d) 1" \
+		"$(printf '<img src="x/pre-merge-checks-counter.svg" alt="Failed">') 1"; do
+		_counter_fixture "$(_counter_img passed) 3 $tail"
+		_run_gate
+		[ "$status" -ne 0 ] || {
+			echo "an unreadable counter was dropped: $tail"
+			echo "$output"
+			return 1
+		}
+		case "$output" in
+		*"counter image this parser cannot read"*"failing closed"*) ;;
+		*)
+			echo "not refused as an unreadable counter: $tail"
+			echo "$output"
+			return 1
+			;;
+		esac
+	done
+	# The lower-case forms stay valid.
+	_counter_fixture "$(_counter_img passed) 3 $(_counter_img failed) 1"
+	_run_gate
+	case "$output" in
+	*"CR walkthrough Pre-merge failures: 1 (counter style"*) ;;
+	*)
+		echo "a readable failed counter no longer counts: $output"
+		return 1
+		;;
+	esac
+}

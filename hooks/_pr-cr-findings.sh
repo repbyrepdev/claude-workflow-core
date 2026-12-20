@@ -355,8 +355,21 @@ if [ "$WALKTHROUGH_STYLE" = counter ]; then
 		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
 		exit 1
 	fi
+	# Every counter image must become a token before the other tags go (CR on
+	# #2702). One this parser cannot read (`counter-FAILED-14-v2.svg`) used to
+	# vanish with them, and the counts then agreed on what was left: a passed
+	# counter beside an unreadable failed one read as zero failures. So every
+	# image that names a counter, in any case, must carry a lower-case state
+	# ended by `-` or `.`, the only form the token below reads.
+	COUNTER_IMAGES=$(printf '%s' "$SUMMARY_LINE" | grep -oiE '<img[^>]*pre-merge-checks-counter[^>]*>' | wc -l | tr -d '[:space:]') || true
+	COUNTER_READABLE=$(printf '%s' "$SUMMARY_LINE" | grep -oE '<img[^>]*pre-merge-checks-counter-[a-z]+[-.][^>]*>' | wc -l | tr -d '[:space:]') || true
+	if [ "${COUNTER_IMAGES:-0}" -ne "${COUNTER_READABLE:-0}" ]; then
+		echo "ERROR: 'Pre-merge checks' summary holds a counter image this parser cannot read ($COUNTER_READABLE of $COUNTER_IMAGES readable) — format drift; failing closed" >&2
+		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+		exit 1
+	fi
 	COUNTER_TEXT=$(printf '%s' "$SUMMARY_LINE" |
-		sed -E 's/<img[^>]*pre-merge-checks-counter-([a-z]+)[^>]*>/ @@\1@@ /g; s/<[^>]*>//g; s/&nbsp;/ /g')
+		sed -E 's/<img[^>]*pre-merge-checks-counter-([a-z]+)[-.][^>]*>/ @@\1@@ /g; s/<[^>]*>//g; s/&nbsp;/ /g')
 	COUNTER_TOKENS=$(printf '%s' "$COUNTER_TEXT" | grep -oE '@@[a-z]+@@' | wc -l | tr -d '[:space:]') || true
 	COUNTER_PAIRS=$(printf '%s' "$COUNTER_TEXT" | grep -oE '@@[a-z]+@@[^@0-9]{0,8}[0-9]+') || true
 	COUNTER_PAIRED=$(printf '%s' "$COUNTER_PAIRS" | grep -c '@@') || true
