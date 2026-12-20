@@ -41,13 +41,21 @@
 #     ends the turn, and with it every claim made in it. A call with no
 #     prompt_id has no turn to match, so its claim never carries over;
 #   - the first claim is younger than SKIP_APPROVAL_INFLIGHT_TTL;
-#   - the latest claim is at least SKIP_APPROVAL_SETTLE old. Concurrent calls
-#     of one batch start together, and one of them may still be running: two
-#     runs must never share one approval. A retry that comes too soon is told
-#     to repeat the call in a few seconds, with no new approval asked;
-#   - the spend hooks have run in this session (skip_approval_spend_alive):
-#     without them a call that RAN would look exactly like one that was stopped.
-# Otherwise the claim counts for nothing. Past the TTL it is removed.
+#   - the latest claim is at least SKIP_APPROVAL_SETTLE old;
+#   - the spend hooks have run in this session (skip_approval_spend_alive);
+#   - and, the one that makes it safe, the transcript says the holder was
+#     stopped BEFORE it ran (_sa_holder_outcome). No time or liveness signal
+#     can tell a call that was stopped from one that is still running, so one
+#     approval could otherwise serve two runs. A stopped call already has its
+#     tool_result in the transcript when the retry comes, and its text is one
+#     that only a call that never ran gets: `PreToolUse:<tool> hook error:`,
+#     a permission or auto mode denial, a rejected prompt. A call still running
+#     has no tool_result yet: its retry is told to repeat the call in a few
+#     seconds, with no new approval asked. A call that ran has its output there
+#     (or `Exit code N`): its claim is spent then and there.
+# Otherwise the claim counts for nothing. Past the TTL it is removed. Anything
+# the transcript cannot show for certain (it is missing, unreadable, too far
+# behind, or holds a text this lib does not know) refuses the takeover.
 #
 # SPENT AT START, the old way and still one run per approval, when a call
 # cannot be tracked to its run: no tool_use_id or session_id in the payload; a
@@ -62,7 +70,13 @@
 # and PostToolUseFailure all carry tool_use_id, the same value for one call;
 # PostToolUseFailure fires for a tool that started and failed (a Bash exit code
 # other than 0), never for a call blocked before it ran; session_id, prompt_id
-# and agent_id are common fields (agent_id only inside a subagent).
+# and agent_id are common fields (agent_id only inside a subagent), and so is
+# transcript_path. The never-ran texts _sa_holder_outcome accepts are the ones
+# that binary writes for a blocked call (`PreToolUse:<tool> hook error:`,
+# `Permission to use … has been denied`, `Permission for this action was
+# denied by the Claude Code auto mode classifier`, `The user doesn't want to
+# proceed with this tool use`), plus the two auto mode's server returns when
+# it gives no verdict; a call that ran and failed reads `Exit code N`.
 #
 # API — skip_approval_call fills SA_* first; the others read them:
 #   skip_approval_call <payload>     the call's identity into SA_CALL_ID (the
@@ -107,14 +121,14 @@ skip_approval_log_file() {
 
 skip_approval_call() {
 	local line
-	SA_CALL_ID="" SA_TOOL="" SA_SESSION="" SA_AGENT="" SA_PROMPT="" SA_BACKGROUND="" SA_EVENT=""
-	# One jq for all seven: the spend hook runs after every Bash call. \u001f
+	SA_CALL_ID="" SA_TOOL="" SA_SESSION="" SA_AGENT="" SA_PROMPT="" SA_BACKGROUND="" SA_EVENT="" SA_TRANSCRIPT=""
+	# One jq for all eight: the spend hook runs after every Bash call. \u001f
 	# separates them, as a whitespace IFS would merge an empty field into its
 	# neighbour, and an empty agent_id is the normal case.
 	line=$(printf '%s' "${1:-}" | jq -r '[.tool_use_id, .tool_name, .session_id, .agent_id, .prompt_id,
-		(.tool_input.run_in_background // false), .hook_event_name]
+		(.tool_input.run_in_background // false), .hook_event_name, .transcript_path]
 		| map(if . == null then "" else tostring | gsub("[\u001f\n\r]"; " ") end) | join("\u001f")' 2>/dev/null) || return 1
-	IFS=$'\037' read -r SA_CALL_ID SA_TOOL SA_SESSION SA_AGENT SA_PROMPT SA_BACKGROUND SA_EVENT <<<"$line"
+	IFS=$'\037' read -r SA_CALL_ID SA_TOOL SA_SESSION SA_AGENT SA_PROMPT SA_BACKGROUND SA_EVENT SA_TRANSCRIPT <<<"$line"
 	# The call id and session id name files: anything but a plain token is
 	# treated as absent, and the call is then spent at start.
 	[[ $SA_CALL_ID =~ ^[A-Za-z0-9_-]{1,128}$ ]] || SA_CALL_ID=""
@@ -181,8 +195,53 @@ skip_approval_spend_alive() {
 skip_approval_record() {
 	jq -nc --argjson first "$1" --argjson held "$2" --arg repo "$3" --arg var "$4" --arg cmd "$5" \
 		--arg call "$SA_CALL_ID" --arg session "$SA_SESSION" --arg agent "$SA_AGENT" --arg prompt "$SA_PROMPT" \
-		'{tool_use_id:$call, session_id:$session, agent_id:$agent, prompt_id:$prompt,
+		--arg transcript "${SA_TRANSCRIPT:-}" \
+		'{tool_use_id:$call, session_id:$session, agent_id:$agent, prompt_id:$prompt, transcript_path:$transcript,
 		  first_claimed_at:$first, held_since:$held, repo_root:$repo, skip_var:$var, cmd_preview:$cmd}'
+}
+
+# _sa_holder_outcome <transcript> <tool_use_id>: what became of the call that
+# holds a claim, as its transcript records it. Prints one word:
+#   never-ran  its tool_result is an error that Claude Code (or the auto mode
+#              server) writes only for a call stopped BEFORE it ran: a
+#              PreToolUse hook blocked it, a permission rule or auto mode
+#              denied it, the user rejected its prompt;
+#   ran        its tool_result is anything else: the command's own output, an
+#              `Exit code N` failure, or a text this lib does not know;
+#   none       no tool_result for it yet: the call may still be running, or
+#              the transcript, which Claude Code writes asynchronously, has
+#              not caught up.
+# Only the last 8 MiB are read: the call holding a claim is at most
+# SKIP_APPROVAL_INFLIGHT_TTL old, and a record further back is none, which is
+# refused like a call still running.
+_sa_holder_outcome() {
+	local tr=$1 id=$2 rec err text
+	if [ -z "$tr" ] || [ ! -f "$tr" ] || [ -z "$id" ]; then
+		printf 'none'
+		return 0
+	fi
+	rec=$(tail -c 8388608 "$tr" 2>/dev/null | grep -F "\"tool_use_id\":\"$id\"" | jq -r --arg id "$id" '
+		select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .tool_use_id == $id) |
+		[(.is_error // false | tostring),
+		 ((.content // "") | if type == "array" then map(.text // "") | join("") else tostring end | .[0:200] | gsub("[\u001f\n\r]"; " "))]
+		| join("\u001f")' 2>/dev/null | tail -n 1) || rec=""
+	if [ -z "$rec" ]; then
+		printf 'none'
+		return 0
+	fi
+	err=${rec%%$'\037'*}
+	text=${rec#*$'\037'}
+	if [ "$err" = true ]; then
+		case $text in
+		"PreToolUse:"*" hook error:"* | "Permission to use "*" has been denied"* | \
+			"Permission for this action was denied"* | "The user doesn't want to proceed with this tool use"* | \
+			"This is not a judgement against"* | "The server-side auto mode classifier gave no verdict"*)
+			printf 'never-ran'
+			return 0
+			;;
+		esac
+	fi
+	printf 'ran'
 }
 
 # _sa_move <from> <to> <record file>: take <from> atomically, then publish the
@@ -225,7 +284,7 @@ _sa_untracked_why() {
 
 skip_approval_take() {
 	local repo=$1 hash=$2 var=$3 cmd=$4 dir grant log claims own now tmp f rec rc=1 mrc
-	local first="" held="" session="" agent="" prompt="" from=""
+	local first="" held="" session="" agent="" prompt="" from="" transcript=""
 	SA_TAKEN="" SA_WHY="" SA_NOTE="" SA_HELD_FOR=""
 	dir=$(skip_approval_dir "$repo")
 	log=$(skip_approval_log_file "$repo")
@@ -284,9 +343,9 @@ skip_approval_take() {
 		if [ ! -f "$f" ] || [ "$f" = "$own" ]; then
 			continue
 		fi
-		rec=$(jq -r '[.first_claimed_at, .held_since, .session_id, .agent_id, .prompt_id, .repo_root]
+		rec=$(jq -r '[.first_claimed_at, .held_since, .session_id, .agent_id, .prompt_id, .repo_root, .transcript_path]
 			| map(if . == null then "" else tostring end) | join("\u001f")' "$f" 2>/dev/null) || rec=""
-		IFS=$'\037' read -r first held session agent prompt from <<<"$rec"
+		IFS=$'\037' read -r first held session agent prompt from transcript <<<"$rec"
 		if ! [[ ${first:-} =~ ^[0-9]+$ && ${held:-} =~ ^[0-9]+$ ]]; then
 			SA_NOTE="an earlier claim's record cannot be read"
 			continue
@@ -316,6 +375,28 @@ skip_approval_take() {
 			rc=3
 			continue
 		fi
+		# One approval, one run: elapsed time proves nothing, since the call
+		# holding the claim may still be running. It changes hands only on the
+		# transcript's word that the holder was stopped before it ran.
+		case $(_sa_holder_outcome "${transcript:-${SA_TRANSCRIPT:-}}" "${f##*.}") in
+		never-ran) ;;
+		ran)
+			# It ran, and its spend never came: spent now, as it should have been.
+			if mv "$f" "$claims/.spent.$$.${f##*/}" 2>/dev/null; then
+				rm -f "$claims/.spent.$$.${f##*/}" 2>/dev/null || true
+				skip_approval_log "$log" approval-used "$var" "$cmd" \
+					"$(jq -nc --arg c "${f##*.}" '{spent:"after-run", via:"transcript", tool_use_id:$c}')"
+			fi
+			SA_NOTE="the earlier attempt ran"
+			continue
+			;;
+		*)
+			# No result yet: it may still be running. Wait, never share.
+			SA_HELD_FOR=$((now - held))
+			rc=3
+			continue
+			;;
+		esac
 		skip_approval_record "$first" "$now" "$repo" "$var" "$cmd" >"$tmp" 2>/dev/null || {
 			rm -f "$tmp" 2>/dev/null
 			continue

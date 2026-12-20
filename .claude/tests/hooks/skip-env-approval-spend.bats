@@ -30,6 +30,10 @@ setup() {
 	git -C "$REPO" init -q || return 1
 	CLAIMS="$REPO/.claude/.session-state/skip-approval-calls"
 	LOG="$REPO/.claude/logs/skip-approvals.jsonl"
+	# The session's transcript, where Claude Code records each call's
+	# tool_result. A test writes into it what the holder of a claim became.
+	TRANSCRIPT="$TEST_TMP/transcript.jsonl"
+	: >"$TRANSCRIPT"
 }
 
 teardown() {
@@ -43,8 +47,8 @@ teardown() {
 # default: the main agent), $6 = the call's cwd (default the repo).
 _payload() {
 	jq -nc --arg e "$1" --arg c "$2" --arg id "$3" --arg p "${4-prompt-1}" --arg a "${5:-}" \
-		--arg cwd "${6:-$REPO}" '
-		{session_id:"sess-1", transcript_path:"/nonexistent", cwd:$cwd, permission_mode:"default",
+		--arg cwd "${6:-$REPO}" --arg tr "$TRANSCRIPT" '
+		{session_id:"sess-1", transcript_path:$tr, cwd:$cwd, permission_mode:"default",
 		 hook_event_name:$e, tool_name:"Bash", tool_input:{command:$c, description:"t"}, tool_use_id:$id}
 		+ (if $p == "" then {} else {prompt_id:$p} end)
 		+ (if $a == "" then {} else {agent_id:$a} end)'
@@ -89,6 +93,19 @@ _grant() {
 # Some Bash call ran in this session, so the spend hooks are known to run.
 _warm() {
 	_ran "echo warm" toolu_warm
+}
+
+# Call $1's tool_result, $2, as Claude Code writes it to the transcript; $3 is
+# its is_error (default true).
+_result() {
+	jq -nc --arg id "$1" --arg t "$2" --argjson e "${3:-true}" '{type:"user",
+		message:{role:"user", content:[{type:"tool_result", tool_use_id:$id, content:$t, is_error:$e}]},
+		toolUseResult:(if $e then "Error: " + $t else {stdout:$t, stderr:"", interrupted:false} end)}' >>"$TRANSCRIPT"
+}
+
+# Call $1 was stopped before it ran: another PreToolUse hook blocked it.
+_stopped() {
+	_result "$1" "PreToolUse:Bash hook error: [command hook 9]: BLOCKED by another gate"
 }
 
 _claim_of() { # $1 call id → the claim file it holds, or nothing
@@ -138,7 +155,9 @@ _refused_for_approval() { # the last gate run asked for a NEW approval
 		return 1
 	}
 	# toolu_1 never ran (another hook, or auto mode, stopped it), so no Post
-	# event came. The retry comes a few seconds later.
+	# event came, and the transcript holds its denial. The retry comes a few
+	# seconds later.
+	_stopped toolu_1
 	_backdate toolu_1 10 || return 1
 	_gate "$CMD" toolu_2
 	[ "$status" -eq 0 ] || {
@@ -212,6 +231,7 @@ _refused_for_approval() { # the last gate run asked for a NEW approval
 	_grant "$CMD" || return 1
 	_gate "$CMD" toolu_1
 	[ "$status" -eq 0 ] || return 1
+	_stopped toolu_1
 	_backdate toolu_1 10 || return 1
 	# Same skip variable, a different command: its own approval is needed.
 	_gate "$other" toolu_2
@@ -249,6 +269,7 @@ _refused_for_approval() { # the last gate run asked for a NEW approval
 	_grant "$CMD" || return 1
 	_gate "$CMD" toolu_1 prompt-1
 	[ "$status" -eq 0 ] || return 1
+	_stopped toolu_1
 	_backdate toolu_1 10 || return 1
 	_gate "$CMD" toolu_2 prompt-2
 	_refused_for_approval || return 1
@@ -334,4 +355,97 @@ _refused_for_approval() { # the last gate run asked for a NEW approval
 	done
 	# An id that is not a plain token names no file anywhere.
 	[ ! -e "$REPO/../etc" ]
+}
+
+# --- one approval, one run: the takeover needs the transcript's word (CR #2702) -
+
+@test "the race: an identical call while the first is still running is refused, never run twice (#2697)" {
+	# toolu_1 holds the claim and is RUNNING: it has no tool_result yet. Time
+	# alone cannot tell it from a stopped call, so toolu_2 must not take over.
+	_warm
+	_grant "$CMD" || return 1
+	_gate "$CMD" toolu_1
+	[ "$status" -eq 0 ] || return 1
+	_backdate toolu_1 60 || return 1
+	_gate "$CMD" toolu_2
+	[ "$status" -eq 2 ] || {
+		echo "a second call ran on the first one's approval: $stderr"
+		return 1
+	}
+	[[ $stderr == *"repeat the identical command in a few"* ]] || return 1
+	[ -n "$(_claim_of toolu_1)" ] || return 1
+	[ -z "$(_claim_of toolu_2)" ] || return 1
+	# toolu_1 finishes: its run spends the approval, and nothing is left.
+	_ran "$CMD" toolu_1
+	[ "$status" -eq 0 ] || return 1
+	_gate "$CMD" toolu_3
+	_refused_for_approval
+}
+
+@test "denied, then retried: the retry runs once, on each text a call that never ran gets (#2697)" {
+	local text n=0
+	_warm
+	while IFS= read -r text; do
+		[ -n "$text" ] || continue
+		n=$((n + 1))
+		_grant "$CMD" || return 1
+		_gate "$CMD" "toolu_h$n"
+		[ "$status" -eq 0 ] || return 1
+		_result "toolu_h$n" "$text"
+		_backdate "toolu_h$n" 10 || return 1
+		_gate "$CMD" "toolu_r$n"
+		[ "$status" -eq 0 ] || {
+			echo "not carried over after: $text"
+			echo "$stderr"
+			return 1
+		}
+		[[ $stderr == *"carried over from an earlier attempt that never ran"* ]] || return 1
+		# Once: the retry ran, and a third attempt needs a new approval.
+		_ran "$CMD" "toolu_r$n"
+		_gate "$CMD" "toolu_x$n"
+		_refused_for_approval || {
+			echo "after: $text"
+			return 1
+		}
+	done <<'EOF'
+PreToolUse:Bash hook error: [command hook 15]: BLOCKED by ship-cycle-director-gate: git push requires a cycle
+Permission to use Bash with command git push has been denied.
+Permission for this action was denied by the Claude Code auto mode classifier.
+The user doesn't want to proceed with this tool use. The tool use was rejected.
+This is not a judgement against Bash. Repeat the identical Bash call once now.
+The server-side auto mode classifier gave no verdict for Bash: a hook changed this call's input.
+EOF
+	[ "$n" -eq 6 ]
+}
+
+@test "a holder the transcript shows RAN is spent, not taken over, whatever its result (#2697)" {
+	# Its spend never came (the hook failed, say). The transcript has its
+	# output: an `Exit code N` failure, ordinary stdout, or a text this lib does
+	# not know. None of them is a denial, so the claim is used up.
+	local text e n=0
+	_warm
+	while IFS='|' read -r e text; do
+		[ -n "$e" ] || continue
+		n=$((n + 1))
+		_grant "$CMD" || return 1
+		_gate "$CMD" "toolu_h$n"
+		[ "$status" -eq 0 ] || return 1
+		_result "toolu_h$n" "$text" "$e"
+		_backdate "toolu_h$n" 10 || return 1
+		_gate "$CMD" "toolu_r$n"
+		_refused_for_approval || {
+			echo "taken over after: $text"
+			return 1
+		}
+		[[ $stderr == *"the earlier attempt ran"* ]] || return 1
+		[ -z "$(_claim_of "toolu_h$n")" ] || return 1
+	done <<'EOF'
+true|Exit code 1
+true|Exit code 128 fatal: rejected
+false|Everything up-to-date
+true|Some new failure text nobody knows
+false|PreToolUse:Bash hook error: printed by the command itself, not a denial
+EOF
+	[ "$n" -eq 5 ] || return 1
+	grep -q '"spent":"after-run","via":"transcript"' "$LOG"
 }

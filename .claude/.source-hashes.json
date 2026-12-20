@@ -62,7 +62,7 @@
     "_lib/shell-write-targets.sh": "004173b0955f5b12672826201417194aabaa893a783526d660f0a35dd66e2379",
     "_lib/ship-cycle-directives.sh": "5f27876b8c8f8a354184e3ca4fb96f9682525d6e3b70bb370ecce8362708e771",
     "_lib/ship-cycle-protocol.sh": "dd166d5322ef4cbfb3a8d9088ce783ebdad3cd2051c241dfd234a1f1ac0c7c27",
-    "_lib/skip-approval.sh": "3deb82d91ccd0ca8ff322660570405195e9fbebf886f9c9b35fc167e0fc918fa",
+    "_lib/skip-approval.sh": "4fedbe4192b6ebc7842a72ec2bdb33ab3cbef359d425e820c81645836f00c62c",
     "_lib/stage-findings.sh": "48ce18c88a08a0a6f28294aaedb6474be9a7e995bfaa2b3f96f9f829b78b92b3",
     "_lib/task-queue.sh": "f362a4ed4dce46002da65aa42441a4541e721467cae63760bd3455dbb8a08ab6",
     "hooks/_lib.sh": "57ff0032f45b672fc9a501086bb6190ac5a8de99897a10175862a6401fddde44",
