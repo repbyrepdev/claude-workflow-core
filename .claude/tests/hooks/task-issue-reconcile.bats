@@ -315,9 +315,9 @@ _diag_body() {
 
 @test "reconcile ENFORCES: drift writes the hook-ack sentinel, not just a file" {
 	# The whole point of this hook family is that the diagnostic BLOCKS the
-	# next tool call — next-step-advisor.sh already existed and was advisory,
-	# and its output scrolled past. So "a file was written" is not the
-	# property under test; "a sentinel was registered" is.
+	# next tool call — printed advice scrolls past (the advisory hook that
+	# printed next steps was deleted in #2698). So "a file was written" is not
+	# the property under test; "a sentinel was registered" is.
 	#
 	# hook_ack_append short-circuits under bats unless HOOK_ACK_BATS_SKIP=0,
 	# so every other test in this file exercises DETECTION only. The two

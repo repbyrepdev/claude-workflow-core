@@ -263,3 +263,46 @@ _expect_clean_passthrough() {
 		return 1
 	}
 }
+
+# (#2697) The advisory line used to be a TOP-LEVEL additionalContext, printed
+# after the linter's text: Claude Code drops that field, and the stdout was not
+# one JSON object in any case. Stdout is now exactly one object, context under
+# hookSpecificOutput, the linter's report inside it; the report also goes to
+# stderr for the terminal. (The sentinel is the other tests' business, so the
+# ack write stays off here, as bats leaves it by default.) The two streams are
+# captured here rather than through `run`, so each is read on its own.
+_expect_context_shape() { # $1 = payload file, $2 = text the report must hold
+	local out err rc=0 ctx
+	out=$(bash "$HOOK" <<<"$(_payload "$1")" 2>"$TEST_TMP/hook.stderr") || rc=$?
+	err=$(cat "$TEST_TMP/hook.stderr")
+	[ "$rc" -ne 0 ] || {
+		echo "lint failure on $1 exited 0. stdout: $out"
+		return 1
+	}
+	printf '%s' "$out" | jq -e '(keys == ["hookSpecificOutput"])
+		and (.hookSpecificOutput.hookEventName == "PostToolUse")' >/dev/null || {
+		echo "stdout is not one hookSpecificOutput object for $1: $out"
+		return 1
+	}
+	ctx=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext') || return 1
+	case "$ctx" in *"Fix now, same-turn"*"$2"*) ;; *)
+		echo "the context lacks the advice or the report ($2): $ctx"
+		return 1
+		;;
+	esac
+	case "$err" in *"$2"*) ;; *)
+		echo "the report did not reach stderr: $err"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 each failing linter hands Claude its report under hookSpecificOutput" {
+	printf '#!/bin/bash\nset -u\ncd /tmp/nope\n' >"$ROOT/bad.sh"
+	_expect_context_shape "$ROOT/bad.sh" "ShellCheck:" || return 1
+	printf 'key: [unclosed\n' >"$ROOT/bad.yml"
+	_expect_context_shape "$ROOT/bad.yml" "bad.yml" || return 1
+	mkdir -p "$ROOT/.github/workflows"
+	printf 'on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          nope: ${{ github.event.bogus\n' >"$ROOT/.github/workflows/bad.yml"
+	_expect_context_shape "$ROOT/.github/workflows/bad.yml" "bad.yml:"
+}

@@ -52,7 +52,10 @@ case "$COMMAND" in
 esac
 
 if [ "$NEEDS_LIMIT" = "1" ]; then
-	cat <<EOF | jq -Rs '{additionalContext: .}'
+	# Under hookSpecificOutput, the one place Claude Code reads a hook's
+	# context: a top-level additionalContext is dropped (#2697). No
+	# permissionDecision, so the call goes on through the normal flow.
+	cat <<EOF | jq -Rs '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: .}}'
 WARNING: '$COMMAND' will return a truncated result. $REASON. $FIX. Aborting and using the recommended approach is strongly preferred — do NOT rely on the truncated result for any 'board clean' / 'nothing open' assertions.
 EOF
 fi

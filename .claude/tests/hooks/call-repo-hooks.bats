@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/call-repo.sh _lib/post-commit-detect.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/phase0.5-post-commit-rerun.sh hooks/post-commit-template-lint.sh hooks/task-issue-reconcile.sh hooks/phase1-post-commit-resume.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh hooks/cr-pause-detector.sh hooks/pr-trigger.sh hooks/pr-close-prune.sh
+# covers: _lib/call-repo.sh _lib/post-commit-detect.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/phase0.5-post-commit-rerun.sh hooks/post-commit-template-lint.sh hooks/task-issue-reconcile.sh hooks/phase1-post-commit-resume.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh hooks/pr-trigger.sh
 #
 # (#2668) Claude Code runs a session's hooks in the directory the session
 # STARTED in. The tool call can work somewhere else — a git worktree, another
@@ -287,11 +287,6 @@ _bash_post() { # $1 = command, $2 = exit code
 	_resolved_only_in_b 0 -
 }
 
-@test "cr-pause-detector looks the PR up from the call's repo (#2668)" {
-	_run_from_a cr-pause-detector.sh "$(_bash_post 'git push -u origin HEAD' 0)"
-	_resolved_only_in_b 0 'gh pr list failed for fix/v0.0.1/1-test (rc=1) — skipping'
-}
-
 @test "pr-trigger resolves the call's repo (#2668)" {
 	_run_from_a pr-trigger.sh "$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5')"
 	_resolved_only_in_b 0 'PR #5 just created'
@@ -308,11 +303,6 @@ _bash_post() { # $1 = command, $2 = exit code
 		bash -c 'cd "$1" && bash hooks/pr-trigger.sh <<<"$2"' _ "$PLUGIN" "$p"
 	[[ $output != *"call-repo.sh missing"* ]] || return 1
 	_resolved_only_in_b 0 'PR #5 just created'
-}
-
-@test "pr-close-prune prunes the call's repo, not CLAUDE_PROJECT_DIR (#2668)" {
-	_run_from_a pr-close-prune.sh "$(_bash_post 'gh pr merge 5 --squash' 0)"
-	_resolved_only_in_b 0 -
 }
 
 # --- Stop ---------------------------------------------------------------------

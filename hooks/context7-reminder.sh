@@ -109,7 +109,9 @@ if [ -n "$MATCH" ]; then
 	# v3.22.1 #294: shortened from ~210-token preamble to ~50 tokens. Batch
 	# edits were paying the full message on every file. CLAUDE.md covers
 	# the "why" — hook only needs to name the lib + point at context7.
-	cat <<EOF | jq -Rs '{additionalContext: .}'
+	# Under hookSpecificOutput: Claude Code drops a top-level
+	# additionalContext (#2697). No permissionDecision, so the edit goes on.
+	cat <<EOF | jq -Rs '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: .}}'
 → context7: resolve-library-id → query-docs for $LIB before editing $BASENAME (don't guess schema).
 EOF
 fi

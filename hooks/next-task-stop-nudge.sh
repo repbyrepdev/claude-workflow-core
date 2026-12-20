@@ -8,12 +8,13 @@ set -uo pipefail
 # the agent stops and writes a status report instead of starting the next open
 # item, and the operator has to say "continue" — sometimes several times.
 #
-# `hooks/next-step-advisor.sh` already existed and is advisory-only: exit 0,
-# PostToolUse, output that scrolls past exactly like the lint failures #2547
-# fixed. So this does NOT rely on being read in the terminal. It registers a
-# hook-ack sentinel, which makes `stale-state-gate.sh` deny the next tool call
-# until the diagnostic is Read. That is the difference between documenting an
-# intent and making it happen, which is the whole of epic #2544.
+# Advice that is only printed scrolls past, like the lint failures #2547
+# fixed (an advisory PostToolUse hook that printed next steps was deleted in
+# #2698: it never delivered one). So this does NOT rely on being read in the
+# terminal. It registers a hook-ack sentinel, which makes `stale-state-gate.sh`
+# deny the next tool call until the diagnostic is Read. That is the difference
+# between documenting an intent and making it happen, which is the whole of
+# epic #2544.
 #
 # BOUNDED, because a nudge that fires wrongly gets switched off and then
 # protects nothing:
@@ -127,7 +128,7 @@ _DIAG=$(hook_ack_diagnostic_write "next-task-stop-nudge" "next-open-task" "$BODY
 # detection failure the most closed state the ack system has.
 if [ -n "$_DIAG" ]; then
 	# The append is what ENFORCES; the systemMessage below only makes it
-	# visible now, and scrolls past exactly like next-step-advisor.sh did.
+	# visible now, and scrolls past like any printed advice.
 	# The prune runs only on a SUCCESSFUL append — until the row is replaced,
 	# the older diagnostics are still live pending targets, and a row pointing
 	# at a missing file cannot be cleared by Read.
