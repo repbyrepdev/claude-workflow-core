@@ -40,12 +40,19 @@ ENV_ASSIGN_FRAGMENT='[A-Za-z_][A-Za-z0-9_]*=([^[:space:]]*|"[^"]*"|'"'"'[^'"'"']
 # shell-tokenized form where flags+target appear as whitespace-separated tokens.
 CMD_PREFIX_REGEX="(^|[;&|][[:space:]]*)(${ENV_ASSIGN_FRAGMENT})*((/usr/bin/)?env[[:space:]]+(${ENV_ASSIGN_FRAGMENT})*)?(([^[:space:]]*env[[:space:]]+)?[^[:space:]]*(bash|sh|zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*)?"
 
+# What may end the matched word: a blank, the end, or a shell operator glued
+# to it — `;`, `&`, `|`, and the `)` that closes a subshell (CR on #2702):
+# `(cd <dir> && .claude/hooks/phase1-launcher.sh)` runs the launcher, and a
+# blank-or-end boundary let it slip by. The same set as _lib/cmd-anchor.sh's
+# CMD_SEGMENT_END_GROUPED, minus `}`, which needs a `;` before it anyway.
+CMD_PREFIX_END='([[:space:];&|)]|$)'
+
 cmd_prefix_gh() {
 	# $1 = subcommand pattern (e.g. "pr[[:space:]]+create")
-	printf '%s' "${CMD_PREFIX_REGEX}gh[[:space:]]+${1}([[:space:]]|\$)"
+	printf '%s' "${CMD_PREFIX_REGEX}gh[[:space:]]+${1}${CMD_PREFIX_END}"
 }
 
 cmd_prefix_target() {
 	# $1 = target binary pattern (e.g. "phase1-launcher\\.sh")
-	printf '%s' "${CMD_PREFIX_REGEX}[^[:space:]]*${1}([[:space:]]|\$)"
+	printf '%s' "${CMD_PREFIX_REGEX}[^[:space:]]*${1}${CMD_PREFIX_END}"
 }

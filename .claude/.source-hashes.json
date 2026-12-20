@@ -26,7 +26,7 @@
     "_lib/canonical-review-exclude.sh": "c49d0c4bd4b822d9534884e5363a5489ec6e2b77ee8d10be679661377c69cae1",
     "_lib/cmd-anchor.sh": "829a114404da4e5ee16db20fb1d5d87a0deea270d2b17d1ba767df96a0d1c8b7",
     "_lib/cmd-launder-screen.sh": "3b145e92de1b916dcdbad972c4ee45a9488e7aac74c3f2d6dc2b39a96ed83742",
-    "_lib/cmd-prefix-regex.sh": "716b091771368c0e4076882115208e52239073637044994d0018510ab5e3bac2",
+    "_lib/cmd-prefix-regex.sh": "39e536d6ed56ec584db28d5b670a3f19dd7dbc225d2dff6c9aa303cb7af0ce69",
     "_lib/content-hash-cache.sh": "d22c628356b195457fc2e7da5c2d10fb95cc0f9183be8f2bf4a4a388b754db13",
     "_lib/cr-phase2-coverage.sh": "6c33394a849756cddc68762e79d5b3e1dfbb0c532e345432da0f1ce20153ac93",
     "_lib/cr-thread-state.sh": "a8b7b3013947a227f9a1389c8be91f9bc32e950cf828dab12717dccd6aec363a",
@@ -149,7 +149,7 @@
     "hooks/symlink-write-guard.sh": "4cef93bf6f131ee16d7bb4587ba4c5b1b7dc4fd2b17858c89bfcfe3b88984861",
     "hooks/task-queue-track.sh": "377cb739a4d9beb106eea26d914618124921cb44f2092ed098957c2c885cbaca",
     "hooks/teleport-stop-advisory.sh": "fab60eb08c5c1dc33747ca1576c4263f799a71c75f156d2afdae13318e0975b0",
-    "hooks/test-sh-scope-nudge.sh": "4b089323743856629691e06353aa6e98e6afea5cf23293e7678c45fbf0f48e50",
+    "hooks/test-sh-scope-nudge.sh": "dc7200486efb094b61a34394bc520017b5f4db1f6234ae4dc29132fbabf36fc7",
     "skills/ship-pr-cycle/run.sh": "7a1e055339ae285ddcf9fd66b77ab2091d461da97ae5af3f48fd38417accec0b"
   },
   "producer_root": ".",

@@ -116,6 +116,17 @@ _seg_should_block() {
 		"sudo "* | "time "* | "nice "* | "env "* | "xargs "*) seg=${seg#* } ;;
 		"bash "* | "/bin/bash "* | "sh "* | "/bin/sh "* | "zsh "* | "/bin/zsh "*) seg=${seg#* } ;;
 		"./scripts/test.sh"*) seg="scripts/test.sh${seg#./scripts/test.sh}" ;;
+		# A subshell's or a group's opener is the shell's (CR on #2702).
+		"("*) seg=${seg#\(} ;;
+		"{"[[:space:]]*) seg=${seg#\{} ;;
+		*) break ;;
+		esac
+	done
+	# ...and so is its closer, glued to the last word or not: in
+	# `(cd x && scripts/test.sh)` the `)` is no argument, and the run is bare.
+	while :; do
+		case "$seg" in
+		*[[:space:]] | *")" | *"}") seg=${seg%?} ;;
 		*) break ;;
 		esac
 	done

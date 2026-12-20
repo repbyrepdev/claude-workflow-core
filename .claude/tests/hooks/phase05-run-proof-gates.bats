@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh
+# covers: hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh _lib/cmd-prefix-regex.sh
 #
 # #2563 p1r1: phase0.5-run.jsonl doubles as the run-proof token for the
 # CR-CLI and phase-1 launcher gates, and the new errored-emit row means
@@ -121,5 +121,28 @@ _run_p1_gate() {
 	_row emitted
 	_run_p1_gate
 	[ "$status" -eq 0 ]
+	[[ $output != *'"permissionDecision":"deny"'* ]]
+}
+
+@test "before-phase1: the launcher counts when a shell operator or a subshell's ) ends its name (CR #2702)" {
+	# `(cd <dir> && .claude/hooks/phase1-launcher.sh)` runs the launcher; the
+	# end boundary that wanted a blank or the end of the line let it slip by.
+	_row errored-emit
+	local c p
+	for c in '(cd . && .claude/hooks/phase1-launcher.sh)' '.claude/hooks/phase1-launcher.sh; echo done' \
+		'.claude/hooks/phase1-launcher.sh|tee out' '.claude/hooks/phase1-launcher.sh&&echo done'; do
+		p=$(jq -nc --arg c "$c" '{tool_input:{command:$c}}')
+		run bash -c 'cd "$1" && printf "%s" "$2" | bash "$3"' _ "$TEST_TMP" "$p" "$P1_HOOK"
+		[ "$status" -eq 0 ] || return 1
+		[[ $output == *'"permissionDecision":"deny"'* ]] || {
+			echo "the gate did not engage for: $c"
+			echo "$output"
+			return 1
+		}
+	done
+	# A name that only begins like it is still no launcher.
+	p=$(jq -nc '{tool_input:{command:".claude/hooks/phase1-launcher.shx"}}')
+	run bash -c 'cd "$1" && printf "%s" "$2" | bash "$3"' _ "$TEST_TMP" "$p" "$P1_HOOK"
+	[ "$status" -eq 0 ] || return 1
 	[[ $output != *'"permissionDecision":"deny"'* ]]
 }
