@@ -171,8 +171,11 @@ The mechanical gates that fire on commit:
   stderr only).
 
 - **`plugin-version-bump-gate`** (#87) — pre-commit gate. Any
-  staged change under `hooks/` requires a matching `plugin.json`
-  version bump. Bypass: `PLUGIN_VERSION_BUMP_SKIP=1`.
+  staged change under `hooks/` requires `plugin.json`'s version to be
+  newer than the latest release (the highest `vX.Y.Z` tag reachable
+  from HEAD), so one bump covers a whole unreleased branch (#2697).
+  With no release tag reachable it compares with HEAD instead, and says
+  so. Bypass: `PLUGIN_VERSION_BUMP_SKIP=1`.
 
 ### 2. Commit
 

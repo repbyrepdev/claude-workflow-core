@@ -15,16 +15,34 @@ set -euo pipefail
 # also require a bump. Use PLUGIN_VERSION_BUMP_SKIP=1 for genuinely
 # no-op edits (audit-logged to stderr — ephemeral, not persistent).
 #
-# Bonus downgrade catch (#74-adjacent): staged plugin.json version
-# strictly less than HEAD's version → also fail. Catches accidental
-# regression that breaks consumer pins. Compared via `sort -V` so
-# semver-aware (0.10.0 > 0.2.0). Compares against HEAD (previous
-# commit) not main — branch divergence is out of scope.
+# THE BASELINE (#2697) is the latest release: the highest strict `vX.Y.Z`
+# tag reachable from HEAD. The version the commit will carry (plugin.json in
+# the index, which is the committed copy when it is not staged) must be
+# newer than it, so one bump covers a whole unreleased branch. The gate used
+# to compare with HEAD: a branch that had already bumped to an unreleased
+# version was refused again on its second hook change, and paid for each one
+# with a pointless extra bump or a PLUGIN_VERSION_BUMP_SKIP.
+#   - Reachable from HEAD: a release cut on main after this branch forked
+#     counts once the branch is rebased onto it (release.sh refuses to tag a
+#     version older than any existing tag either way).
+#   - Strict `vX.Y.Z` only: release.sh tags `v<plugin.json version>`, and a
+#     pre-release tag (`v1.0.0-rc1`) is no release that consumers pin.
+#
+# FALLBACK, when no release tag is reachable (a fresh repo, a clone without
+# tags): the rule this gate always had, and it says so on stderr. plugin.json
+# must be staged with a version that differs from HEAD's, so every commit
+# that changes a hook bumps again.
+#
+# Downgrade catch (#74-adjacent): a version below the latest release fails,
+# and so does a staged version below HEAD's, with or without a release tag.
+# Either breaks consumer pins. Compared via `sort -V` so semver-aware
+# (0.10.0 > 0.2.0).
 #
 # Exit codes:
-#   0 — passed (no hook changes staged, or staged + version bumped,
-#       or bypass via env, or plugin.json absent (not in plugin repo))
-#   1 — failed (hooks staged without plugin.json version bump, or
+#   0 — passed (no hook changes staged, or the version is newer than the
+#       baseline, or bypass via env, or plugin.json absent (not in plugin
+#       repo))
+#   1 — failed (hooks staged without a version newer than the baseline, or
 #       plugin.json downgrade)
 #   2 — precondition error (jq missing, plugin.json malformed, staged
 #       plugin.json has no .version, not in git repo)
@@ -69,11 +87,85 @@ if [ -z "$hooks_staged" ]; then
 	exit 0
 fi
 
-# Is plugin.json staged?
+_list_hooks() { printf '%s\n' "$hooks_staged" | sed 's/^/  /' >&2; }
+
+# Only suggest a concrete bump when the version is a 3-part semver we can
+# safely increment. Non-semver schemes get a generic message.
+_suggest_bump() { # $1 = the version to bump past
+	if [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		echo "Bump the patch version (e.g. $1 → $(printf '%s' "$1" | awk -F. '{printf "%s.%s.%d\n", $1, $2, $3+1}'))." >&2
+	else
+		echo "Bump the version per your versioning scheme." >&2
+	fi
+}
+
+_newer() { # is $1 newer than $2? sort -V, so 0.10.0 beats 0.9.0
+	[ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
 plugin_staged=$(git diff --cached --name-only | grep -Fx "$PLUGIN_JSON" || true)
+# Symmetric || printf '' fallbacks — set -euo pipefail would otherwise abort
+# here when git show fails (the blob missing from the index, no HEAD yet).
+# An empty version gets its own message below.
+staged_ver=$(git show ":$PLUGIN_JSON" 2>/dev/null | jq -r '.version // ""' || printf '')
+head_ver=$(git show "HEAD:$PLUGIN_JSON" 2>/dev/null | jq -r '.version // ""' || printf '')
+
+# The latest release. git sorts by version itself (-v:refname: v0.10.0 before
+# v0.9.0), and the read loop takes the first strict vX.Y.Z with no pipe that
+# SIGPIPE could break under pipefail. No HEAD yet, or no tag: no release.
+release_tag=""
+if tag_list=$(git tag --list 'v*' --merged HEAD --sort=-v:refname 2>/dev/null); then
+	while IFS= read -r t; do
+		if [[ $t =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			release_tag=$t
+			break
+		fi
+	done <<<"$tag_list"
+fi
+
+if [ -n "$release_tag" ]; then
+	release_ver=${release_tag#v}
+	if [ -z "$staged_ver" ]; then
+		echo "plugin-version-bump-gate: $PLUGIN_JSON in the index has no .version field" >&2
+		exit 2
+	fi
+	if [ "$staged_ver" = "$release_ver" ]; then
+		echo "plugin-version-bump-gate: FAIL — staged hook(s) without a plugin.json version newer than the last release:" >&2
+		_list_hooks
+		echo "" >&2
+		echo "$PLUGIN_JSON is still at $staged_ver, the version $release_tag released." >&2
+		echo "Plugin-cache directory selection on consumer machines is keyed" >&2
+		echo "on .claude-plugin/plugin.json.version, so a hook changed under a" >&2
+		echo "released version never reaches consumer environments." >&2
+		echo "" >&2
+		_suggest_bump "$release_ver"
+		echo "Stage $PLUGIN_JSON with this commit. One bump covers every later hook" >&2
+		echo "change on this branch until the next release." >&2
+		echo "Bypass (sparingly, audit-logged): PLUGIN_VERSION_BUMP_SKIP=1 git commit ..." >&2
+		exit 1
+	fi
+	if ! _newer "$staged_ver" "$release_ver"; then
+		echo "plugin-version-bump-gate: FAIL — $PLUGIN_JSON version $staged_ver is older than the latest release tag $release_tag" >&2
+		echo "Downgrades break plugin-cache pinning on consumer machines." >&2
+		_suggest_bump "$release_ver"
+		exit 1
+	fi
+	# Newer than the release. Going back below HEAD inside the branch is still
+	# a downgrade: a bad merge resolution, a reverted bump.
+	if [ -n "$plugin_staged" ] && [ -n "$head_ver" ] && _newer "$head_ver" "$staged_ver"; then
+		echo "plugin-version-bump-gate: FAIL — staged plugin.json downgrades version: $head_ver → $staged_ver" >&2
+		echo "Downgrades break plugin-cache pinning on consumer machines." >&2
+		exit 1
+	fi
+	exit 0
+fi
+
+# --- fallback: no release tag reachable from HEAD -------------------------
+echo "plugin-version-bump-gate: no vX.Y.Z release tag is reachable from HEAD — comparing with HEAD instead, so every commit that changes a hook needs its own bump (fetch the tags to compare with the last release)" >&2
+
 if [ -z "$plugin_staged" ]; then
 	echo "plugin-version-bump-gate: FAIL — staged hook(s) without plugin.json bump:" >&2
-	printf '%s\n' "$hooks_staged" | sed 's/^/  /' >&2
+	_list_hooks
 	echo "" >&2
 	echo "Plugin-cache directory selection on consumer machines is keyed" >&2
 	echo "on .claude-plugin/plugin.json.version. Without a bump, this new" >&2
@@ -84,15 +176,6 @@ if [ -z "$plugin_staged" ]; then
 	exit 1
 fi
 
-# plugin.json IS staged. Did the version field actually change?
-# Compare the staged version to the HEAD (committed) version.
-# Symmetric || printf '' fallback to head_ver below — set -euo pipefail
-# would otherwise abort here when git show fails (e.g. blob missing
-# from index for whatever reason). Empty staged_ver flows into the
-# next check + emits a clear precondition error.
-staged_ver=$(git show ":$PLUGIN_JSON" 2>/dev/null | jq -r '.version // ""' || printf '')
-head_ver=$(git show "HEAD:$PLUGIN_JSON" 2>/dev/null | jq -r '.version // ""' || printf '')
-
 if [ -z "$staged_ver" ]; then
 	echo "plugin-version-bump-gate: staged $PLUGIN_JSON has no .version field" >&2
 	exit 2
@@ -100,29 +183,18 @@ fi
 
 if [ "$staged_ver" = "$head_ver" ]; then
 	echo "plugin-version-bump-gate: FAIL — staged hook(s) without plugin.json version BUMP:" >&2
-	printf '%s\n' "$hooks_staged" | sed 's/^/  /' >&2
+	_list_hooks
 	echo "" >&2
 	echo "Plugin.json IS staged but .version is still '$head_ver' (unchanged from HEAD)." >&2
-	# Only suggest a concrete bump when the version is a 3-part semver
-	# we can safely increment. Non-semver schemes get a generic message.
-	if [[ $head_ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-		suggested=$(printf '%s' "$head_ver" | awk -F. '{printf "%s.%s.%d\n", $1, $2, $3+1}')
-		echo "Bump the patch version (e.g. $head_ver → $suggested)." >&2
-	else
-		echo "Bump the version per your versioning scheme." >&2
-	fi
+	_suggest_bump "$head_ver"
 	exit 1
 fi
 
-# Bonus #74-adjacent: catch downgrade
-# Compare staged_ver vs head_ver using sort -V; the higher should come last.
-if [ -n "$head_ver" ]; then
-	higher=$(printf '%s\n%s\n' "$head_ver" "$staged_ver" | sort -V | tail -1)
-	if [ "$higher" = "$head_ver" ] && [ "$head_ver" != "$staged_ver" ]; then
-		echo "plugin-version-bump-gate: FAIL — staged plugin.json downgrades version: $head_ver → $staged_ver" >&2
-		echo "Downgrades break plugin-cache pinning on consumer machines." >&2
-		exit 1
-	fi
+# Downgrade catch: the staged version must not sort below HEAD's.
+if [ -n "$head_ver" ] && _newer "$head_ver" "$staged_ver"; then
+	echo "plugin-version-bump-gate: FAIL — staged plugin.json downgrades version: $head_ver → $staged_ver" >&2
+	echo "Downgrades break plugin-cache pinning on consumer machines." >&2
+	exit 1
 fi
 
 # All good
