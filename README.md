@@ -60,7 +60,7 @@ Per `scripts/ship-pr-cycle.sh` (the `# Stages (state.stage):` header block), the
 - **phase1** — Claude Phase 1 review rounds (cap from scaler tier)
 - **phase2** — CR-CLI review loop (cap from scaler tier)
 - **push** — pre-push pipeline gate + local pr-lint mirror (#119/#127); `github-pr-creation` enforces label gates (#118/#120/#121)
-- **cr-in-ci-wait** — wait for server-side CodeRabbit on the open PR
+- **cr-in-ci-wait** — wait for server-side CodeRabbit on the open PR; resumes a paused review, and holds a rate-limited head with CodeRabbit's stated wait (#2700)
 - **auto-triage** — classify CR threads via `scripts/cr/auto-triage.sh` (#733); routes by unresolved-thread count
 - **cr-autofix** — apply actionable CR findings via `coderabbit:autofix`, then loop back to phase1 for delta re-review
 - **cr-thread-reply** — reply-with-evidence to verified-fixed / false-positive / rejected threads (#2548); UNADDRESSED and STRANDED threads block, `replied-awaiting-CR` passes through. Stranded (unresolved + outdated) is not repliable — resolve it via `scripts/cr/resolve-stranded.sh`

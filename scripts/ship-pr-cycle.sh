@@ -3130,6 +3130,16 @@ EOF
 			echo "  Invocation error (auth/network/args): fix root cause first, then re-run." >&2
 			return 2
 			;;
+		4)
+			# #2700: CodeRabbit rate-limited the PR's head. It reviews that
+			# head neither now nor when its wait ends, so the stage holds
+			# (gate refused, rc 1) rather than advance on a review that never
+			# happened. The watcher printed the wait and the next step.
+			echo "ship-pr-cycle: cr-in-ci-wait — CodeRabbit rate-limited PR #$pr_num's head; no review is coming for it" >&2
+			echo "  Next step: once the wait above passes, push the next commit and re-run 'ship-pr-cycle.sh next'." >&2
+			echo "  With nothing left to push, the owner chooses: request a review ('@coderabbitai review', which this pipeline never posts) or merge without one." >&2
+			return 1
+			;;
 		*)
 			echo "ship-pr-cycle: cr-in-ci-wait — watch-until-done.sh exited unexpected rc=$watch_rc" >&2
 			return "$watch_rc"

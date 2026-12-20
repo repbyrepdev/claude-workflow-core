@@ -47,7 +47,10 @@ Consumer repos that need domain-specific overlays (e.g. deferring a stage until 
     ↓ next (gate-checked: 0 findings; >0 emits operator directive)
 [push]            git push -u origin <branch>
     ↓ next
-[cr-in-ci-wait]   gh pr list + watch-until-done.sh
+[cr-in-ci-wait]   gh pr list + watch-until-done.sh. A paused review gets
+                  `@coderabbitai resume` (and `review` only under the #2571
+                  rule); a rate-limited head holds here (rc 1) with the
+                  stated wait and the next step (#2700)
     ↓ next (gate-checked: CR-in-CI terminal state)
 [auto-triage]     classify CR threads via scripts/cr/auto-triage.sh (#733); routes by unresolved count
     ↓ next
