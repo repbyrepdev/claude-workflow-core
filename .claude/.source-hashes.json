@@ -140,7 +140,7 @@
     "hooks/session-start-stale-pin.sh": "2d4a0fdd27b8f5cbf4b77aa881351729d3471767e4e41479939b75a34da2e9be",
     "hooks/ship-cycle-director-gate.sh": "475a78fc80adde64b0892e2788aafdf25e82a0e233220c318a7117d17cb409c9",
     "hooks/ship-cycle-guard.sh": "dae019752d71bad6974083b057cceb3dcca127d619f06e28de6ccb53e2772b66",
-    "hooks/skill-bypass-guard.sh": "a687cc4ef72117fd3c3375b9727cf05b2f0de2fe436cd5ecb9626ff936e9afa5",
+    "hooks/skill-bypass-guard.sh": "aca3297148a522fbfb85459a19fdf7ff626d2abcd7c2666c74e251790b14e5c8",
     "hooks/skip-env-approval-gate.sh": "0029e6afa35bb6b43e360c2821381ec0520b6b585c550338935c1f889c45a256",
     "hooks/skip-env-approval-spend-failure.sh": "3a1f3ea2085486e084a805e11ce6ee3a102e2e9bfc47f2052f1bc65e9b203d74",
     "hooks/skip-env-approval-spend.sh": "9ea8d0ce62ad62e5c0fc1058c879a3338887434204f21a1ddb16059d89791283",

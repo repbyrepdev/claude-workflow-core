@@ -96,6 +96,38 @@ fi
 # shellcheck source=../_lib/cmd-anchor.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
 
+# (#2697) _lib/call-repo.sh walks git's global options the way git reads them
+# (call_repo_git_subcommand), for every gate that matches a git subcommand.
+# The git checks below read each segment through it as well as through their
+# own patterns, so `git -c k=v commit` and `git -C <dir> commit` are commits
+# here too: the patterns alone saw a commit only right after `git `. Without
+# the lib, the patterns are all there is, as before.
+_SBG_LIB_CALL_REPO="$(dirname "${BASH_SOURCE[0]}")/../_lib/call-repo.sh"
+if [ -f "$_SBG_LIB_CALL_REPO" ]; then
+	# shellcheck source=../_lib/call-repo.sh
+	source "$_SBG_LIB_CALL_REPO"
+fi
+
+# _sbg_runs_git <subcommand> <command>: does a segment of the command, split
+# where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
+# subcommand? Only segments that name git are read.
+_sbg_runs_git() {
+	local want=$1 rest=$2 seg sub
+	declare -f call_repo_git_subcommand >/dev/null 2>&1 || return 1
+	while :; do
+		seg=${rest%%[;&|$'\n']*}
+		case $seg in
+		*git*)
+			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]]; then
+				return 0
+			fi
+			;;
+		esac
+		[ "$seg" != "$rest" ] || return 1
+		rest=${rest:$((${#seg} + 1))}
+	done
+}
+
 # Env override — check process env first, then command-string prefix
 # (v4.17.O). Both return the same exit-0 bypass; the bypass_var tag
 # records which path matched for the audit log.
@@ -204,8 +236,8 @@ fi
 # all other blocked verbs in the same command are still enforced.
 fixture_git_commit_context=0
 if printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)(tmp=\$\()?[[:space:]]*mktemp[[:space:]]+-d([[:space:]]|\)|$)' &&
-	printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+init([[:space:]]|$)' &&
-	printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+commit([[:space:]]|$)'; then
+	{ printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+init([[:space:]]|$)' || _sbg_runs_git init "$CMD"; } &&
+	{ printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+commit([[:space:]]|$)' || _sbg_runs_git commit "$CMD"; }; then
 	fixture_git_commit_context=1
 fi
 
@@ -290,6 +322,10 @@ if [ -z "$SKILL" ]; then
 	if printf '%s' "$CMD" | grep -qE "$gc_pattern"; then
 		gc_matched=1
 	elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$gc_pattern"; then
+		gc_matched=1
+	elif _sbg_runs_git commit "$CMD"; then
+		gc_matched=1
+	elif [ -n "$WRAPPED_CMD" ] && _sbg_runs_git commit "$WRAPPED_CMD"; then
 		gc_matched=1
 	fi
 	if [ "$gc_matched" = "1" ]; then
