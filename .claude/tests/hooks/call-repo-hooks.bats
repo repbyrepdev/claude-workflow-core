@@ -436,7 +436,7 @@ _lint_debt_in_b() {
 @test "lint-gate-bash judges a commit or push that names its repo with git -C or a leading cd, in that repo (#2697)" {
 	_lint_debt_in_b || return 1
 	local c
-	for c in "git -C \"$B\" commit -m x" "git -C \"$B\" -c core.x=y push -u origin HEAD" \
+	for c in "git -C \"$B\" commit -m x" "git -C \"$B\" -C . push -u origin HEAD" \
 		"cd \"$B\" && git push" "(cd \"$B\" && git commit -m x)"; do
 		_run_in_a lint-gate-bash.sh "$(_bash_pre "$c")"
 		_resolved_only_in_b 0 'unresolved lint issues' || {

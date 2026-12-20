@@ -33,6 +33,9 @@
 #     newline or `|| exit` / `|| return`, inside a leading `(` or `{ ` too;
 #   - then the first command's `-C <dir>` options when it is git, after any
 #     leading assignments, each `-C` relative to the one before, as git does.
+# Each move resolves the way its own command resolves it: a plain `cd` or
+# `pushd` logically, `cd -P` and git's `-C` (a chdir()) physically, so a
+# symlink comes before `..`.
 # Only what this lib can read for certain counts: a literal word, quoted or
 # not, a leading `~`, `~/`, `$HOME` or `${HOME}`. A target with any other
 # expansion (`cd "$X"`), `cd -`, a bare `pushd`, a redirection after the cd,
@@ -87,9 +90,11 @@
 #   call_repo_cmd_rest <command>  echo the command without the directory
 #                              changes call_repo_dir follows: its leading
 #                              cd / pushd segments and openers go, and so do
-#                              the git command's global options (`git -C x -c
-#                              k=v push` → `git push`), leading assignments
-#                              kept. Unchanged when they cannot all be read.
+#                              git's -C options, and nothing else (`git -C x
+#                              -c k=v push` → `git -c k=v push`, `git -C x
+#                              --help push` → `git --help push`, no push);
+#                              leading assignments kept. Unchanged when they
+#                              cannot all be read.
 #                              For a gate that knows a command by how it
 #                              starts (ship-cycle-director-gate). Always rc 0.
 #   call_repo_clear_git_env    unset git's repo-local variables (GIT_DIR,
@@ -232,11 +237,13 @@ _call_repo_word_value() {
 }
 
 # _call_repo_cmd_parse <command>: the directory changes the command makes
-# before it does anything else. Sets _CR_STEPS (one directory per line, each
-# relative to the one before) and _CR_REST (call_repo_cmd_rest's answer).
-# rc 1 when one of them cannot be read for certain.
+# before it does anything else. Sets _CR_STEPS (one per line, each relative to
+# the one before, led by how it resolves: L logically, as a plain `cd` does,
+# or P physically, as `cd -P` and git's -C, a chdir(), do: symlinks first,
+# then `..`) and _CR_REST (call_repo_cmd_rest's answer). rc 1 when one of them
+# cannot be read for certain.
 _call_repo_cmd_parse() {
-	local s=$1 q="'" nl=$'\n' re_word re_assign re_or_exit raw pre="" name git_env=0 verb
+	local s=$1 q="'" nl=$'\n' re_word re_assign re_or_exit raw pre="" name git_env=0 verb mode kept opts
 	_CR_STEPS=""
 	_CR_REST=$1
 	re_or_exit="^[|][|][	 ]*(exit|return)([	 ]+[0-9]+)?[	 ]*(\$|;|&&|${nl})"
@@ -262,11 +269,21 @@ _call_repo_cmd_parse() {
 		s=${s:${#verb}}
 		# Blanks only: a newline right after the verb ends a bare cd.
 		s=${s#"${s%%[!	 ]*}"}
-		# cd's own options (-L, -P, -e, -@) leave the target where it was;
-		# pushd -n does not move at all, so no pushd option is read.
-		while [[ $s =~ ^-[LPe@]+([	 ]+|$) ]]; do
+		# cd's own options: -L and -P say how the target resolves, the last
+		# one given winning, as in bash; -e and -@ leave it alone. pushd -n
+		# does not move at all, so no pushd option is read.
+		mode=L
+		while [[ $s =~ ^-([LPe@]+)([	 ]+|$) ]]; do
 			[ "$verb" = cd ] || return 1
+			opts=${BASH_REMATCH[1]}
 			s=${s:${#BASH_REMATCH[0]}}
+			while [ -n "$opts" ]; do
+				case ${opts:0:1} in
+				L) mode=L ;;
+				P) mode=P ;;
+				esac
+				opts=${opts:1}
+			done
 		done
 		if [[ $s =~ ^--([	 ]+|$) ]]; then
 			s=${s:${#BASH_REMATCH[0]}}
@@ -275,7 +292,7 @@ _call_repo_cmd_parse() {
 		'' | '&&'* | ';'* | '||'* | "$nl"*)
 			# A bare cd goes home; a bare pushd swaps directories.
 			[ "$verb" = cd ] && [ -n "${HOME:-}" ] || return 1
-			_CR_STEPS=$_CR_STEPS$HOME$nl
+			_CR_STEPS=$_CR_STEPS$mode$HOME$nl
 			;;
 		*)
 			[[ $s =~ $re_word ]] || return 1
@@ -283,7 +300,7 @@ _call_repo_cmd_parse() {
 			[ "$raw" != "-" ] || return 1
 			_call_repo_word_value "$raw" || return 1
 			[ -n "$_CR_VALUE" ] || return 1
-			_CR_STEPS=$_CR_STEPS$_CR_VALUE$nl
+			_CR_STEPS=$_CR_STEPS$mode$_CR_VALUE$nl
 			s=${s:${#raw}}
 			;;
 		esac
@@ -315,6 +332,12 @@ _call_repo_cmd_parse() {
 	if [[ $s =~ ^git([[:space:]]+|$) ]]; then
 		[ "$git_env" = 0 ] || return 1
 		s=${s:${#BASH_REMATCH[0]}}
+		# git's global options. Only -C is taken off: it moves the call, and
+		# git applies it as a chdir(). Every other option stays where it was
+		# (CR on #2702): `--help`, `--version` and their kin change what git
+		# does, so `git --help push` is no push, and a new option git adds
+		# later keeps its meaning too. Walking past them still finds a later -C.
+		kept=""
 		while :; do
 			case $s in
 			-C[[:space:]]*)
@@ -324,26 +347,31 @@ _call_repo_cmd_parse() {
 				raw=${BASH_REMATCH[0]}
 				_call_repo_word_value "$raw" || return 1
 				# git -C "" stays where it is.
-				[ -z "$_CR_VALUE" ] || _CR_STEPS=$_CR_STEPS$_CR_VALUE$nl
+				[ -z "$_CR_VALUE" ] || _CR_STEPS=${_CR_STEPS}P$_CR_VALUE$nl
 				s=${s:${#raw}}
 				;;
 			--git-dir* | --work-tree*) return 1 ;;
 			-c[[:space:]]* | --config-env[[:space:]]* | --namespace[[:space:]]* | --super-prefix[[:space:]]*)
-				# An option with its argument as the next word.
+				# An option with its argument as the next word: both stay.
+				kept="$kept${s%%[[:space:]]*} "
 				s=${s#*[[:space:]]}
 				s=${s#"${s%%[![:space:]]*}"}
 				[[ $s =~ $re_word ]] || return 1
+				kept="$kept${BASH_REMATCH[0]} "
 				s=${s:${#BASH_REMATCH[0]}}
 				;;
 			-*)
 				[[ $s =~ $re_word ]] || return 1
+				kept="$kept${BASH_REMATCH[0]} "
 				s=${s:${#BASH_REMATCH[0]}}
 				;;
 			*) break ;;
 			esac
 			s=${s#"${s%%[![:space:]]*}"}
 		done
-		_CR_REST="${pre}git $s"
+		_CR_REST="${pre}git $kept$s"
+		# No subcommand left (`git -C x --version`): no trailing blank either.
+		[ -n "$s" ] || _CR_REST=${_CR_REST% }
 	else
 		_CR_REST=$pre$s
 	fi
@@ -374,22 +402,31 @@ _call_repo_in_work_tree() {
 }
 
 call_repo_dir() {
-	local d t step
+	local d t
 	_call_repo_payload "${1:-}"
 	d=$_CR_CWD
 	if [ -n "$_CR_CMD" ] && _call_repo_cmd_parse "$_CR_CMD" && [ -n "$_CR_STEPS" ]; then
-		t=$d
-		while IFS= read -r step; do
-			[ -n "$step" ] || continue
-			case $step in
-			/*) t=$step ;;
-			*) t="$t/$step" ;;
-			esac
-		done <<<"$_CR_STEPS"
-		# Normalised (`..`, `.`, a trailing /): callers compare it with $PWD.
+		# The steps replayed as the shell takes them, each in its own mode, so
+		# `cd -P link/..` lands where bash lands (CR on #2702), and the answer
+		# comes out normalised: callers compare it with $PWD. A step that
+		# fails leaves the cwd, as the command's own `&&` would.
+		t=$(
+			CDPATH=''
+			cd -- "$d" 2>/dev/null || exit 1
+			# No `case` in here: bash 3.2 misreads a case pattern inside $( ).
+			while IFS= read -r step; do
+				[ -n "$step" ] || continue
+				if [ "${step#P}" != "$step" ]; then
+					cd -P -- "${step#P}" 2>/dev/null || exit 1
+				else
+					cd -- "${step#L}" 2>/dev/null || exit 1
+				fi
+			done <<<"$_CR_STEPS"
+			pwd
+		) || t=""
 		# Only inside a repo: a command that leaves every repo (`cd /tmp && …`)
 		# is still about the one the call starts in — its approvals, its logs.
-		if t=$(CDPATH='' cd -- "$t" 2>/dev/null && pwd) && _call_repo_in_work_tree "$t"; then
+		if [ -n "$t" ] && _call_repo_in_work_tree "$t"; then
 			d=$t
 		fi
 	fi

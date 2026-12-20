@@ -311,7 +311,7 @@ _two_repos() {
 	local c
 	for c in \
 		"git -C $T push -u origin fix/v0.0.1/1-x" \
-		"git -C \"$T\" -c push.default=current push" \
+		"git -C \"$T\" -C . push" \
 		"cd $T && git push -u origin fix/v0.0.1/1-x" \
 		"(cd \"$T\" && git push)" \
 		"cd $T || exit 1"$'\n'"git push"; do
@@ -349,4 +349,23 @@ _two_repos() {
 	_gate 'cd "$X" && git push'
 	[ "$status" -eq 0 ] || return 1
 	[ -z "$output" ]
+}
+
+@test "git --help push is no push, with or without a -C or a cd in front (CR #2702)" {
+	# git reads it as a request for the push manual. Only -C comes off the
+	# command, so --help keeps its meaning and the gate has nothing to judge.
+	_two_repos || return 1
+	local c
+	for c in "git -C $T --help push" "git --help push" "cd $T && git --help push"; do
+		_gate "$c"
+		[ "$status" -eq 0 ] || {
+			echo "refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
+	done
 }

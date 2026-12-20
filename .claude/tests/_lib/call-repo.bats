@@ -262,11 +262,41 @@ EOF
 git -C /r push -u origin HEAD@@git push -u origin HEAD
 cd /r && git push@@git push
 (cd /r && git push)@@git push)
-cd /r && A=1 B="x y" git -C sub -c k=v push@@A=1 B="x y" git push
-X=1 git --no-pager -C /r push@@X=1 git push
+cd /r && A=1 B="x y" git -C sub -c k=v push@@A=1 B="x y" git -c k=v push
+X=1 git --no-pager -C /r push@@X=1 git --no-pager push
+git --help push@@git --help push
+git -C /r --help push@@git --help push
+git -C /r --version@@git --version
+git -C /r -C sub push@@git push
 cd "$X" && git push@@cd "$X" && git push
 git -C "$R" push@@git -C "$R" push
 echo git -C /r push@@echo git -C /r push
 gh pr merge 5@@gh pr merge 5
+EOF
+}
+
+@test "cd -P and git -C resolve a symlink before .. as the shell and git do; a plain cd does not (CR #2702)" {
+	# A/link -> B/sub. Physically A/link/.. is B; logically it is A.
+	ln -s "$B/sub" "$A/link" || return 1
+	local line c want
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		c=${line%%@@*}
+		want=${line#*@@}
+		_on call_repo_dir "$A" "$c"
+		[ "$status" -eq 0 ] || return 1
+		[ "$output" = "$want" ] || {
+			echo "for: $c"
+			echo "got: $output, want: $want"
+			return 1
+		}
+	done <<EOF
+cd -P $A/link/.. && git push@@$B
+cd $A/link/.. && git push@@$A
+cd -L $A/link/.. && git push@@$A
+cd -LP $A/link/.. && git push@@$B
+cd -PL $A/link/.. && git push@@$A
+git -C $A/link/.. status@@$B
+cd $A && git -C link/.. status@@$B
 EOF
 }
