@@ -36,11 +36,13 @@ HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # directory the session started in (_lib/call-repo.sh says why). Without the
 # lib, or when that directory cannot be entered, the hook stays where it was
 # started, as it always did, and says so.
+# (#2697) The cwd the call STARTS in, not the directory its command moves to
+# (`cd /tmp && rm -rf "$X"`): a blocking rule must not be escaped by a cd.
 LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
 if [ -f "$LIB_CALL_REPO" ]; then
 	# shellcheck source=../_lib/call-repo.sh
 	source "$LIB_CALL_REPO"
-	call_repo_enter "$input" || true # it says why on stderr
+	call_repo_enter_cwd "$input" || true # it says why on stderr
 else
 	echo "memory-guard: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
 fi

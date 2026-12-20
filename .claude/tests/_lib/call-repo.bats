@@ -129,3 +129,144 @@ _in() {
 	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A" ]
 }
+
+# --- the command names a directory of its own (#2697) --------------------------
+#
+# `git -C <dir> push` and `cd <dir> && git push` work in <dir> whatever `.cwd`
+# says. The session started in A and the call's cwd is A; every command below
+# names B (or a directory under it), or tries to.
+
+# Run lib function $1 on a Bash payload whose cwd is $2 and command $3, from A.
+_on() {
+	local p
+	p=$(jq -nc --arg d "$2" --arg c "$3" '{cwd:$d, tool_name:"Bash", tool_input:{command:$c}}')
+	run bash -c 'cd "$1" || exit 99; . "$2"; "$3" "$4"' _ "$A" "$LIB" "$1" "$p"
+}
+
+@test "call_repo_dir follows a leading cd and git -C, chained and relative (#2697)" {
+	local line c want
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		c=${line%%@@*}
+		want=${line#*@@}
+		_on call_repo_dir "$A" "$c"
+		[ "$status" -eq 0 ] || return 1
+		[ "$output" = "$want" ] || {
+			echo "for: $c"
+			echo "got: $output, want: $want"
+			return 1
+		}
+	done <<EOF
+git -C $B push -u origin HEAD@@$B
+git -C $B -C sub status@@$B/sub
+GIT_SSH_COMMAND="ssh -v" git -c core.x=y -C $B --no-pager log@@$B
+cd $B && git push@@$B
+cd "$B" && git push@@$B
+cd '$B'; cd sub && make@@$B/sub
+(cd $B && git push)@@$B
+{ cd $B && git push; }@@$B
+cd $B/sub && git -C .. status@@$B
+cd $B || exit 1@@$B
+cd -P $B && ls@@$B
+pushd $B && ls@@$B
+cd $B&&git push@@$B
+EOF
+	# Relative to the call's own cwd, not to where the hook runs.
+	_on call_repo_dir "$B" "cd sub && ls"
+	[ "$output" = "$B/sub" ] || return 1
+	# A leading ~ or \$HOME is the home directory.
+	run env HOME="$B" bash -c 'cd "$1" || exit 99; . "$2"; call_repo_dir "$3"' _ "$A" "$LIB" \
+		"$(jq -nc --arg d "$A" '{cwd:$d, tool_input:{command:"cd ~/sub && ls"}}')"
+	[ "$output" = "$B/sub" ] || return 1
+	run env HOME="$B" bash -c 'cd "$1" || exit 99; . "$2"; call_repo_dir "$3"' _ "$A" "$LIB" \
+		"$(jq -nc --arg d "$A" '{cwd:$d, tool_input:{command:"git -C \"$HOME/sub\" status"}}')"
+	[ "$output" = "$B/sub" ]
+}
+
+@test "call_repo_dir stays at the cwd when the command's directory cannot be read for certain, or is in no repo (#2697)" {
+	# Each of these may work somewhere this lib cannot tell, or nowhere, or
+	# outside every repo: the answer stays the one every hook gave before #2697.
+	local c
+	mkdir -p "$TEST_TMP/norepo"
+	while IFS= read -r c; do
+		[ -n "$c" ] || continue
+		_on call_repo_dir "$A" "$c"
+		[ "$status" -eq 0 ] || return 1
+		[ "$output" = "$A" ] || {
+			echo "moved to '$output' for: $c"
+			return 1
+		}
+	done <<EOF
+cd "\$X" && git push
+cd \$(git rev-parse --show-toplevel) && git push
+cd - && git push
+pushd && git push
+pushd -n $B && git push
+cd $B > /dev/null && git push
+cd $B | cat
+git --git-dir=$B/.git push
+git --work-tree $B status
+GIT_DIR=$B/.git git -C $B push
+git -C "\$B" push
+cd $B/* && ls
+cd $TEST_TMP/gone && git push
+cd $TEST_TMP/norepo && ls
+git -C $TEST_TMP/norepo init
+echo cd $B
+true && cd $B
+x=1 cd $B && git push
+EOF
+}
+
+@test "call_repo_cwd is where the call starts, whatever its command names (#2697)" {
+	_on call_repo_cwd "$A" "cd $B && git -C sub push"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$A" ] || return 1
+	_on call_repo_cwd "$B/sub" "git -C $A push"
+	[ "$output" = "$B/sub" ]
+}
+
+@test "call_repo_root and call_repo_enter follow the command's directory; call_repo_enter_cwd does not (#2697)" {
+	local p
+	_on call_repo_root "$A" "git -C $B/sub status"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$B" ] || return 1
+	p=$(jq -nc --arg d "$A" --arg c "cd $B/sub && make" '{cwd:$d, tool_input:{command:$c}}')
+	run bash -c 'cd "$1" || exit 99; . "$2"; call_repo_enter "$3" && printf "%s|%s" "$PWD" "$CALL_REPO_START_DIR"' _ "$A" "$LIB" "$p"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$B/sub|$A" ] || return 1
+	run bash -c 'cd "$1" || exit 99; . "$2"; call_repo_enter_cwd "$3" && printf "%s" "$PWD"' _ "$A" "$LIB" "$p"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$A" ]
+}
+
+@test "call_repo_toplevel is any directory's repo, outside the caller's git environment (#2697)" {
+	run bash -c 'cd "$1" || exit 99; . "$2"; export GIT_DIR="$1/.git"; call_repo_toplevel "$3" && echo "GIT_DIR=$GIT_DIR"' _ "$A" "$LIB" "$B/sub"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$B"$'\n'"GIT_DIR=$A/.git" ]
+}
+
+@test "call_repo_cmd_rest takes off the directory changes, and leaves a command it cannot read as written (#2697)" {
+	local line c want got
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		c=${line%%@@*}
+		want=${line#*@@}
+		got=$(bash -c '. "$1"; call_repo_cmd_rest "$2"' _ "$LIB" "$c")
+		[ "$got" = "$want" ] || {
+			echo "for: $c"
+			echo "got: [$got], want: [$want]"
+			return 1
+		}
+	done <<'EOF'
+git -C /r push -u origin HEAD@@git push -u origin HEAD
+cd /r && git push@@git push
+(cd /r && git push)@@git push)
+cd /r && A=1 B="x y" git -C sub -c k=v push@@A=1 B="x y" git push
+X=1 git --no-pager -C /r push@@X=1 git push
+cd "$X" && git push@@cd "$X" && git push
+git -C "$R" push@@git -C "$R" push
+echo git -C /r push@@echo git -C /r push
+gh pr merge 5@@gh pr merge 5
+EOF
+}

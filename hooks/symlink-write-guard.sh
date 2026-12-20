@@ -166,12 +166,15 @@ FILE_PATH=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.file_path // .tool_input
 # The call's directory, from the one shared resolver (#2668, _lib/call-repo.sh):
 # the payload's cwd when it names a directory, else where the hook runs. This
 # guard never enters it — every path below is resolved against $CWD explicitly.
+# (#2697) The cwd the call STARTS in (call_repo_cwd), not the directory its
+# command moves to: the tokenizer follows every cd in the command from here
+# itself, and would otherwise apply them twice.
 LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
 [ -f "$LIB_CALL_REPO" ] ||
 	hook_deny "symlink-write-guard" "$LIB_CALL_REPO is missing — this guard cannot tell which directory the call writes from; failing closed"
 # shellcheck source=../_lib/call-repo.sh
 source "$LIB_CALL_REPO"
-CWD=$(call_repo_dir "$PAYLOAD")
+CWD=$(call_repo_cwd "$PAYLOAD")
 
 _nl=$'\n'
 # The tokenizer's G record marks an expansion it cannot evaluate ($name,
@@ -454,11 +457,15 @@ fi
 
 [ -n "$(printf '%s%s' "$TARGETS" "$PATTERNS" | tr -d '[:space:]')" ] || exit 0
 
-# Through call_repo_root, not `git -C "$CWD"`: git reads an inherited GIT_DIR or
-# GIT_WORK_TREE before -C, so a work tree of /usr inherited from the session
-# made /usr/bin "inside this repo" and Rule B let a write into it through.
-# call_repo_root clears them when the call works somewhere else (#2668).
-REPO_ROOT=$(call_repo_root "$PAYLOAD") || REPO_ROOT=""
+# Through call_repo_toplevel, not `git -C "$CWD"`: git reads an inherited
+# GIT_DIR or GIT_WORK_TREE before -C, so a work tree of /usr inherited from the
+# session made /usr/bin "inside this repo" and Rule B let a write into it
+# through. call_repo_toplevel clears them when the call works somewhere else
+# (#2668). (#2697) The repo of $CWD, where the call starts, not of the
+# directory its command moves to: Homebrew's prefix is a git checkout, so
+# judged by the target, `cd /opt/homebrew && … > bin/brew` would be a write
+# "inside this repo", and Rule B would let through the clobber it exists for.
+REPO_ROOT=$(call_repo_toplevel "$CWD") || REPO_ROOT=""
 
 _BYPASS_HINT='Bypass (audit-logged to .claude/logs/pipeline-skip.jsonl):
   SYMLINK_WRITE_GUARD_SKIP=1 SYMLINK_WRITE_GUARD_SKIP_REASON="why" <command>'

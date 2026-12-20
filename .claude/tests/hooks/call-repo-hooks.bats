@@ -318,3 +318,86 @@ _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A/.claude/.session-state/task-queue" ]
 }
+
+# --- the command names the repo it works in (#2697) ------------------------------
+#
+# Here the call STARTS where the session did — process cwd and payload .cwd are
+# both A — but the command itself works in B: `cd "$B" && …` or `git -C "$B" …`.
+# Every gate that asks "which repo does this command act on?" must judge B, the
+# way the tests above judge the payload's cwd. Until #2697 each judged A.
+
+# Run hook $1 from A with payload $2, its .cwd A as well. $3: env assignments.
+_run_in_a() {
+	local p
+	p=$(printf '%s' "$2" | jq -c --arg c "$A" '. + {cwd: $c, session_id: "sess-1", transcript_path: "/nonexistent"}') || return 1
+	: >"$CALLS"
+	# shellcheck disable=SC2086
+	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+		CLAUDE_PROJECT_DIR="$A" SHIP_CYCLE_POST_COMMIT_SKIP=1 ${3:-} \
+		bash -c 'cd "$1" && bash "$2" <<<"$3"' _ "$A" "$PLUGIN/hooks/$1" "$p"
+}
+
+# One row per gate: hook@@expected status@@expected output (- for none)@@the
+# command it gates, which each test prefixes with the directory change.
+_GATES_ON_B='lint-gate-bash.sh@@0@@-@@git commit -m x
+phase0.5-before-cr.sh@@0@@phase0.5-before-cr: Phase 0.5 log not found@@coderabbit review --plain
+phase0.5-before-phase1.sh@@0@@phase0.5-before-phase1: Phase 0.5 log not found@@.claude/hooks/phase1-launcher.sh
+phase1-before-cr.sh@@0@@phase1-before-cr: .claude/hooks/list-phase1-agents.sh missing@@coderabbit review --plain
+pre-merge-cr-comments-gate.sh@@0@@PR #5 has UNADDRESSED CodeRabbit findings — merge refused@@gh pr merge 5 --squash
+ship-cycle-director-gate.sh@@0@@phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation@@git push -u origin HEAD
+ship-cycle-guard.sh@@0@@-@@gh pr merge 5 --squash
+test-sh-scope-nudge.sh@@0@@BLOCKED: bare `scripts/test.sh` runs all@@scripts/test.sh
+skip-env-approval-gate.sh@@2@@BLOCKED by skip-env-approval-gate@@LINT_GATE_SKIP=1 git commit -m x'
+
+_each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" && `
+	local row hook want_status want_out cmd
+	while IFS= read -r row; do
+		[ -n "$row" ] || continue
+		hook=${row%%@@*}
+		row=${row#*@@}
+		want_status=${row%%@@*}
+		row=${row#*@@}
+		want_out=${row%%@@*}
+		cmd=${row#*@@}
+		_run_in_a "$hook" "$(_bash_pre "$1$cmd")"
+		_resolved_only_in_b "$want_status" "$want_out" || {
+			echo "hook: $hook, command: $1$cmd"
+			return 1
+		}
+	done <<<"$_GATES_ON_B"
+}
+
+@test "every gate that judges the repo a command acts on judges the one its leading cd names (#2697)" {
+	_each_gate_on_b "cd \"$B\" && " || return 1
+	# The approval the skip gate asks for lives in B too.
+	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/" || return 1
+	[ ! -e "$A/.claude/.session-state/skip-approvals" ]
+}
+
+@test "...and the one a leading subshell's cd names (#2697)" {
+	_each_gate_on_b "(cd \"$B\" && "
+}
+
+@test "a push or a commit that names its repo with git -C is judged in that repo (#2697)" {
+	_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "git -C \"$B\" push -u origin HEAD")"
+	_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || return 1
+	_run_in_a skip-env-approval-gate.sh "$(_bash_pre "LINT_GATE_SKIP=1 git -C \"$B\" commit -m x")"
+	_resolved_only_in_b 2 'BLOCKED by skip-env-approval-gate' || return 1
+	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/"
+}
+
+@test "a cd in the command does not move the policy hooks off the repo the call starts in (#2697)" {
+	# memory-guard's blocking rules and recreate-baseline-gate's health baseline
+	# belong to where the call starts: a cd prefix must not escape them. A has
+	# the rule and no baseline; B has a baseline and no rule.
+	mkdir -p "$A/.claude/hooks" "$B/.claude/logs/health-check"
+	printf '{"rules":[{"id":"t2697","tool":"Bash","pattern":"forbidden-thing","message":"no","block":true}]}\n' \
+		>"$A/.claude/hooks/memory-guard.rules.json"
+	: >"$B/.claude/logs/health-check/baseline.txt"
+	_run_in_a memory-guard.sh "$(_bash_pre "cd \"$B\" && echo forbidden-thing")"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains '"permissionDecision":"deny"' || return 1
+	assert_output_contains "t2697" || return 1
+	_run_in_a recreate-baseline-gate.sh "$(_bash_pre "cd \"$B\" && docker compose up -d --force-recreate grafana")"
+	assert_output_contains 'without recent health-check baseline'
+}

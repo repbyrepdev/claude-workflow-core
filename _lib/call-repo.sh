@@ -24,12 +24,50 @@
 # resolves it the same way, as _lib/review-base.sh is the one place the review
 # base is resolved.
 #
+# THE COMMAND NAMES ITS OWN DIRECTORY TOO (#2697). `git -C /other/repo push`
+# and `cd /other/repo && git push` work in /other/repo whatever `.cwd` says:
+# judged by `.cwd` alone, such a push was weighed against the session repo's
+# review cycle while the repo it pushed had none. So call_repo_dir starts at
+# `.cwd` and then follows what the command does before anything else:
+#   - leading `cd <dir>` / `pushd <dir>` segments, each ended by `&&`, `;`, a
+#     newline or `|| exit` / `|| return`, inside a leading `(` or `{ ` too;
+#   - then the first command's `-C <dir>` options when it is git, after any
+#     leading assignments, each `-C` relative to the one before, as git does.
+# Only what this lib can read for certain counts: a literal word, quoted or
+# not, a leading `~`, `~/`, `$HOME` or `${HOME}`. A target with any other
+# expansion (`cd "$X"`), `cd -`, a bare `pushd`, a redirection after the cd,
+# `--git-dir` / `--work-tree`, or a GIT_DIR-style assignment before git (git
+# then ignores the directory for the repo) leaves the answer at `.cwd`, as
+# before this change. So does a target that is no directory: a `cd` that fails
+# runs nothing after `&&`, and after `;` the rest runs where it started. And so
+# does one in no git repository: a command that leaves every repo (`cd /tmp &&
+# …`) is still about the one it starts in, where its approvals and logs live.
+#
+# WHICH ONE A HOOK WANTS. call_repo_dir (and _enter, _root) answers "which repo
+# does this command act on?", which is what the workflow gates ask: lint
+# before a commit, the review cycle before a push, the PR a merge merges, where
+# a skip approval lives. A hook whose POLICY must not move with the command
+# reads call_repo_cwd instead, or a `cd` prefix would escape it:
+#   - memory-guard applies the session repo's blocking rules (`rm -rf $X`):
+#     `cd /tmp && rm -rf "$X"` must meet the rules of the repo the call
+#     started in, not those of /tmp, which has none;
+#   - recreate-baseline-gate asks for a health baseline: `cd /tmp && docker
+#     compose -f <stack> up --force-recreate` recreates the same stack;
+#   - symlink-write-guard follows every cd in the command itself, from the
+#     directory the call starts in, and exempts writes inside "this repo" from
+#     its PATH-directory rule: judged by the target, `cd /opt/homebrew && … >
+#     bin/brew` would be a write inside Homebrew's own git checkout.
+#
 # API (each takes the hook's raw payload JSON as $1):
-#   call_repo_dir <payload>    echo the call's directory: the payload's `.cwd`
-#                              when it names an existing directory, else $PWD
-#                              (no payload, no `.cwd`, or one that is gone —
-#                              then the hook's own directory is all there is,
-#                              exactly as before this lib). Always rc 0.
+#   call_repo_cwd <payload>    echo the directory the call STARTS in: the
+#                              payload's `.cwd` when it names an existing
+#                              directory, else $PWD (no payload, no `.cwd`, or
+#                              one that is gone — then the hook's own directory
+#                              is all there is, exactly as before this lib).
+#                              Always rc 0.
+#   call_repo_dir <payload>    echo the directory the call WORKS in:
+#                              call_repo_cwd, moved by the directories the
+#                              command names (see above). Always rc 0.
 #   call_repo_enter <payload>  cd into call_repo_dir, so everything after it —
 #                              `git rev-parse`, a relative `.claude/` path, `gh`
 #                              without -R, and the libs that resolve the repo
@@ -40,9 +78,20 @@
 #                              caller picks its own fail-open or fail-closed.
 #                              Once it has moved, it also clears git's
 #                              repo-local variables (call_repo_clear_git_env).
+#   call_repo_enter_cwd <payload>  the same, into call_repo_cwd.
 #   call_repo_root <payload>   echo the git top level of call_repo_dir; rc 1
 #                              outside a repo. Leaves the caller's environment
 #                              alone.
+#   call_repo_toplevel <dir>   the same for any directory (call_repo_root is
+#                              this on call_repo_dir).
+#   call_repo_cmd_rest <command>  echo the command without the directory
+#                              changes call_repo_dir follows: its leading
+#                              cd / pushd segments and openers go, and so do
+#                              the git command's global options (`git -C x -c
+#                              k=v push` → `git push`), leading assignments
+#                              kept. Unchanged when they cannot all be read.
+#                              For a gate that knows a command by how it
+#                              starts (ship-cycle-director-gate). Always rc 0.
 #   call_repo_clear_git_env    unset git's repo-local variables (GIT_DIR,
 #                              GIT_WORK_TREE, …), for a hook that enters the
 #                              call's directory by its own rule instead of
@@ -57,34 +106,294 @@
 #                              the session's readers get). Falls back to the
 #                              directory itself outside a repo. Always rc 0.
 #
-# SESSION STATE STAYS PUT. Two queues belong to the session, not to whichever
+# SESSION STATE STAYS PUT. Some state belongs to the session, not to whichever
 # repo a call happens to work in: the hook-ack queue (_lib/hook-ack.sh, read
-# by stale-state-gate.sh and cleared by hook-ack-clear.sh) and the task queue
-# (_lib/task-queue.sh). Both resolve their directory through
+# by stale-state-gate.sh and cleared by hook-ack-clear.sh), the task queue
+# (_lib/task-queue.sh) and the claims on skip approvals
+# (_lib/skip-approval.sh). They resolve their directory through
 # call_repo_session_root, so a hook that entered the call's repo still writes
 # them where their readers — which never move — look. Following the call
 # instead would split one session's queue across every repo it touched.
 #
 # NOT FOR: SessionStart hooks (their `.cwd` is the start directory itself), and
 # hooks that must judge the START checkout on purpose — ship-cycle-guard.sh
-# reads `.cwd` itself so a call outside a pipeline branch cannot opt out of its
-# gate by changing directory.
+# reads the call's directory itself so a call outside a pipeline branch cannot
+# opt out of its gate by changing directory.
 #
-# Requires jq. Without it `.cwd` cannot be read, and call_repo_dir falls back
-# to $PWD: the same answer every hook gave before.
+# Requires jq. Without it the payload cannot be read, and both directories
+# fall back to $PWD: the same answer every hook gave before.
 
-call_repo_dir() {
-	local d=""
+# _call_repo_payload <payload>: the payload's `.cwd` into _CR_CWD (a directory
+# that exists, else $PWD) and its `.tool_input.command` into _CR_CMD (empty
+# when it has none). One jq for both.
+_call_repo_payload() {
+	local out="" d=""
+	_CR_CWD=$PWD
+	_CR_CMD=""
 	if [ -n "${1:-}" ] && command -v jq >/dev/null 2>&1; then
 		# A `.cwd` holding a newline is refused while it is still JSON: `$( )`
 		# drops a TRAILING newline, which would turn it into another path.
-		d=$(printf '%s' "$1" | jq -r '.cwd // empty | if type == "string" and (test("\n") | not) then . else empty end' 2>/dev/null) || d=""
+		# The `x` keeps a command's trailing newlines from being cut, so the
+		# first line is always the cwd.
+		out=$(printf '%s' "$1" | jq -r '(.cwd // "" | if type == "string" and (test("\n") | not) then . else "" end),
+			(.tool_input.command // "" | if type == "string" then . else "" end), "x"' 2>/dev/null) || out=""
+	fi
+	if [ -n "$out" ]; then
+		d=${out%%$'\n'*}
+		out=${out#*$'\n'}
+		out=${out%$'\n'x}
+		_CR_CMD=$out
 	fi
 	if [ -n "$d" ] && [ -d "$d" ]; then
-		printf '%s\n' "$d"
-	else
-		printf '%s\n' "$PWD"
+		_CR_CWD=$d
 	fi
+}
+
+call_repo_cwd() {
+	_call_repo_payload "${1:-}"
+	printf '%s\n' "$_CR_CWD"
+}
+
+# _call_repo_word_value <raw word>: the word's value into _CR_VALUE, quotes
+# removed. rc 1 when it may expand to something else (a $ other than a leading
+# $HOME, a backtick, a glob or brace character, ~user) or is not closed.
+_call_repo_word_value() {
+	local w=$1 v="" seg c homed=0
+	# A leading home reference: ~ or ~/…, $HOME or ${HOME}, bare or opening a
+	# "…" string. Nothing else that starts with ~ or $ is read, nor a word that
+	# starts a comment.
+	case $w in
+	\~ | \~/*) homed=1 w=${w:1} ;;
+	'${HOME}'*) homed=1 w=${w:7} ;;
+	'"${HOME}'*) homed=1 w="\"${w:8}" ;;
+	'$HOME'*)
+		# $HOMEDIR is another variable.
+		case ${w:5:1} in [A-Za-z0-9_]) return 1 ;; esac
+		homed=1 w=${w:5}
+		;;
+	'"$HOME'*)
+		case ${w:6:1} in [A-Za-z0-9_]) return 1 ;; esac
+		homed=1 w="\"${w:6}"
+		;;
+	\~* | \#*) return 1 ;;
+	esac
+	if [ "$homed" = 1 ]; then
+		[ -n "${HOME:-}" ] || return 1
+		v=$HOME
+	fi
+	while [ -n "$w" ]; do
+		case $w in
+		"'"*)
+			seg=${w:1}
+			case $seg in *"'"*) ;; *) return 1 ;; esac
+			v=$v${seg%%\'*}
+			w=${seg#*\'}
+			;;
+		'"'*)
+			# Inside "…" only \$ \` \" and \\ are escapes; any other $ or `
+			# expands, so the word is not read.
+			w=${w:1}
+			while :; do
+				[ -n "$w" ] || return 1
+				c=${w:0:1}
+				case $c in
+				'"')
+					w=${w:1}
+					break
+					;;
+				'$' | '`') return 1 ;;
+				\\)
+					case ${w:1:1} in
+					'$' | '`' | '"' | \\) v=$v${w:1:1} w=${w:2} ;;
+					*) v=$v$c w=${w:1} ;;
+					esac
+					;;
+				*) v=$v$c w=${w:1} ;;
+				esac
+			done
+			;;
+		\\*)
+			[ "${#w}" -ge 2 ] || return 1
+			v=$v${w:1:1}
+			w=${w:2}
+			;;
+		*)
+			seg=${w%%[\'\"\\]*}
+			case $seg in
+			*'$'* | *'`'* | *[*?[]* | *'{'* | *'}'*) return 1 ;;
+			esac
+			v=$v$seg
+			w=${w:${#seg}}
+			;;
+		esac
+	done
+	case $v in *$'\n'*) return 1 ;; esac
+	_CR_VALUE=$v
+}
+
+# _call_repo_cmd_parse <command>: the directory changes the command makes
+# before it does anything else. Sets _CR_STEPS (one directory per line, each
+# relative to the one before) and _CR_REST (call_repo_cmd_rest's answer).
+# rc 1 when one of them cannot be read for certain.
+_call_repo_cmd_parse() {
+	local s=$1 q="'" nl=$'\n' re_word re_assign re_or_exit raw pre="" name git_env=0 verb
+	_CR_STEPS=""
+	_CR_REST=$1
+	re_or_exit="^[|][|][	 ]*(exit|return)([	 ]+[0-9]+)?[	 ]*(\$|;|&&|${nl})"
+	# One shell word, by extent only: '…', "…" with backslash escapes, a
+	# backslash pair, or a run of characters that end no word. Its value is
+	# read separately (_call_repo_word_value), which refuses what expands.
+	re_word="^(${q}[^${q}]*${q}|\"([^\"\\\\]|\\\\.)*\"|\\\\.|[^][:space:]${q}\"\\\\;&|()<>])+"
+	re_assign="^([A-Za-z_][A-Za-z0-9_]*)=(${q}[^${q}]*${q}|\"([^\"\\\\]|\\\\.)*\"|\\\\.|[^][:space:]${q}\"\\\\;&|()<>])*[[:space:]]+"
+	while :; do
+		s=${s#"${s%%[![:space:]]*}"}
+		case $s in
+		'('*)
+			s=${s:1}
+			continue
+			;;
+		'{ '* | "{${nl}"* | '{	'*)
+			s=${s:1}
+			continue
+			;;
+		esac
+		[[ $s =~ ^(cd|pushd)([[:space:]]|$) ]] || break
+		verb=${BASH_REMATCH[1]}
+		s=${s:${#verb}}
+		# Blanks only: a newline right after the verb ends a bare cd.
+		s=${s#"${s%%[!	 ]*}"}
+		# cd's own options (-L, -P, -e, -@) leave the target where it was;
+		# pushd -n does not move at all, so no pushd option is read.
+		while [[ $s =~ ^-[LPe@]+([	 ]+|$) ]]; do
+			[ "$verb" = cd ] || return 1
+			s=${s:${#BASH_REMATCH[0]}}
+		done
+		if [[ $s =~ ^--([	 ]+|$) ]]; then
+			s=${s:${#BASH_REMATCH[0]}}
+		fi
+		case $s in
+		'' | '&&'* | ';'* | '||'* | "$nl"*)
+			# A bare cd goes home; a bare pushd swaps directories.
+			[ "$verb" = cd ] && [ -n "${HOME:-}" ] || return 1
+			_CR_STEPS=$_CR_STEPS$HOME$nl
+			;;
+		*)
+			[[ $s =~ $re_word ]] || return 1
+			raw=${BASH_REMATCH[0]}
+			[ "$raw" != "-" ] || return 1
+			_call_repo_word_value "$raw" || return 1
+			[ -n "$_CR_VALUE" ] || return 1
+			_CR_STEPS=$_CR_STEPS$_CR_VALUE$nl
+			s=${s:${#raw}}
+			;;
+		esac
+		# What ends the segment: && ; a newline, or the end; `|| exit` and
+		# `|| return` (with a status) before one of those. Anything else (a
+		# redirection, a pipe, &) is not read.
+		s=${s#"${s%%[!	 ]*}"}
+		if [[ $s =~ $re_or_exit ]]; then
+			s=${s:${#BASH_REMATCH[0]}}
+			continue
+		fi
+		case $s in
+		'') break ;;
+		'&&'*) s=${s:2} ;;
+		';'* | "$nl"*) s=${s:1} ;;
+		*) return 1 ;;
+		esac
+	done
+	# The first command's leading assignments: skipped, never read. One that
+	# points git elsewhere makes the directory moot for the repo.
+	while [[ $s =~ $re_assign ]]; do
+		name=${BASH_REMATCH[1]}
+		case $name in
+		GIT_DIR | GIT_WORK_TREE | GIT_COMMON_DIR | GIT_INDEX_FILE | GIT_OBJECT_DIRECTORY | GIT_NAMESPACE) git_env=1 ;;
+		esac
+		pre=$pre${BASH_REMATCH[0]}
+		s=${s:${#BASH_REMATCH[0]}}
+	done
+	if [[ $s =~ ^git([[:space:]]+|$) ]]; then
+		[ "$git_env" = 0 ] || return 1
+		s=${s:${#BASH_REMATCH[0]}}
+		while :; do
+			case $s in
+			-C[[:space:]]*)
+				s=${s:2}
+				s=${s#"${s%%[![:space:]]*}"}
+				[[ $s =~ $re_word ]] || return 1
+				raw=${BASH_REMATCH[0]}
+				_call_repo_word_value "$raw" || return 1
+				# git -C "" stays where it is.
+				[ -z "$_CR_VALUE" ] || _CR_STEPS=$_CR_STEPS$_CR_VALUE$nl
+				s=${s:${#raw}}
+				;;
+			--git-dir* | --work-tree*) return 1 ;;
+			-c[[:space:]]* | --config-env[[:space:]]* | --namespace[[:space:]]* | --super-prefix[[:space:]]*)
+				# An option with its argument as the next word.
+				s=${s#*[[:space:]]}
+				s=${s#"${s%%[![:space:]]*}"}
+				[[ $s =~ $re_word ]] || return 1
+				s=${s:${#BASH_REMATCH[0]}}
+				;;
+			-*)
+				[[ $s =~ $re_word ]] || return 1
+				s=${s:${#BASH_REMATCH[0]}}
+				;;
+			*) break ;;
+			esac
+			s=${s#"${s%%[![:space:]]*}"}
+		done
+		_CR_REST="${pre}git $s"
+	else
+		_CR_REST=$pre$s
+	fi
+	return 0
+}
+
+call_repo_cmd_rest() {
+	if _call_repo_cmd_parse "${1:-}"; then
+		printf '%s\n' "$_CR_REST"
+	else
+		printf '%s\n' "${1:-}"
+	fi
+}
+
+# _call_repo_in_work_tree <absolute dir>: is it inside a git work tree? Found
+# the way git discovers one, a `.git` in it or above it, with no fork, and no
+# inherited GIT_DIR to answer for it.
+_call_repo_in_work_tree() {
+	local p=$1
+	while :; do
+		[ -e "$p/.git" ] && return 0
+		case $p in
+		/ | '') return 1 ;;
+		esac
+		p=${p%/*}
+		[ -n "$p" ] || p=/
+	done
+}
+
+call_repo_dir() {
+	local d t step
+	_call_repo_payload "${1:-}"
+	d=$_CR_CWD
+	if [ -n "$_CR_CMD" ] && _call_repo_cmd_parse "$_CR_CMD" && [ -n "$_CR_STEPS" ]; then
+		t=$d
+		while IFS= read -r step; do
+			[ -n "$step" ] || continue
+			case $step in
+			/*) t=$step ;;
+			*) t="$t/$step" ;;
+			esac
+		done <<<"$_CR_STEPS"
+		# Normalised (`..`, `.`, a trailing /): callers compare it with $PWD.
+		# Only inside a repo: a command that leaves every repo (`cd /tmp && …`)
+		# is still about the one the call starts in — its approvals, its logs.
+		if t=$(CDPATH='' cd -- "$t" 2>/dev/null && pwd) && _call_repo_in_work_tree "$t"; then
+			d=$t
+		fi
+	fi
+	printf '%s\n' "$d"
 }
 
 # Git applies GIT_DIR, GIT_WORK_TREE and its other repo-local variables BEFORE
@@ -102,12 +411,12 @@ call_repo_clear_git_env() {
 	done
 }
 
-call_repo_enter() {
-	local d
+# _call_repo_enter_dir <dir>: call_repo_enter's move, into any directory.
+_call_repo_enter_dir() {
+	local d=$1
 	# Recorded before any move, and only once: a second call must not
 	# overwrite the start directory with the call's.
 	[ -n "${CALL_REPO_START_DIR:-}" ] || CALL_REPO_START_DIR=$PWD
-	d=$(call_repo_dir "${1:-}")
 	[ "$d" = "$PWD" ] && return 0
 	# The session root, resolved BEFORE the move and the clear below. The
 	# readers of session state (stale-state-gate, hook-ack-clear) never move
@@ -121,13 +430,24 @@ call_repo_enter() {
 	call_repo_clear_git_env
 }
 
-call_repo_root() {
-	local d
-	d=$(call_repo_dir "${1:-}")
+call_repo_enter() {
+	_call_repo_enter_dir "$(call_repo_dir "${1:-}")"
+}
+
+call_repo_enter_cwd() {
+	_call_repo_enter_dir "$(call_repo_cwd "${1:-}")"
+}
+
+call_repo_toplevel() {
+	local d=${1:-$PWD}
 	(
 		[ "$d" = "$PWD" ] || call_repo_clear_git_env
 		git -C "$d" rev-parse --show-toplevel 2>/dev/null
 	)
+}
+
+call_repo_root() {
+	call_repo_toplevel "$(call_repo_dir "${1:-}")"
 }
 
 call_repo_session_root() {
