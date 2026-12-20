@@ -201,23 +201,25 @@ _cr_epoch() {
 # second. Every attempt is recorded in .claude/logs/cr-resume-fired.jsonl,
 # naming the post that failed if one did. It acts once per watch, and any
 # pause notice marks CodeRabbit as engaged on the PR, which rules out exit 3.
-# Fail-soft: rc 0 always; a failure is a warning and the watch goes on.
+# Fail-soft for the watch: rc 0 when it read the PR's comments (paused or
+# not), 1 when it could not, with a warning. The exit-3 check reads that 1
+# as "no answer" and keeps waiting.
 _cr_handle_pause() {
 	local comments pause_ts resume_ts head head_sha branch head_ts head_epoch pause_epoch queued
 	local need_review=0 resume_rc=0 review_rc=0 review_posted=0 post_rc status=ok resume_json=null log
 	if ! _cr_resolve_nwo; then
 		_cr_warn_once pause-nwo "cannot check PR #$PR for a review pause: gh repo view failed"
-		return 0
+		return 1
 	fi
 	if ! comments=$(_cr_comments); then
 		_cr_warn_once pause-comments "cannot check PR #$PR for a review pause: its comments could not be read"
-		return 0
+		return 1
 	fi
 	pause_ts=$(printf '%s' "$comments" | jq -r "$CR_JQ_DEFS"'
 		[.[] | select(cr and ((.body // "") | contains("Reviews paused")))]
 		| sort_by(at) | last | if . == null then "" else at end' 2>/dev/null) || {
 		_cr_warn_once pause-parse "cannot check PR #$PR for a review pause: its comments did not parse"
-		return 0
+		return 1
 	}
 	[ -n "$pause_ts" ] || return 0
 	CR_ENGAGED=1
@@ -537,7 +539,7 @@ while :; do
 			# #2700: an absent row is also what a paused PR looks like.
 			ABSENT_POLLS=$((ABSENT_POLLS + 1))
 			if [ $((ABSENT_POLLS % 3)) -eq 1 ]; then
-				_cr_handle_pause
+				_cr_handle_pause || true
 			fi
 			if [ "$ABSENT_WITH_OTHERS" = "$ABSENT_WARN_THRESHOLD" ] && [ -z "$CR_ENGAGED" ]; then
 				scm_warn "CodeRabbit row absent from gh checks for $ABSENT_WITH_OTHERS consecutive polls — is coderabbitai installed on this repo?"
@@ -550,9 +552,15 @@ while :; do
 		# nor on a PR CodeRabbit paused (#2700): its notice shows CR reviews it.
 		if [ "$ABSENT_WITH_OTHERS" -ge "$ABSENT_WARN_THRESHOLD" ] && [ -z "$CR_ENGAGED" ] &&
 			[ "$CR_REQUIRED" = no ] && _other_checks_terminal "$RAW"; then
-			echo "[${ELAPSED}s] CodeRabbit: absent + not a required check + all other checks terminal → not applicable (PR paths outside .coderabbit.yaml auto_review). Treating as terminal; force '@coderabbitai review' if a review is desired."
-			scm_log cr-watch "$(printf '{"pr":%s,"outcome":"not-applicable-path-filtered","elapsed":%s}' "$PR" "$ELAPSED")"
-			exit 3
+			# The pause check above runs on one absent poll in three, so a notice
+			# posted since then, or a read that failed, would let this exit skip a
+			# paused review. Read again, and exit only when a read that worked
+			# found no pause.
+			if _cr_handle_pause && [ -z "$CR_ENGAGED" ]; then
+				echo "[${ELAPSED}s] CodeRabbit: absent + not a required check + all other checks terminal → not applicable (PR paths outside .coderabbit.yaml auto_review). Treating as terminal; force '@coderabbitai review' if a review is desired."
+				scm_log cr-watch "$(printf '{"pr":%s,"outcome":"not-applicable-path-filtered","elapsed":%s}' "$PR" "$ELAPSED")"
+				exit 3
+			fi
 		fi
 		echo "[${ELAPSED}s] CodeRabbit: ${STATE:-not-started} (poll again in ${INTERVAL}s)"
 		sleep "$INTERVAL"

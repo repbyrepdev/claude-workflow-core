@@ -315,7 +315,14 @@ case "$1 $2" in
 	case "$2" in
 	*/branches/*/protection) _serve '{"required_status_checks":{"contexts":[],"checks":[]}}' ;;
 	*/branches/*) _serve "{\"protected\":${FAKE_PROTECTED:-false}}" ;;
-	*/issues/*/comments*) cat "$FAKE_COMMENTS" ;;
+	*/issues/*/comments*)
+		# The Nth comments read (this call is already in the log): reads after
+		# FAKE_COMMENTS_FAIL_AFTER fail, and reads after the first serve
+		# FAKE_COMMENTS_LATE when it is set.
+		n=$(grep -c 'issues/.*/comments' "$FAKE_GH_LOG")
+		[ "${FAKE_COMMENTS_FAIL_AFTER:-0}" -gt 0 ] && [ "$n" -gt "$FAKE_COMMENTS_FAIL_AFTER" ] && exit 1
+		if [ -n "${FAKE_COMMENTS_LATE:-}" ] && [ "$n" -gt 1 ]; then cat "$FAKE_COMMENTS_LATE"; else cat "$FAKE_COMMENTS"; fi
+		;;
 	*/check-runs*)
 		[ "${FAKE_RUNS_FAIL:-0}" = 1 ] && exit 1
 		_serve "$(cat "$FAKE_RUNS")"
@@ -360,7 +367,8 @@ _watch() { # $1 = --timeout seconds
 	run env FAKE_GH_LOG="$FAKE_GH_LOG" FAKE_POSTS="$FAKE_POSTS" FAKE_COMMENTS="$FAKE_COMMENTS" \
 		FAKE_RUNS="$FAKE_RUNS" FAKE_HEAD="$FAKE_HEAD" FAKE_HEAD_DATE="$FAKE_HEAD_DATE" \
 		FAKE_CHECKS="$FAKE_CHECKS" FAIL_REVIEW_POST="${FAIL_REVIEW_POST:-0}" \
-		FAKE_RUNS_FAIL="${FAKE_RUNS_FAIL:-0}" PATH="$TEST_TMP/fakebin:$PATH" \
+		FAKE_RUNS_FAIL="${FAKE_RUNS_FAIL:-0}" FAKE_COMMENTS_LATE="${FAKE_COMMENTS_LATE:-}" \
+		FAKE_COMMENTS_FAIL_AFTER="${FAKE_COMMENTS_FAIL_AFTER:-0}" PATH="$TEST_TMP/fakebin:$PATH" \
 		bash -c 'cd "$1" && shift && exec bash "$@"' _ "$TEST_TMP/repo" "$SCRIPT" 999 --interval 1 --timeout "$1"
 }
 
@@ -397,6 +405,37 @@ _posts() { cat "$FAKE_POSTS"; }
 	}
 	grep -q '"review_posted":true' "$AUDIT" || return 1
 	grep -q '"source":"watch-until-done"' "$AUDIT"
+}
+
+@test "paused after the first check: exit 3 reads again and waits (#2702)" {
+	# The pause check runs on absent polls 1, 4, 7 and exit 3 is due on poll
+	# 3, so a notice that appears after poll 1 must still be seen before it.
+	_cr_fixture || return 1
+	FAKE_COMMENTS_LATE="$TEST_TMP/comments-late.json"
+	_comment 'coderabbitai[bot]' "$(_iso -86400)" "$(_iso -120)" "$PAUSE_BODY" | _page >"$FAKE_COMMENTS_LATE"
+	FAKE_HEAD_DATE=$(_iso -600)
+	_watch 5
+	[ "$status" -eq 2 ] || {
+		echo "status $status, want the timeout: $output"
+		return 1
+	}
+	assert_output_lacks "not applicable" || return 1
+	[ "$(_posts)" = '@coderabbitai resume' ] || {
+		echo "posts: $(_posts)"
+		return 1
+	}
+}
+
+@test "a pause check that cannot read the comments never allows exit 3 (#2702)" {
+	_cr_fixture || return 1
+	FAKE_COMMENTS_FAIL_AFTER=1
+	_watch 5
+	[ "$status" -eq 2 ] || {
+		echo "status $status, want the timeout: $output"
+		return 1
+	}
+	assert_output_lacks "not applicable" || return 1
+	assert_output_contains "its comments could not be read"
 }
 
 @test "paused: head committed before the pause → resume only, the banned review stays unposted (#2571)" {

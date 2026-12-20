@@ -6,15 +6,14 @@ set -u
 # exits 0 if clean, 1 if any drift.
 #
 # SSOT: .github/commit-template.yml (schema, types, max-length, anti-patterns,
-# body-required-for). Shared between:
-#   .claude/skills/git-commit/run.sh        — pre-commit fail-closed for
-#                                             Copilot drafts (rc != 0 → rc=4)
-#   .claude/hooks/post-commit-template-lint.sh — post-commit warn-only
+# body-required-for). Called by .claude/skills/git-commit/run.sh before it
+# commits: fail-closed for Copilot drafts (rc != 0 → rc=4), warn-only for a
+# message the caller supplied.
 #
 # Why factored out: PR #743 r2 CR finding flagged that the wrapper's inline
 # preflight only enforced subject-length / type-prefix / Co-Authored-By, so
 # a Copilot draft with `feat:` + missing WHY body would pass preflight then
-# get caught only post-commit. SSOT-first: one validator, two callers.
+# get caught only post-commit. SSOT-first: one validator.
 #
 # Usage:
 #   echo "<message>" | .claude/scripts/commit/validate-message.sh
@@ -79,7 +78,7 @@ REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 TEMPLATE="$REPO_ROOT/.github/commit-template.yml"
 
 # Schema extraction — yq when available, hardcoded defaults otherwise.
-# Mirrors post-commit-template-lint.sh fallback for portability.
+# The defaults keep it working where yq is missing.
 # CR-in-CI #743 r3 major: fail hard on parse errors. Prior `2>/dev/null`
 # silently swallowed yq stderr + ignored exit codes — a malformed
 # .github/commit-template.yml (e.g., during a refactor) would degrade the
@@ -152,7 +151,7 @@ fi
 # CR-in-CI #743 r3 major: hard-fail on yq parse error (was silently
 # swallowed). Also fix yq syntax: prior `.regex // .pattern // empty` is
 # INVALID yq — Go yq treats `empty` as a yaml-path lexer token, not a jq
-# builtin. The bug existed in post-commit-template-lint.sh for ages and
+# builtin. The bug existed in the old post-commit linter for ages and
 # silently disabled SSOT anti-patterns; the validator inherited it and
 # r3 surfaced it. Fix: use `// ""` (jq-compatible across both yq variants).
 # CR-in-CI #743 r5 minor: track whether the template provided the list
@@ -196,10 +195,9 @@ while IFS= read -r pat; do
 	fi
 done <<<"$ANTI_PATTERNS"
 
-# Co-Authored-By trailer required for Claude-assisted commits. Caller-side
-# heuristic (.claude/-touched) lives in post-commit-template-lint.sh; this
-# validator just checks presence/absence and surfaces it as a warning so
-# the caller can decide whether it's required.
+# Co-Authored-By trailer required for Claude-assisted commits. This
+# validator only checks presence/absence and reports it as a warning; the
+# caller decides whether it's required.
 if ! printf '%s' "$MSG" | grep -q 'Co-Authored-By:'; then
 	warnings="${warnings}
   • Missing Co-Authored-By trailer (mandatory for Claude-assisted commits)"
