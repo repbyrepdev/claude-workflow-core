@@ -450,6 +450,47 @@ _lint_debt_in_b() {
 	done
 }
 
+# `git -c a=b push` pushes, and the same holds for git's other global options.
+# Each gate below knew its command only once -C came off, so any other option
+# in front hid it and the call went out unjudged. _lib/call-repo.sh now walks
+# git's options as git reads them, for all three gates alike.
+@test "lint-gate-bash judges git -c a=b push or commit, in the repo -C or a cd names (#2697)" {
+	_lint_debt_in_b || return 1
+	local c
+	for c in "git -C \"$B\" -c a=b push" "git -c a=b -C \"$B\" --no-pager commit -m x" \
+		"cd \"$B\" && git -c a=b push -u origin HEAD"; do
+		_run_in_a lint-gate-bash.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'unresolved lint issues' || {
+			echo "command: $c"
+			return 1
+		}
+		assert_output_contains '"permissionDecision":"deny"' || return 1
+	done
+}
+
+@test "ship-cycle-director-gate judges git -c a=b push, in the repo -C or a cd names (#2697)" {
+	local c
+	for c in "git -c a=b -C \"$B\" push -u origin HEAD" "cd \"$B\" && git -c a=b --no-pager push"; do
+		_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
+@test "issue-before-code judges git -c a=b checkout -b or switch -c, in the repo -C or a cd names (#2697)" {
+	local c
+	for c in "git -c a=b -C \"$B\" checkout -b fix/v0.0.2/2-y" \
+		"cd \"$B\" && git --no-pager -c a=b switch -c fix/v0.0.2/2-y"; do
+		_run_in_a issue-before-code.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
 @test "an inline LINT_GATE_SKIP behind a leading cd is honoured, its row in the named repo (#2697)" {
 	# skip-env-approval-gate asks the owner for a skip after `&&`, so the gate
 	# must honour it, or the approved call is refused anyway.

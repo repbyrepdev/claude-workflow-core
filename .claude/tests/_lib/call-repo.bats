@@ -170,6 +170,9 @@ cd $B || exit 1@@$B
 cd -P $B && ls@@$B
 pushd $B && ls@@$B
 cd $B&&git push@@$B
+git -c a=b -C $B push@@$B
+git --config-env x=HOME --namespace n --exec-path=/x -C $B push@@$B
+git --frob -C $B push@@$B
 EOF
 	# Relative to the call's own cwd, not to where the hook runs.
 	_on call_repo_dir "$B" "cd sub && ls"
@@ -207,6 +210,9 @@ cd $B | cat
 git --git-dir=$B/.git push
 git --work-tree $B status
 GIT_DIR=$B/.git git -C $B push
+git -c a=b --git-dir $B/.git -C $B push
+git --bare -C $B status
+cd $B && git --git-dir=.git push
 git -C "\$B" push
 cd $B/* && ls
 cd $TEST_TMP/gone && git push
@@ -262,8 +268,8 @@ EOF
 git -C /r push -u origin HEAD@@git push -u origin HEAD
 cd /r && git push@@git push
 (cd /r && git push)@@git push)
-cd /r && A=1 B="x y" git -C sub -c k=v push@@A=1 B="x y" git -c k=v push
-X=1 git --no-pager -C /r push@@X=1 git --no-pager push
+cd /r && A=1 B="x y" git -C sub -c k=v push@@A=1 B="x y" git push
+X=1 git --no-pager -C /r push@@X=1 git push
 git --help push@@git --help push
 git -C /r --help push@@git --help push
 git -C /r --version@@git --version
@@ -273,6 +279,84 @@ git -C "$R" push@@git -C "$R" push
 echo git -C /r push@@echo git -C /r push
 gh pr merge 5@@gh pr merge 5
 EOF
+}
+
+@test "git's global options are walked as git reads them: the subcommand, or none (#2697)" {
+	# One row per form: the command, what call_repo_git_subcommand prints (or
+	# - when no subcommand runs), and what call_repo_cmd_rest prints. Every
+	# gate that knows a push, a commit or a branch create by how it starts
+	# reads the rest, so a `-c k=v` in front no longer hides one.
+	local line c rest want_sub want_rest got rc
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		c=${line%%@@*}
+		rest=${line#*@@}
+		want_sub=${rest%%@@*}
+		want_rest=${rest#*@@}
+		rc=0
+		got=$(bash -c '. "$1"; call_repo_git_subcommand "$2"' _ "$LIB" "$c") || rc=$?
+		if [ "$want_sub" = "-" ]; then
+			[ "$rc" -eq 1 ] && [ -z "$got" ] || {
+				echo "for: $c"
+				echo "a subcommand where none runs: rc=$rc [$got]"
+				return 1
+			}
+		else
+			[ "$rc" -eq 0 ] && [ "$got" = "$want_sub" ] || {
+				echo "for: $c"
+				echo "got: rc=$rc [$got], want: [$want_sub]"
+				return 1
+			}
+		fi
+		got=$(bash -c '. "$1"; call_repo_cmd_rest "$2"' _ "$LIB" "$c")
+		[ "$got" = "$want_rest" ] || {
+			echo "for: $c"
+			echo "rest: [$got], want: [$want_rest]"
+			return 1
+		}
+	done <<'EOF'
+git -c a=b push@@push@@git push
+git -C x -c a=b --no-pager push@@push@@git push
+git --git-dir=.git --work-tree=. push@@push@@git push
+git --git-dir .git push@@push@@git push
+git --help push@@-@@git --help push
+git -c a=b --version@@-@@git -c a=b --version
+git -c a=b push -u origin HEAD@@push -u origin HEAD@@git push -u origin HEAD
+git --config-env=x=HOME --config-env y=HOME push@@push@@git push
+git --namespace=n --namespace n --attr-source HEAD --attr-source=HEAD push@@push@@git push
+git --work-tree . --exec-path=/x --shallow-file f commit -m x@@commit -m x@@git commit -m x
+git -p --paginate -P --no-pager --bare --no-replace-objects --no-lazy-fetch push@@push@@git push
+git --no-optional-locks --no-advice --literal-pathspecs --no-literal-pathspecs push@@push@@git push
+git --glob-pathspecs --noglob-pathspecs --icase-pathspecs checkout -b x@@checkout -b x@@git checkout -b x
+git "-c" a=b 'push' origin@@push origin@@git push origin
+A=1 git -c a=b switch -c x@@switch -c x@@A=1 git switch -c x
+git --frob push@@push@@git push
+git -cfoo=bar push@@push@@git push
+git -h push@@-@@git -h push
+git -v@@-@@git -v
+git -c a=b --html-path@@-@@git -c a=b --html-path
+git --man-path@@-@@git --man-path
+git --info-path@@-@@git --info-path
+git --exec-path@@-@@git --exec-path
+git --exec-path push@@-@@git --exec-path push
+git --list-cmds=main,others@@-@@git --list-cmds=main,others
+git -c a=b@@-@@git -c a=b
+git@@-@@git
+git -C "$R" -c a=b push@@-@@git -C "$R" -c a=b push
+echo git -c a=b push@@-@@echo git -c a=b push
+gh issue list@@-@@gh issue list
+EOF
+	# A newline ends git's words: `git -c a=b` then `push` runs no push.
+	run bash -c '. "$1"; call_repo_git_subcommand "$2"' _ "$LIB" "git -c a=b"$'\n'"push"
+	[ "$status" -eq 1 ] && [ -z "$output" ] || {
+		echo "a push across a newline: rc=$status [$output]"
+		return 1
+	}
+	run bash -c '. "$1"; call_repo_git_subcommand "$2"' _ "$LIB" "git"$'\n'"push"
+	[ "$status" -eq 1 ] && [ -z "$output" ] || {
+		echo "a push after a bare git: rc=$status [$output]"
+		return 1
+	}
 }
 
 @test "cd -P and git -C resolve a symlink before .. as the shell and git do; a plain cd does not (CR #2702)" {

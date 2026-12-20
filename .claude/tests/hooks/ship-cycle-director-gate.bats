@@ -356,6 +356,36 @@ _two_repos() {
 	[ -z "$output" ]
 }
 
+@test "a push behind git's other global options is a push: -c a=b first among them (#2697)" {
+	# The gate knew a push only once -C came off, so `git -c a=b push` and
+	# every other option in front hid one: refused nowhere, audited nowhere.
+	_gate_repo
+	local c
+	for c in "git -c a=b push" "git -c a=b push -u origin fix/v0.0.1/1-x" \
+		"git --no-pager -c a=b push" "X=1 git -c a=b push" \
+		"git --git-dir=.git --work-tree=. push" "git --git-dir .git push"; do
+		_gate "$c"
+		_refused "$status" "$output" || {
+			echo "not judged a push (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+	done
+	# An option that changes the operation still runs no push.
+	for c in "git -c a=b --version" "git -c a=b --help push"; do
+		_gate "$c"
+		[ "$status" -eq 0 ] || {
+			echo "refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
+	done
+}
+
 @test "git --help push is no push, with or without a -C or a cd in front (CR #2702)" {
 	# git reads it as a request for the push manual. Only -C comes off the
 	# command, so --help keeps its meaning and the gate has nothing to judge.

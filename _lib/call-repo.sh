@@ -33,15 +33,17 @@
 #     newline or `|| exit` / `|| return`, inside a leading `(` or `{ ` too;
 #   - then the first command's `-C <dir>` options when it is git, after any
 #     leading assignments, each `-C` relative to the one before, as git does.
+#     git's other global options are walked past the way git reads them
+#     (_call_repo_git_walk), so a `-C` after `-c k=v` counts too.
 # Each move resolves the way its own command resolves it: a plain `cd` or
 # `pushd` logically, `cd -P` and git's `-C` (a chdir()) physically, so a
 # symlink comes before `..`.
 # Only what this lib can read for certain counts: a literal word, quoted or
 # not, a leading `~`, `~/`, `$HOME` or `${HOME}`. A target with any other
 # expansion (`cd "$X"`), `cd -`, a bare `pushd`, a redirection after the cd,
-# `--git-dir` / `--work-tree`, or a GIT_DIR-style assignment before git (git
-# then ignores the directory for the repo) leaves the answer at `.cwd`, as
-# before this change. So does a target that is no directory: a `cd` that fails
+# `--git-dir`, `--work-tree` or `--bare`, or a GIT_DIR-style assignment before
+# git (git then ignores the directory for the repo) leaves the answer at
+# `.cwd`, as before this change. So does a target that is no directory: a `cd` that fails
 # runs nothing after `&&`, and after `;` the rest runs where it started. And so
 # does one in no git repository: a command that leaves every repo (`cd /tmp &&
 # …`) is still about the one it starts in, where its approvals and logs live.
@@ -89,14 +91,27 @@
 #                              this on call_repo_dir).
 #   call_repo_cmd_rest <command>  echo the command without the directory
 #                              changes call_repo_dir follows: its leading
-#                              cd / pushd segments and openers go, and so do
-#                              git's -C options, and nothing else (`git -C x
-#                              -c k=v push` → `git -c k=v push`, `git -C x
-#                              --help push` → `git --help push`, no push);
-#                              leading assignments kept. Unchanged when they
-#                              cannot all be read.
+#                              cd / pushd segments and openers go, leading
+#                              assignments stay. When git then runs a
+#                              subcommand, all of git's global options go
+#                              too (`git -C x -c k=v push` → `git push`);
+#                              when it runs none, only its -C options go
+#                              (`git -C x --help push` → `git --help push`,
+#                              no push). Unchanged when the directory changes
+#                              cannot all be read (`cd "$X" && git push`,
+#                              `git -C "$X" push`): no gate can judge those
+#                              in the repo they act on.
 #                              For a gate that knows a command by how it
-#                              starts (ship-cycle-director-gate). Always rc 0.
+#                              starts (ship-cycle-director-gate, lint-gate-
+#                              bash, issue-before-code), so every gate that
+#                              matches a git subcommand reads git's options
+#                              the same way. Always rc 0.
+#   call_repo_git_subcommand <command>  echo the subcommand git runs and its
+#                              arguments, as written (`git -c k=v push -u
+#                              origin` → `push -u origin`): the answer
+#                              call_repo_cmd_rest builds on. rc 1 when the
+#                              first command is no git, runs no subcommand
+#                              (`git --version`), or cannot be read as above.
 #   call_repo_clear_git_env    unset git's repo-local variables (GIT_DIR,
 #                              GIT_WORK_TREE, …), for a hook that enters the
 #                              call's directory by its own rule instead of
@@ -240,17 +255,23 @@ _call_repo_word_value() {
 # before it does anything else. Sets _CR_STEPS (one per line, each relative to
 # the one before, led by how it resolves: L logically, as a plain `cd` does,
 # or P physically, as `cd -P` and git's -C, a chdir(), do: symlinks first,
-# then `..`) and _CR_REST (call_repo_cmd_rest's answer). rc 1 when one of them
-# cannot be read for certain.
+# then `..`), _CR_REST (call_repo_cmd_rest's answer), _CR_MOOT (1 when git is
+# told its repository outright, so no directory names it) and, for git, what
+# _call_repo_git_walk sets. rc 1 when one of them cannot be read for certain.
+#
+# One shell word, by extent only: '…', "…" with backslash escapes, a backslash
+# pair, or a run of characters that end no word. Its value is read separately
+# (_call_repo_word_value), which refuses what expands.
+_CALL_REPO_RE_WORD="^('[^']*'|\"([^\"\\\\]|\\\\.)*\"|\\\\.|[^][:space:]'\"\\\\;&|()<>])+"
 _call_repo_cmd_parse() {
-	local s=$1 q="'" nl=$'\n' re_word re_assign re_or_exit raw pre="" name git_env=0 verb mode kept opts
+	local s=$1 q="'" nl=$'\n' re_word=$_CALL_REPO_RE_WORD re_assign re_or_exit raw pre="" name git_env=0 verb mode opts
 	_CR_STEPS=""
 	_CR_REST=$1
+	_CR_MOOT=0
+	_CR_GIT_RUN=0
+	_CR_GIT_SUB=""
+	_CR_GIT_KEPT=""
 	re_or_exit="^[|][|][	 ]*(exit|return)([	 ]+[0-9]+)?[	 ]*(\$|;|&&|${nl})"
-	# One shell word, by extent only: '…', "…" with backslash escapes, a
-	# backslash pair, or a run of characters that end no word. Its value is
-	# read separately (_call_repo_word_value), which refuses what expands.
-	re_word="^(${q}[^${q}]*${q}|\"([^\"\\\\]|\\\\.)*\"|\\\\.|[^][:space:]${q}\"\\\\;&|()<>])+"
 	re_assign="^([A-Za-z_][A-Za-z0-9_]*)=(${q}[^${q}]*${q}|\"([^\"\\\\]|\\\\.)*\"|\\\\.|[^][:space:]${q}\"\\\\;&|()<>])*[[:space:]]+"
 	while :; do
 		s=${s#"${s%%[![:space:]]*}"}
@@ -329,53 +350,135 @@ _call_repo_cmd_parse() {
 		pre=$pre${BASH_REMATCH[0]}
 		s=${s:${#BASH_REMATCH[0]}}
 	done
-	if [[ $s =~ ^git([[:space:]]+|$) ]]; then
-		[ "$git_env" = 0 ] || return 1
+	# Blanks only after `git`: a newline ends the command (`git⏎push` runs
+	# no push).
+	if [[ $s =~ ^git([	 ]+|$) ]]; then
 		s=${s:${#BASH_REMATCH[0]}}
-		# git's global options. Only -C is taken off: it moves the call, and
-		# git applies it as a chdir(). Every other option stays where it was
-		# (CR on #2702): `--help`, `--version` and their kin change what git
-		# does, so `git --help push` is no push, and a new option git adds
-		# later keeps its meaning too. Walking past them still finds a later -C.
-		kept=""
-		while :; do
-			case $s in
-			-C[[:space:]]*)
-				s=${s:2}
-				s=${s#"${s%%[![:space:]]*}"}
-				[[ $s =~ $re_word ]] || return 1
-				raw=${BASH_REMATCH[0]}
-				_call_repo_word_value "$raw" || return 1
-				# git -C "" stays where it is.
-				[ -z "$_CR_VALUE" ] || _CR_STEPS=${_CR_STEPS}P$_CR_VALUE$nl
-				s=${s:${#raw}}
-				;;
-			--git-dir* | --work-tree*) return 1 ;;
-			-c[[:space:]]* | --config-env[[:space:]]* | --namespace[[:space:]]* | --super-prefix[[:space:]]*)
-				# An option with its argument as the next word: both stay.
-				kept="$kept${s%%[[:space:]]*} "
-				s=${s#*[[:space:]]}
-				s=${s#"${s%%[![:space:]]*}"}
-				[[ $s =~ $re_word ]] || return 1
-				kept="$kept${BASH_REMATCH[0]} "
-				s=${s:${#BASH_REMATCH[0]}}
-				;;
-			-*)
-				[[ $s =~ $re_word ]] || return 1
-				kept="$kept${BASH_REMATCH[0]} "
-				s=${s:${#BASH_REMATCH[0]}}
-				;;
-			*) break ;;
-			esac
-			s=${s#"${s%%[![:space:]]*}"}
-		done
-		_CR_REST="${pre}git $kept$s"
-		# No subcommand left (`git -C x --version`): no trailing blank either.
-		[ -n "$s" ] || _CR_REST=${_CR_REST% }
+		_CR_MOOT=$git_env
+		_call_repo_git_walk "$s" || return 1
+		if [ "$_CR_GIT_RUN" = 1 ]; then
+			# A subcommand runs: every global option goes, so `git -c k=v
+			# push` reads `git push` to each gate that knows a push by how
+			# it starts.
+			_CR_REST="${pre}git $_CR_GIT_SUB"
+		else
+			# No subcommand runs (`git --help push`, `git --version`): only
+			# -C goes, and what changes the operation stays (CR on #2702).
+			_CR_REST="${pre}git $_CR_GIT_KEPT$_CR_GIT_SUB"
+			# `git -C x --version`: no trailing blank either.
+			[ -n "$_CR_GIT_SUB" ] || _CR_REST=${_CR_REST% }
+		fi
 	else
 		_CR_REST=$pre$s
 	fi
 	return 0
+}
+
+# _call_repo_git_walk <what follows `git `>: git's global options, walked the
+# way git reads them (handle_options in git.c), as git(1) on git 2.50 lists
+# them (`git help git`, OPTIONS):
+#   - with a value, skipped with it: -C <path>, -c <name>=<value>, and
+#     --config-env, --git-dir, --work-tree, --namespace, --attr-source, each
+#     as `--opt=<value>` or `--opt <value>`; --exec-path=<path>; the
+#     undocumented --shallow-file <file>, and an older git's --super-prefix;
+#   - flags, skipped: -p, --paginate, -P, --no-pager, --bare,
+#     --no-replace-objects, --no-lazy-fetch, --no-optional-locks,
+#     --no-advice, and the --*-pathspecs family (--literal-, --glob-,
+#     --noglob-, --icase-, and the undocumented --no-literal-pathspecs);
+#   - no subcommand runs after -h, --help, -v, --version (git turns them into
+#     `git help …` and `git version …`), --html-path, --man-path, --info-path,
+#     --exec-path with no `=` (git prints the path and exits) or --list-cmds=.
+# An option missing from that list is skipped as a flag, so the command is
+# taken for the subcommand that follows it, if there is one. That is the
+# fail-closed reading. This git refuses an option it does not know and runs
+# nothing (usage, rc 129), so the reading can only matter for an option a
+# newer git adds, and a gate that then judges `git --new-flag push` as a push
+# refuses visibly, where one that called it harmless would let an unreviewed
+# push through in silence.
+# Sets _CR_GIT_RUN (1 when a subcommand runs), _CR_GIT_SUB (from the
+# subcommand on, its word unquoted when it can be read; when none runs, from
+# the option that stops it on), _CR_GIT_KEPT (the options before that, all but
+# -C, as written, each with a blank after it), and adds a step to _CR_STEPS for
+# each -C. --git-dir, --work-tree and --bare name the repository outright, so
+# they set _CR_MOOT, as a GIT_DIR=… assignment in front does. rc 1 when a word
+# cannot be delimited, or a -C target read for certain.
+_call_repo_git_walk() {
+	local s=$1 w v nl=$'\n'
+	_CR_GIT_RUN=0
+	_CR_GIT_SUB=""
+	_CR_GIT_KEPT=""
+	while :; do
+		# Blanks and line continuations between words; a newline ends git.
+		while :; do
+			s=${s#"${s%%[!	 ]*}"}
+			case $s in
+			"\\$nl"*) s=${s:2} ;;
+			*) break ;;
+			esac
+		done
+		case $s in
+		'' | "$nl"*)
+			# `git -c k=v` alone: git prints its usage.
+			_CR_GIT_SUB=$s
+			return 0
+			;;
+		esac
+		[[ $s =~ $_CALL_REPO_RE_WORD ]] || return 1
+		w=${BASH_REMATCH[0]}
+		# Each word is judged by its value when it has a certain one (`"-c"`
+		# is -c to git), else as written.
+		v=$w
+		if _call_repo_word_value "$w"; then
+			v=$_CR_VALUE
+		fi
+		case $v in
+		-h | --help | -v | --version | --html-path | --man-path | --info-path | --list-cmds=*)
+			_CR_GIT_SUB=$s
+			return 0
+			;;
+		--exec-path=*) ;;
+		--exec-path*)
+			_CR_GIT_SUB=$s
+			return 0
+			;;
+		-C)
+			s=${s:${#w}}
+			s=${s#"${s%%[!	 ]*}"}
+			[[ $s =~ $_CALL_REPO_RE_WORD ]] || return 1
+			w=${BASH_REMATCH[0]}
+			_call_repo_word_value "$w" || return 1
+			# git -C "" stays where it is.
+			[ -z "$_CR_VALUE" ] || _CR_STEPS=${_CR_STEPS}P$_CR_VALUE$nl
+			s=${s:${#w}}
+			continue
+			;;
+		-c | --config-env | --git-dir | --work-tree | --namespace | --attr-source | --shallow-file | --super-prefix)
+			case $v in
+			--git-dir | --work-tree) _CR_MOOT=1 ;;
+			esac
+			_CR_GIT_KEPT="$_CR_GIT_KEPT$w "
+			s=${s:${#w}}
+			s=${s#"${s%%[!	 ]*}"}
+			# The value is the next word, read by extent only: git takes any.
+			[[ $s =~ $_CALL_REPO_RE_WORD ]] || return 1
+			_CR_GIT_KEPT="$_CR_GIT_KEPT${BASH_REMATCH[0]} "
+			s=${s:${#BASH_REMATCH[0]}}
+			continue
+			;;
+		--git-dir=* | --work-tree=* | --bare) _CR_MOOT=1 ;;
+		-*) ;;
+		*)
+			# The subcommand: the first word that is no option.
+			_CR_GIT_RUN=1
+			_CR_GIT_SUB=$v${s:${#w}}
+			return 0
+			;;
+		esac
+		# A flag, a value joined to its option, or an option this walk does
+		# not know (see above).
+		_CR_GIT_KEPT="$_CR_GIT_KEPT$w "
+		s=${s:${#w}}
+	done
 }
 
 call_repo_cmd_rest() {
@@ -384,6 +487,12 @@ call_repo_cmd_rest() {
 	else
 		printf '%s\n' "${1:-}"
 	fi
+}
+
+call_repo_git_subcommand() {
+	_call_repo_cmd_parse "${1:-}" || return 1
+	[ "${_CR_GIT_RUN:-0}" = 1 ] || return 1
+	printf '%s\n' "$_CR_GIT_SUB"
 }
 
 # _call_repo_in_work_tree <absolute dir>: is it inside a git work tree? Found
@@ -405,7 +514,9 @@ call_repo_dir() {
 	local d t
 	_call_repo_payload "${1:-}"
 	d=$_CR_CWD
-	if [ -n "$_CR_CMD" ] && _call_repo_cmd_parse "$_CR_CMD" && [ -n "$_CR_STEPS" ]; then
+	# A command that tells git its repository outright (`--git-dir`, a GIT_DIR=
+	# in front) is not followed: no directory names that repository.
+	if [ -n "$_CR_CMD" ] && _call_repo_cmd_parse "$_CR_CMD" && [ "$_CR_MOOT" = 0 ] && [ -n "$_CR_STEPS" ]; then
 		# The steps replayed as the shell takes them, each in its own mode, so
 		# `cd -P link/..` lands where bash lands (CR on #2702), and the answer
 		# comes out normalised: callers compare it with $PWD. A step that
