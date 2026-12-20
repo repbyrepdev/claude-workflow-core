@@ -195,6 +195,8 @@ reviews:
       - '!.claude/hooks/ship-cycle-guard.sh'
       - '!.claude/hooks/skill-bypass-guard.sh'
       - '!.claude/hooks/skip-env-approval-gate.sh'
+      - '!.claude/hooks/skip-env-approval-spend-failure.sh'
+      - '!.claude/hooks/skip-env-approval-spend.sh'
       - '!.claude/hooks/stale-state-gate.sh'
       - '!.claude/hooks/stop-uncommitted-changes.sh'
       - '!.claude/hooks/symlink-write-guard.sh'
@@ -248,6 +250,7 @@ reviews:
       - '!.claude/_lib/shell-write-targets.sh'
       - '!.claude/_lib/ship-cycle-directives.sh'
       - '!.claude/_lib/ship-cycle-protocol.sh'
+      - '!.claude/_lib/skip-approval.sh'
       - '!.claude/_lib/stage-findings.sh'
       - '!.claude/_lib/task-queue.sh'
   # PR labels — by which files changed. Base ships ONLY the universal

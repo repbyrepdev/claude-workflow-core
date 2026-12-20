@@ -20,11 +20,11 @@ set -euo pipefail
 #   - <hook-dir>/_*.sh        → skip (helpers, by convention)
 #   - <hook-dir>/install-*.sh → skip (installers)
 #   - <hook-dir>/*.sh         → MUST contain ONE of:
-#       (a) `# event: <PreToolUse|PostToolUse|SessionStart|PreCompact|Stop|UserPromptSubmit>`
-#           in the first 30 lines
+#       (a) `# event: <one of $EVENT_FRONTMATTER_VALID_EVENTS>` (the list lives
+#           in _lib/event-frontmatter.sh) in the first 30 lines
 #       (b) `# auto-register: false` (explicit helper opt-out)
 #   - #2547, PLUGIN-SOURCE layout (hooks/*.sh) only, classified events
-#     ($EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS — currently PostToolUse):
+#     ($EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS, in the same lib):
 #       (c) `# enforcement: enforce|inform — <reason>` (closed vocabulary;
 #           consumer .claude/hooks/ exempt until migrated — epic #2566)
 #
@@ -166,7 +166,7 @@ done
 # follow-up commit attempt — a two-pass fix cycle; rc stays fail-closed).
 rc=0
 if [ "${#ENF_FAILED[@]}" -gt 0 ]; then
-	echo "event-frontmatter-check: ${#ENF_FAILED[@]} ${EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS} hook(s) lack the #2547 enforce-vs-inform classification:" >&2
+	echo "event-frontmatter-check: ${#ENF_FAILED[@]} ${EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS//|/ or } hook(s) lack the #2547 enforce-vs-inform classification:" >&2
 	for f in "${ENF_FAILED[@]}"; do
 		echo "  $f" >&2
 	done

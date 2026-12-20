@@ -35,7 +35,9 @@ set -u
 
 # Pipe-alternation, single source of truth for both internal `[[ =~ ]]` matching
 # AND consumer interpolation (event-frontmatter-check.sh's error-message hint).
-EVENT_FRONTMATTER_VALID_EVENTS="PreToolUse|PostToolUse|SessionStart|PreCompact|Stop|UserPromptSubmit"
+# PostToolUseFailure (#2697): fires instead of PostToolUse for a tool call that
+# started and failed (a Bash exit code other than 0).
+EVENT_FRONTMATTER_VALID_EVENTS="PreToolUse|PostToolUse|PostToolUseFailure|SessionStart|PreCompact|Stop|UserPromptSubmit"
 
 # Frontmatter scan window — lines from the top of each hook file.
 event_frontmatter_scan_window() { printf '30'; }
@@ -136,7 +138,9 @@ event_frontmatter_event_valid() {
 # a string-literal hunt across gate + audit (phase1 r3 code-reviewer).
 # Named as a REQUIREMENT, not a state (phase1 r4: "classified" read as
 # "has been classified", pre-empting the per-hook predicate's name).
-EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS="PostToolUse"
+# PostToolUseFailure (#2697) runs after the call just as PostToolUse does, so
+# its hooks can block nothing either and classify the same way.
+EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS="PostToolUse|PostToolUseFailure"
 
 event_frontmatter_enforcement_required() {
 	local event="$1"

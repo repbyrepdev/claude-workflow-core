@@ -333,3 +333,27 @@ _write_ptu_hook() {
 		return 1
 	}
 }
+
+@test "#2697 a PostToolUseFailure hook is a known event, and classifies like a PostToolUse one" {
+	# A Bash call that ran and failed fires PostToolUseFailure instead of
+	# PostToolUse; skip-env-approval-spend-failure.sh is its first hook.
+	mkdir -p "$TEST_TMP/hooks"
+	printf '#!/bin/bash\nset -u\n# event: PostToolUseFailure\n# matcher: Bash\nexit 0\n' >"$TEST_TMP/hooks/ptuf.sh"
+	chmod +x "$TEST_TMP/hooks/ptuf.sh"
+	run _run_from_tmp hooks/ptuf.sh
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"enforce-vs-inform"* ]] || {
+		echo "an unclassified PostToolUseFailure hook was not held to rule (c). output: $output"
+		return 1
+	}
+	[[ $output != *"lack required frontmatter"* ]] || {
+		echo "PostToolUseFailure was refused as an unknown event. output: $output"
+		return 1
+	}
+	printf '#!/bin/bash\nset -u\n# event: PostToolUseFailure\n# matcher: Bash\n# enforcement: inform — fixture\nexit 0\n' >"$TEST_TMP/hooks/ptuf.sh"
+	run _run_from_tmp hooks/ptuf.sh
+	[ "$status" -eq 0 ] || {
+		echo "a classified PostToolUseFailure hook was refused (rc=$status). output: $output"
+		return 1
+	}
+}
