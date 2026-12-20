@@ -249,6 +249,7 @@ reviews:
       - '!.claude/_lib/resolve-plugin-helper.sh'
       - '!.claude/_lib/resolve-plugin-identity.sh'
       - '!.claude/_lib/resolve-plugin-pin.sh'
+      - '!.claude/_lib/retired-hooks.sh'
       - '!.claude/_lib/review-base.sh'
       - '!.claude/_lib/semantic-hash.sh'
       - '!.claude/_lib/shell-write-targets.sh'

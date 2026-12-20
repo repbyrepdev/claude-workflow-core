@@ -17,11 +17,12 @@ set -euo pipefail
 #
 # Usage:
 #   install-hook-launchers.sh [--generate] [--migrate] [--check] [--dry-run]
-#     --generate  (default) write/refresh a launcher per auto-register hook
-#     --migrate   rewrite version-pinned settings.json refs onto the launchers
+#     --generate  (default) write/refresh a launcher per auto-register hook,
+#                 and delete the launcher of each retired hook
+#     --migrate   rewrite version-pinned settings.json refs onto the launchers,
+#                 and remove retired hooks' registrations (_lib/retired-hooks.sh)
 #     --check     report drift only; rc 1 if anything would change
 #     --dry-run   print the plan, change nothing
-#
 # Exit codes: 0 ok · 1 drift found (--check) · 2 usage/precondition · 3 write failure
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -29,6 +30,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/../_lib/plugin-cache-resolve.sh"
 # shellcheck source=../_lib/event-frontmatter.sh
 . "$SCRIPT_DIR/../_lib/event-frontmatter.sh"
+# shellcheck source=../_lib/retired-hooks.sh
+. "$SCRIPT_DIR/../_lib/retired-hooks.sh"
 
 HOOKS_DIR="$SCRIPT_DIR/../hooks"
 SETTINGS="${CLAUDE_SETTINGS_FILE:-$HOME/.claude/settings.json}"
@@ -84,6 +87,44 @@ command -v jq >/dev/null 2>&1 || {
 }
 
 _log() { echo "[install-hook-launchers] $*" >&2; }
+
+# (#2697) The retired hooks (_lib/retired-hooks.sh says why they need this
+# script): --generate deletes their launchers, --migrate their plugin-owned
+# registrations, and --check, --dry-run and --verify count either as drift.
+# Each name is checked against the launcher charset before it reaches a path
+# or a jq filter, the same rule the generate loop applies to hooks/*.sh.
+RETIRED=$(retired_hooks) || {
+	echo "install-hook-launchers: could not read the retired-hook list" >&2
+	exit 2
+}
+while IFS= read -r _r; do
+	[ -n "$_r" ] || continue
+	[[ $_r =~ ^[A-Za-z0-9._-]+\.sh$ ]] || {
+		echo "install-hook-launchers: unsafe name in the retired-hook list: $_r" >&2
+		exit 2
+	}
+done <<EOF
+$RETIRED
+EOF
+RETIRED_JSON=$(printf '%s\n' "$RETIRED" | jq -Rsc 'split("\n") | map(select(length > 0))') || {
+	echo "install-hook-launchers: could not build the retired-hook list" >&2
+	exit 2
+}
+_is_retired() { printf '%s\n' "$RETIRED" | grep -qxF -- "$1"; }
+
+# The plugin-owned registrations of retired hooks in $SETTINGS: a JSON array
+# of their command strings. "Plugin-owned" is pcr_owned_jq's rule, the one
+# register-hook.sh --unregister uses, so an operator's own hook that shares a
+# retired name is left alone. rc non-zero when it cannot tell.
+_retired_refs_json() {
+	local refs
+	refs=$(pcr_checkout_refs_json <"$SETTINGS") || return 1
+	jq -c --arg ld "$LAUNCHER_DIR" --argjson refs "$refs" --argjson retired "$RETIRED_JSON" \
+		"$(pcr_progtoken_jq)$(pcr_owned_jq)"'
+		[.hooks // {} | .. | objects | .command? // empty | strings
+		 | select(owned($ld; $refs) and ((progbasename) as $b | ($retired | index($b)) != null))]
+		| unique' "$SETTINGS" 2>/dev/null
+}
 
 # ---- 0. verify ------------------------------------------------------------
 # Post-migration state check, as ONE command. Exists so verifying never requires
@@ -145,13 +186,43 @@ if [ "$DO_VERIFY" -eq 1 ]; then
 		_log "✓ 0 hook refs run straight from a plugin checkout"
 	fi
 
+	# (#2697) A retired hook must be gone from both places that keep it
+	# running: the launcher dir and settings.json.
+	retired_launchers=""
+	while IFS= read -r base; do
+		[ -n "$base" ] || continue
+		if [ -e "$LAUNCHER_DIR/$base" ] || [ -L "$LAUNCHER_DIR/$base" ]; then
+			retired_launchers="$retired_launchers $base"
+		fi
+	done <<EOF
+$RETIRED
+EOF
+	if ! retired_refs=$(_retired_refs_json); then
+		_log "✗ could not enumerate registrations of retired hooks in $SETTINGS — refusing to report health (fail-closed)"
+		exit 1
+	fi
+	n_retired=$(printf '%s' "$retired_refs" | jq -r 'length')
+	if [ -n "$retired_launchers" ] || [ "$n_retired" -gt 0 ]; then
+		[ -z "$retired_launchers" ] || _log "✗ launcher(s) of retired hooks remain:$retired_launchers — run --generate"
+		if [ "$n_retired" -gt 0 ]; then
+			_log "✗ $n_retired ref(s) to retired hooks remain — run --migrate:"
+			printf '%s' "$retired_refs" | jq -r '.[]' | while IFS= read -r r; do _log "    $r"; done
+		fi
+		vrc=1
+	else
+		_log "✓ no launcher or registration of a retired hook"
+	fi
+
 	# Every launcher reference must resolve to something executable. A ref
 	# pointing at a missing file is the exact failure this change exists to
-	# prevent, so it is checked explicitly rather than inferred.
+	# prevent, so it is checked explicitly rather than inferred. A retired
+	# hook's ref was reported above, so it is not counted again as broken.
 	total=0
 	bad=0
 	while IFS= read -r p; do
 		[ -n "$p" ] || continue
+		_b=${p##*/}
+		_is_retired "${_b%% *}" && continue
 		total=$((total + 1))
 		[ -x "$p" ] || {
 			_log "✗ launcher ref not executable: $p"
@@ -259,6 +330,12 @@ if [ "$DO_GENERATE" -eq 1 ]; then
 		fi
 		# Helpers (`_*`) and installers (`install-*`) are never invoked as hooks.
 		event_frontmatter_skip_basename "$base" && continue
+		# (#2697) The retired list wins: a launcher for a retired name would put
+		# back what retiring it removes. The suite refuses the overlap anyway.
+		if _is_retired "$base"; then
+			_log "WARN: hooks/$base is on the retired list (_lib/retired-hooks.sh) — no launcher written"
+			continue
+		fi
 		# EVERY remaining hook gets a launcher — deliberately NOT gated on
 		# `auto-register: true`. That frontmatter answers a different question
 		# ("should register-hook.sh --all-auto-register add this to
@@ -293,6 +370,25 @@ if [ "$DO_GENERATE" -eq 1 ]; then
 		_log "installed launcher: $base"
 	done
 	shopt -u nullglob
+	# (#2697) A retired hook's launcher goes: it runs the newest cached release
+	# that still ships the hook, and once none does it warns on every call.
+	while IFS= read -r base; do
+		[ -n "$base" ] || continue
+		target="$LAUNCHER_DIR/$base"
+		[ -e "$target" ] || [ -L "$target" ] || continue
+		drift=1
+		if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
+			_log "would remove the launcher of retired hook $base"
+			continue
+		fi
+		rm -f "$target" || {
+			echo "install-hook-launchers: could not remove the launcher of retired hook $base ($target)" >&2
+			exit 3
+		}
+		_log "removed the launcher of retired hook: $base"
+	done <<EOF
+$RETIRED
+EOF
 fi
 
 # ---- 2. migrate settings.json --------------------------------------------
@@ -303,6 +399,8 @@ fi
 
 [ -f "$SETTINGS" ] || {
 	_log "NOTE: $SETTINGS not found — nothing to migrate"
+	# --check still owes the launcher drift found above (a retired launcher).
+	[ "$drift" -eq 1 ] && [ "$CHECK_ONLY" -eq 1 ] && exit 1
 	exit 0
 }
 jq empty "$SETTINGS" 2>/dev/null || {
@@ -345,17 +443,35 @@ case "$checkout_count" in '' | *[!0-9]*)
 	exit 3
 	;;
 esac
-migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_json" '$a + $b | unique') || {
+# (#2697) Registrations of retired hooks are REMOVED, not rewritten, so they
+# leave the rewrite set: there is no launcher to point them at, and the
+# completeness guard below would only warn that it was leaving them in place.
+retired_json=$(_retired_refs_json) || {
+	echo "install-hook-launchers: could not enumerate registrations of retired hooks — refusing to migrate (fail-closed)" >&2
+	exit 3
+}
+retired_count=$(printf '%s' "$retired_json" | jq -r 'length' 2>/dev/null) || retired_count=""
+case "$retired_count" in '' | *[!0-9]*)
+	echo "install-hook-launchers: could not count registrations of retired hooks — refusing to migrate (fail-closed)" >&2
+	exit 3
+	;;
+esac
+migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_json" --argjson r "$retired_json" \
+	'($a + $b | unique) - $r') || {
 	echo "install-hook-launchers: could not merge the pinned and checkout ref lists — refusing to migrate (fail-closed)" >&2
 	exit 3
 }
-if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ]; then
-	_log "no version-pinned hook refs (and none into a plugin checkout) in $SETTINGS — already launcher-based or never registered"
+if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ] && [ "$retired_count" -eq 0 ]; then
+	_log "no version-pinned hook refs (and none into a plugin checkout or of a retired hook) in $SETTINGS — already launcher-based or never registered"
 	[ "$drift" -eq 1 ] && [ "$CHECK_ONLY" -eq 1 ] && exit 1
 	exit 0
 fi
 
 # Report per-version so a mixed-version settings.json is visible, not averaged.
+if [ "$retired_count" -gt 0 ]; then
+	_log "found $retired_count ref(s) to retired hooks (_lib/retired-hooks.sh):"
+	printf '%s' "$retired_json" | jq -r '.[]' | while IFS= read -r r; do _log "    $r"; done
+fi
 [ "$checkout_count" -eq 0 ] || _log "found $checkout_count hook ref(s) running straight from a plugin checkout"
 if [ "$pinned_count" -gt 0 ]; then
 	_log "found $pinned_count version-pinned hook ref(s) across version(s):"
@@ -448,11 +564,14 @@ esac
 
 if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
 	_log "would rewrite $rewritable ref(s) onto $LAUNCHER_DIR"
-	# --check is a drift GATE: pinned refs remaining == drift == exit 1.
+	[ "$retired_count" -eq 0 ] || _log "would remove $retired_count ref(s) to retired hooks"
+	# --check is a drift GATE: pinned refs remaining == drift == exit 1, and so
+	# is a retired hook's registration or launcher (#2697).
 	# --dry-run is a PLAN preview: it changed nothing and found nothing wrong, so
 	# it exits 0 regardless of how many refs it would rewrite. Conflating the two
 	# made `--dry-run` return the drift code and read as a failure to any wrapper.
-	if [ "$CHECK_ONLY" -eq 1 ] && [ "$rewritable" -gt 0 ]; then
+	if [ "$CHECK_ONLY" -eq 1 ] &&
+		{ [ "$rewritable" -gt 0 ] || [ "$retired_count" -gt 0 ] || [ "$drift" -eq 1 ]; }; then
 		exit 1
 	fi
 	exit 0
@@ -525,7 +644,8 @@ tmp=$(mktemp "$(dirname "$SETTINGS")/.settings.XXXXXX") || {
 # machine's pre-migration backup: 0 arg-bearing commands and 0 pinned
 # paths outside .hooks, so nothing was lost here — but it is luck, not
 # design.) Hook commands live under .hooks; nothing else may be touched.
-if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout "$checkout_json" "$PROGTOKEN_JQ"'
+if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout "$checkout_json" \
+	--argjson retired "$retired_json" "$PROGTOKEN_JQ"'
   def relaunch:
     if type == "string"
        and (test("claude-workflow-core/claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/")
@@ -548,11 +668,21 @@ if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout
   # Scoped to .hooks[][].hooks[].command — NOT walk() over the whole document.
   # Anything outside .hooks (permissions rules, statusLine, MCP args) is left
   # byte-identical.
+  # (#2697) First, the registrations of retired hooks leave: exactly the
+  # command strings counted and listed above, so what is removed is what was
+  # reported. A matcher group goes only when THIS emptied it; one that was
+  # already empty is somebody else'"'"'s and stays as it was.
   if has("hooks") then
     .hooks |= with_entries(
       .value |= map(
         if type == "object" and has("hooks")
-        then .hooks |= map(if type == "object" and has("command")
+        then (if (.hooks | type) == "array"
+              then (.hooks | length) as $n
+                 | .hooks |= map(select(((type == "object")
+                     and ((.command // null) as $c | ($retired | index($c)) != null)) | not))
+                 | if $n > 0 and (.hooks | length) == 0 then empty else . end
+              else . end)
+           | .hooks |= map(if type == "object" and has("command")
                            then .command |= relaunch else . end)
         else . end))
   else . end
@@ -596,6 +726,9 @@ if ! mv -f "$tmp" "$SETTINGS"; then
 	exit 3
 fi
 
-_log "✓ migrated $rewritable hook ref(s) to $LAUNCHER_DIR (backup: $bak)"
-_log "  these are now version-agnostic — a cache bump + GC can no longer dangle them"
+if [ "$rewritable" -gt 0 ] || [ "$retired_count" -eq 0 ]; then
+	_log "✓ migrated $rewritable hook ref(s) to $LAUNCHER_DIR (backup: $bak)"
+	_log "  these are now version-agnostic — a cache bump + GC can no longer dangle them"
+fi
+[ "$retired_count" -eq 0 ] || _log "✓ removed $retired_count ref(s) to retired hooks (backup: $bak)"
 exit 0

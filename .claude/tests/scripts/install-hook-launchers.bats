@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh hooks/install-hooks.sh
+# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh hooks/install-hooks.sh _lib/retired-hooks.sh
 # shellcheck disable=SC1090  # $LIB resolves at runtime from $BATS_TEST_DIRNAME; a
 # `source=` directive cannot sit inside a @test brace group (SC1009/SC1072/SC1073).
 #
@@ -812,4 +812,225 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
 	# the launcher, with the argument kept
 	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh --flag" ]
+}
+
+# --- (#2697) retired hooks ------------------------------------------------------
+# A deleted hook keeps running: settings.json names its launcher, and the
+# launcher runs the newest cached release that still ships it (or, once none
+# does, allows every call with a fail-open warning). _lib/retired-hooks.sh lists
+# such hooks, and this script deletes their launchers (--generate) and their
+# plugin-owned registrations (--migrate). Every run here uses a scratch HOME
+# as well as the scratch settings file and launcher dir from setup().
+
+_ihl() { run env HOME="$TEST_TMP/home" "$SCRIPT" "$@"; }
+
+_retired() { bash -c '. "$1" && retired_hooks' _ "${BATS_TEST_DIRNAME}/../../../_lib/retired-hooks.sh"; }
+
+# A launcher left behind for each retired hook, as on the operator's machine.
+_stale_retired_launchers() {
+	local b
+	mkdir -p "$PLUGIN_LAUNCHER_DIR" || return 1
+	while IFS= read -r b; do
+		printf '#!/usr/bin/env bash\nexit 0\n' >"$PLUGIN_LAUNCHER_DIR/$b"
+		chmod +x "$PLUGIN_LAUNCHER_DIR/$b"
+	done < <(_retired)
+}
+
+# The names come from the SSOT, never spelled out here, so these tests follow
+# the list and the retired names stay in one file (#2697's done check): sets
+# RETIRED_LIST, RETIRED_N (how many) and R1 (the first).
+_load_retired() {
+	RETIRED_LIST=$(_retired) || return 1
+	RETIRED_N=$(printf '%s\n' "$RETIRED_LIST" | grep -c .)
+	R1=$(printf '%s\n' "$RETIRED_LIST" | sed -n 1p)
+	[ "$RETIRED_N" -ge 1 ] && [ -n "$R1" ]
+}
+
+# The operator's real shape (2026-12-20): every retired launcher in the
+# PostToolUse/Bash group beside a live hook. Plus: a group holding only a
+# retired ref (it must go), an operator's OWN hook of a retired name (not ours:
+# it must stay), an already-empty group (somebody else's: it stays), and a
+# permissions rule naming a retired launcher (outside .hooks: untouched).
+_seed_retired_settings() {
+	_load_retired || return 1
+	jq -n --arg ld "$PLUGIN_LAUNCHER_DIR" --arg own "$TEST_TMP/home/my-hooks/$R1" --arg r1 "$R1" \
+		--argjson retired "$(printf '%s\n' "$RETIRED_LIST" | jq -Rsc 'split("\n") | map(select(length > 0))')" '{
+		hooks: {
+			PostToolUse: [
+				{matcher: "Bash", hooks: ([{type: "command", command: ($ld + "/persist-session-state.sh")}]
+					+ [$retired[] | {type: "command", command: ($ld + "/" + .)}])},
+				{matcher: "Write", hooks: [{type: "command", command: ($ld + "/" + $r1)}]},
+				{matcher: "Read", hooks: [{type: "command", command: $own}]},
+				{matcher: "Edit", hooks: []}]},
+		permissions: {allow: [("Bash(" + $ld + "/" + $r1 + ":*)")]},
+		unrelated: "keep-me"}' >"$CLAUDE_SETTINGS_FILE"
+}
+
+@test "the retired list names safe basenames, and none of them is back in hooks/ (#2697)" {
+	local b n=0
+	while IFS= read -r b; do
+		n=$((n + 1))
+		[[ $b =~ ^[A-Za-z0-9._-]+\.sh$ ]] || {
+			echo "unsafe name in the retired list: '$b'"
+			return 1
+		}
+		[ ! -e "${BATS_TEST_DIRNAME}/../../../hooks/$b" ] || {
+			echo "hooks/$b is back, but _lib/retired-hooks.sh still retires it: drop one or the other"
+			return 1
+		}
+	done < <(_retired)
+	[ "$n" -ge 3 ]
+}
+
+@test "--generate deletes each retired hook's launcher and keeps the rest (#2697)" {
+	_stale_retired_launchers || return 1
+	_ihl --generate
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	local b
+	while IFS= read -r b; do
+		[ ! -e "$PLUGIN_LAUNCHER_DIR/$b" ] || {
+			echo "the launcher of retired hook $b is still there"
+			return 1
+		}
+		assert_output_contains "removed the launcher of retired hook: $b" || return 1
+	done < <(_retired)
+	[ -x "$PLUGIN_LAUNCHER_DIR/persist-session-state.sh" ]
+}
+
+@test "--migrate removes retired hooks' plugin-owned registrations and nothing else (#2697)" {
+	"$SCRIPT" --generate
+	_seed_retired_settings
+	_ihl --migrate
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	# One ref per retired name: the Write group's is the Bash group's string.
+	assert_output_contains "removed $RETIRED_N ref(s) to retired hooks" || return 1
+	local ld=$PLUGIN_LAUNCHER_DIR
+	# The Bash group keeps its live hook and loses every retired one.
+	run jq -c '[.hooks.PostToolUse[] | select(.matcher == "Bash") | .hooks[].command]' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "[\"$ld/persist-session-state.sh\"]" ] || {
+		echo "Bash group: $output"
+		return 1
+	}
+	# The Write group held only a retired ref, so it is gone; the already
+	# empty Edit group is somebody else's and stays.
+	run jq -c '[.hooks.PostToolUse[].matcher]' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = '["Bash","Read","Edit"]' ] || {
+		echo "groups: $output"
+		return 1
+	}
+	# The operator's own hook of a retired name is not ours to remove.
+	run jq -r '.hooks.PostToolUse[] | select(.matcher == "Read") | .hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$TEST_TMP/home/my-hooks/$R1" ] || return 1
+	# Outside .hooks nothing changes.
+	run jq -r '.permissions.allow[0], .unrelated' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "Bash($ld/$R1:*)"$'\n'"keep-me" ]
+}
+
+@test "--migrate removes a VERSION-PINNED registration of a retired hook, with no launcher warning (#2697)" {
+	_load_retired || return 1
+	"$SCRIPT" --generate
+	_seed_settings "0.34.108:$R1" "0.34.108:phase1-directive-pending-guard.sh"
+	_ihl --migrate
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_lacks "no executable launcher for $R1" || return 1
+	run jq -c '[.hooks.PreToolUse[0].hooks[].command]' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "[\"$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh\"]" ] || {
+		echo "after: $output"
+		return 1
+	}
+}
+
+@test "--check reports a retired registration as drift and changes nothing (#2697)" {
+	"$SCRIPT" --generate
+	_seed_retired_settings
+	local before
+	before=$(cat "$CLAUDE_SETTINGS_FILE")
+	_ihl --check
+	[ "$status" -eq 1 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "would remove $RETIRED_N ref(s) to retired hooks" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$before" ]
+}
+
+@test "--check reports a retired launcher as drift even with no settings.json (#2697)" {
+	_load_retired || return 1
+	_stale_retired_launchers || return 1
+	rm -f "$CLAUDE_SETTINGS_FILE"
+	_ihl --check
+	[ "$status" -eq 1 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "would remove the launcher of retired hook" || return 1
+	[ -x "$PLUGIN_LAUNCHER_DIR/$R1" ]
+}
+
+@test "--dry-run previews the retirement, changes nothing, exits 0 (#2697)" {
+	"$SCRIPT" --generate
+	_stale_retired_launchers || return 1
+	_seed_retired_settings
+	local before
+	before=$(cat "$CLAUDE_SETTINGS_FILE")
+	_ihl --generate --migrate --dry-run
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "would remove the launcher of retired hook $R1" || return 1
+	assert_output_contains "would remove $RETIRED_N ref(s) to retired hooks" || return 1
+	[ -x "$PLUGIN_LAUNCHER_DIR/$R1" ] || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$before" ]
+}
+
+@test "--verify FAILS while a retired hook remains, and passes once --generate --migrate ran (#2697)" {
+	"$SCRIPT" --generate
+	_stock_cache_hook
+	_stale_retired_launchers || return 1
+	_seed_retired_settings
+	_ihl --verify
+	[ "$status" -eq 1 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "launcher(s) of retired hooks remain" || return 1
+	assert_output_contains "$RETIRED_N ref(s) to retired hooks remain" || return 1
+	_ihl --generate --migrate
+	[ "$status" -eq 0 ] || {
+		echo "retire run: status $status: $output"
+		return 1
+	}
+	_ihl --verify
+	[ "$status" -eq 0 ] || {
+		echo "verify after retiring: status $status: $output"
+		return 1
+	}
+	assert_output_contains "no launcher or registration of a retired hook"
+}
+
+@test "retiring is idempotent: a second --generate --migrate changes nothing (#2697)" {
+	"$SCRIPT" --generate
+	_stale_retired_launchers || return 1
+	_seed_retired_settings
+	_ihl --generate --migrate
+	[ "$status" -eq 0 ] || return 1
+	local after
+	after=$(cat "$CLAUDE_SETTINGS_FILE")
+	_ihl --generate --migrate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "removed the launcher of retired hook" || return 1
+	assert_output_lacks "ref(s) to retired hooks" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$after" ] || return 1
+	_ihl --check
+	[ "$status" -eq 0 ]
 }
