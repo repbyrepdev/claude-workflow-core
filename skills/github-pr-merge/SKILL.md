@@ -131,7 +131,7 @@ Exit 0 = clean — ALL four buckets zero:
 gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: "PRRT_xxx"}) { thread { isResolved } } }'
 ```
 
-- **Walkthrough Pre-merge failures** (hard `❌` count from CR's walkthrough summary comment; warnings are informational).
+- **Walkthrough Pre-merge failures** from CR's walkthrough summary comment. In the `✅ N | ❌ M` text form: the hard `❌` count, with warnings informational. In the counter-image form (#2697): the number after a failed or warning counter, warnings included; a passed counter is clean.
 - **Outside-diff-range findings** (v4.1 CR #359 gap): CR can't anchor to lines not in the diff, so it embeds them in the review body under `## Outside diff range comments (N)`. The helper extracts and sums these. v4.2.A locked this in as a regression test: `.claude/hooks/tests/test_pr-cr-findings.sh` exercises the helper via `CR_TEST_MODE=1` with fixtures under `.claude/hooks/tests/fixtures/` — a review body with `Outside diff range comments (2)` must produce `TOTAL needing cleanup: 2` and exit 1. Run the tests after any helper edit.
 
 Non-zero exit halts. The `CodeRabbit` status check in branch protection is the required blocking gate (v4.1) — GitHub won't merge until CR posts its review. But the status-check pass/fail signals "review complete", not "findings=0". This helper is what counts findings + blocks on a non-zero total; repo policy ("any CR finding = local pipeline regression — fix + tighten") depends on the helper running. Don't skip it. Do NOT paper over stranded threads — manually resolving them IS the cleanup, not a workaround.

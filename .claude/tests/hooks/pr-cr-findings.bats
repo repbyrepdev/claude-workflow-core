@@ -16,6 +16,8 @@ setup() {
 	command -v jq >/dev/null
 	TMP=$(mktemp -d -t prcrf.XXXXXX) || return 1
 	NBSP=$(printf '\xc2\xa0') # U+00A0 for the nbsp-drift fixture
+	# (#2697) whole CR walkthrough bodies, for the counter-image summary
+	FIXTURES="${BATS_TEST_DIRNAME}/fixtures"
 }
 
 teardown() {
@@ -26,6 +28,16 @@ teardown() {
 # $1 = walkthrough body (may be multi-line) → one coderabbit issue-comment.
 _comments_fixture() {
 	jq -n --arg b "$1" '[{id:1, user:{login:"coderabbitai[bot]"}, body:$b}]' >"$TMP/comments.json"
+}
+
+# $1 = fixture file holding a whole walkthrough body. A missing file must fail
+# the test: an empty body reads as "no walkthrough", which the gate passes.
+_comments_fixture_file() {
+	[ -s "$1" ] || {
+		echo "missing or empty fixture: $1"
+		return 1
+	}
+	_comments_fixture "$(cat "$1")"
 }
 
 _run_gate() {
@@ -130,6 +142,174 @@ _run_gate() {
 	]' >"$TMP/comments.json"
 	_run_gate
 	[ "$status" -eq 0 ] # reads id:2 (clean), not the stale id:1
+}
+
+# --- (#2697) the counter-image summary -------------------------------------
+#
+# CodeRabbit replaced "🚥 Pre-merge checks | ✅ N | ❌ M" with a counter IMAGE
+# whose file name carries the state, followed by the count:
+#   <summary><strong>Pre-merge checks: <sup><picture><img src=".../
+#   pre-merge-checks-counter-passed-14-v2.svg" ... alt="Passed" ...></picture>
+#   </sup> 4</strong></summary>
+# The text-style parser found no "✅ N" there and failed closed on EVERY PR,
+# clean ones included (plex_arr_media_stack#1414: 0 threads, 4 checks passed).
+# The fixtures are CR's real comments with the project details replaced;
+# every line of CR markup is verbatim.
+
+# $1 = counter state → CR's counter image as it appears in the summary line.
+_counter_img() {
+	printf '<sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-%s-14-v2.svg" width="14" height="14" align="middle" alt="%s" title="%s"></picture></sup>' "$1" "$1" "$1"
+}
+
+# $1 = what follows "Pre-merge checks:" → one counter-style walkthrough comment.
+_counter_fixture() {
+	_comments_fixture "$(printf '<details>\n<summary><strong>Pre-merge checks: %s</strong></summary>\n</details>' "$1")"
+}
+
+@test "#2697 counter: CR's real all-passed walkthrough → clean, gate passes" {
+	_comments_fixture_file "$FIXTURES/cr-walkthrough-counter-passed.md" || return 1
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "a passed counter did not pass the gate: $output"
+		return 1
+	}
+	# Seen and read as zero, not skipped: the count line proves the summary
+	# was parsed rather than dropped.
+	case "$output" in
+	*"CR walkthrough Pre-merge failures: 0 (counter style"*) ;;
+	*)
+		echo "passed, but not with zero walkthrough failures: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: CR's real failed walkthrough → blocks on the count after the image" {
+	# The one failing row is a Warning: the counter's number counts every
+	# check that did not pass, so it blocks with 1, not 1 minus the warning.
+	_comments_fixture_file "$FIXTURES/cr-walkthrough-counter-failed.md" || return 1
+	_run_gate
+	[ "$status" -ne 0 ] || {
+		echo "a failed counter did not block: $output"
+		return 1
+	}
+	case "$output" in
+	*"failing closed"*)
+		echo "blocked as format drift, not on the count: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"CR walkthrough Pre-merge failures: 1 (counter style"*) ;;
+	*)
+		echo "blocked, but not as one walkthrough failure: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"TOTAL needing cleanup: 1"*) ;;
+	*)
+		echo "the walkthrough failure did not reach the total: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: a warning counter blocks on its count" {
+	_counter_fixture "$(_counter_img warning) 2"
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"CR walkthrough Pre-merge failures: 2 (counter style"*) ;;
+	*)
+		echo "a warning counter did not block with its count: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: passed and failed counters on one line → only the failed count blocks" {
+	# Reading just the first counter would see "passed" and wave the failure
+	# through.
+	_counter_fixture "$(_counter_img passed) 3 $(_counter_img failed) 1"
+	_run_gate
+	[ "$status" -ne 0 ] || {
+		echo "a failed counter after a passed one did not block: $output"
+		return 1
+	}
+	case "$output" in
+	*"CR walkthrough Pre-merge failures: 1 (counter style"*) ;;
+	*)
+		echo "expected exactly one walkthrough failure: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: an unrecognised counter state → FAIL CLOSED" {
+	_counter_fixture "$(_counter_img pending) 4"
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"counter state 'pending'"*"failing closed"*) ;;
+	*)
+		echo "an unknown counter state was not refused as such: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: a counter with no count after it → FAIL CLOSED" {
+	_counter_fixture "$(_counter_img passed)"
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"no parseable count"*"failing closed"*) ;;
+	*)
+		echo "a counter with no count was not refused as such: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: a failed counter reading 0 → FAIL CLOSED" {
+	_counter_fixture "$(_counter_img failed) 0"
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"counter reads 0"*"failing closed"*) ;;
+	*)
+		echo "a failed counter of 0 was not refused as irreconcilable: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697 counter: a failure glyph beside a counter → FAIL CLOSED" {
+	# Two formats in one line: neither count can be trusted over the other.
+	_counter_fixture "$(_counter_img passed) 4 | ❌ 2"
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"counter image and a failure glyph"*"failing closed"*) ;;
+	*)
+		echo "a mixed-format summary was not refused as such: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2697: an unrecognised image summary (no counter, no ✅ N) → FAIL CLOSED" {
+	_counter_fixture '<sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-status-14-v3.svg" alt="Passed"></picture></sup> 4'
+	_run_gate
+	[ "$status" -ne 0 ] || return 1
+	case "$output" in
+	*"failing closed"*) ;;
+	*)
+		echo "an unrecognised summary did not fail closed: $output"
+		return 1
+		;;
+	esac
 }
 
 # --- (#2548) the replied/unaddressed split at the MERGE GATE ---------------
