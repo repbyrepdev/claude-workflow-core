@@ -204,11 +204,17 @@ gh pr merge "$PR" --squash --delete-branch
 
 ### 7. Post-merge housekeeping
 
+`run.sh` does this after every merge it makes:
+
 ```bash
 git checkout main
 git pull --ff-only
-git remote prune origin
+git fetch --prune origin
 ```
+
+The prune drops the remote-tracking refs of branches GitHub deleted, this
+PR's head among them, so `git branch -r` lists only live branches (#2699). A
+failed prune warns and the wrapper goes on, since the merge has landed.
 
 v4.5.E + v4.6.B: during the GitHub Actions cap (#366), ALL repo workflows are `disabled_manually` at the repo level (verify with `gh workflow list --all`) — this is the repo-state toggle, not an `if: false` guard inside the YAML. So `auto-close-parent.yml` and the Status=Done sync inside `project-automation.yml` don't fire on merge, even though their YAML jobs still have active `if:` conditions. Built-in Projects workflow usually handles Status=Done on close, BUT v4.0 memory says it's observed to miss issues closed via `Closes #N`. Fire BOTH explicitly for every closed sub-issue (v4.6.B belt-and-suspenders):
 
@@ -224,8 +230,6 @@ done
 ```
 
 This mirrors `auto-close-parent.yml`'s behavior — epic auto-closes when its last sub-issue closes, Status=Done applied on the board. Idempotent: if the parent was already closed or still has open sub-issues, the helper no-ops.
-
-`pr-close-prune.sh` PostToolUse hook also runs `git fetch --prune` automatically — no need to duplicate.
 
 ### 8. Post-merge DEPLOY — merging is NOT deploying
 
@@ -403,6 +407,6 @@ The replica's behavior mirrors `release.yml`:
 
 ## Auto-continue
 
-- **Merged** → `git checkout main && git pull --ff-only && git remote prune origin`; fire epic auto-close + (during Actions cap) board-sync for each `Closes #N`; if compose/config changed, run the post-merge deploy + verify before declaring done.
+- **Merged** → `git checkout main && git pull --ff-only && git fetch --prune origin` (`run.sh` runs these); fire epic auto-close + (during Actions cap) board-sync for each `Closes #N`; if compose/config changed, run the post-merge deploy + verify before declaring done.
 - **Merge blocked (BLOCKED / UNSTABLE / BEHIND)** → report the specific blocker; do NOT retry verbatim. A required-check fail = local-pipeline regression: fix it + note which Phase 1 agent should have caught it.
 - **Tag eligible (milestone closed + deploy verified)** → prompt the operator before tagging; never tag before post-deploy e2e passes.
