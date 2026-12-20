@@ -424,3 +424,40 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 	[ -s "$B/.claude/logs/issue-before-code-skip.jsonl" ] || return 1
 	[ ! -e "$A/.claude/logs/issue-before-code-skip.jsonl" ]
 }
+
+# B carries a committed script that fails the gate's lint (a shellcheck warning
+# and an shfmt diff); A is clean. So a lint gate that judges B refuses, and one
+# that judges A lets the call through.
+_lint_debt_in_b() {
+	printf '#!/bin/bash\nset -u\nunused=1\nf() {\n    echo hi\n}\n' >"$B/bad.sh"
+	git -C "$B" add bad.sh && git -C "$B" commit -qm "bad.sh (#1)"
+}
+
+@test "lint-gate-bash judges a commit or push that names its repo with git -C or a leading cd, in that repo (#2697)" {
+	_lint_debt_in_b || return 1
+	local c
+	for c in "git -C \"$B\" commit -m x" "git -C \"$B\" -c core.x=y push -u origin HEAD" \
+		"cd \"$B\" && git push" "(cd \"$B\" && git commit -m x)"; do
+		_run_in_a lint-gate-bash.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'unresolved lint issues' || {
+			echo "command: $c"
+			return 1
+		}
+		assert_output_contains '"permissionDecision":"deny"' || return 1
+	done
+}
+
+@test "an inline LINT_GATE_SKIP behind a leading cd is honoured, its row in the named repo (#2697)" {
+	# skip-env-approval-gate asks the owner for a skip after `&&`, so the gate
+	# must honour it, or the approved call is refused anyway.
+	_lint_debt_in_b || return 1
+	_run_in_a lint-gate-bash.sh \
+		"$(_bash_pre "cd \"$B\" && LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON=test git commit -m x")"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output != *'"permissionDecision":"deny"'* ]] || {
+		echo "refused despite the approved skip: $output"
+		return 1
+	}
+	[ -s "$B/.claude/logs/lint-gate-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/lint-gate-skip.jsonl" ]
+}

@@ -91,7 +91,7 @@
     "hooks/install-session-state-hook.sh": "99ca60df89bef6d5dcf32beabd5896dfa5f46d2270e4b1b2132f34459c35ad24",
     "hooks/issue-before-code.sh": "a4fcf45078ff0d17ac6c424a68dd8be4fbde96ee48293b2c1f6fa8a471f56d9a",
     "hooks/lint-dispatch.sh": "31daf3fcf8a8d74b5053554ce7284f51ef29af7148f4b20b30451e78e7a38817",
-    "hooks/lint-gate-bash.sh": "7fa2eae40e872ae0959648714e81a91d2d61e4c64237f2ba8001acc9d0311e70",
+    "hooks/lint-gate-bash.sh": "ebd80e3501a606f882f7f86ee0ca043d573b6ef7142f248e653b70dc334e4fd4",
     "hooks/list-agent-files.sh": "cfbf4fb6cdcbdad2b10217a2b87de05c93f80dfc201de4f6a8ca8fe68c2b2344",
     "hooks/list-phase1-agents.sh": "430e5f37d452f2db1e02d51c4bb1b76193b0ec93955edd49e02c21c5444351d8",
     "hooks/log-retention-session.sh": "10c708f03fc78ecf83d85f78aa0fdb31d5323426e3dc8e0a6c9ea84f4ab62906",
