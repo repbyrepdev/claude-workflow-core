@@ -304,6 +304,11 @@ _two_repos() {
 		echo "rc=$status: $output"
 		return 1
 	}
+	# An allowed push is a silent one: no warning, no fail-open note.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
 }
 
 @test "a push that names T with git -C or a leading cd is judged in T, not in S (#2697)" {

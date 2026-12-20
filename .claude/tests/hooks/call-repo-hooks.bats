@@ -349,7 +349,7 @@ ship-cycle-guard.sh@@0@@-@@gh pr merge 5 --squash
 test-sh-scope-nudge.sh@@0@@BLOCKED: bare `scripts/test.sh` runs all@@scripts/test.sh
 skip-env-approval-gate.sh@@2@@BLOCKED by skip-env-approval-gate@@LINT_GATE_SKIP=1 git commit -m x'
 
-_each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" && `
+_each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" && `; [$2 = what closes it]
 	local row hook want_status want_out cmd
 	while IFS= read -r row; do
 		[ -n "$row" ] || continue
@@ -359,9 +359,9 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 		row=${row#*@@}
 		want_out=${row%%@@*}
 		cmd=${row#*@@}
-		_run_in_a "$hook" "$(_bash_pre "$1$cmd")"
+		_run_in_a "$hook" "$(_bash_pre "$1$cmd${2:-}")"
 		_resolved_only_in_b "$want_status" "$want_out" || {
-			echo "hook: $hook, command: $1$cmd"
+			echo "hook: $hook, command: $1$cmd${2:-}"
 			return 1
 		}
 	done <<<"$_GATES_ON_B"
@@ -375,7 +375,7 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 }
 
 @test "...and the one a leading subshell's cd names (#2697)" {
-	_each_gate_on_b "(cd \"$B\" && "
+	_each_gate_on_b "(cd \"$B\" && " ")"
 }
 
 @test "a push or a commit that names its repo with git -C is judged in that repo (#2697)" {
@@ -399,6 +399,9 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 	assert_output_contains '"permissionDecision":"deny"' || return 1
 	assert_output_contains "t2697" || return 1
 	_run_in_a recreate-baseline-gate.sh "$(_bash_pre "cd \"$B\" && docker compose up -d --force-recreate grafana")"
+	# Its refusal is a deny decision on stdout and exit 0, like memory-guard's.
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains '"permissionDecision":"deny"' || return 1
 	assert_output_contains 'without recent health-check baseline'
 }
 

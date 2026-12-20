@@ -297,6 +297,11 @@ _hook() {
 		echo "output: $output"
 		return 1
 	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
 }
 
 @test "#2697: a plugin.json edit that keeps the branch's unreleased version passes" {
@@ -315,6 +320,11 @@ _hook() {
 	run _run_gate
 	[ "$status" -eq 0 ] || {
 		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
 		return 1
 	}
 }
@@ -398,6 +408,11 @@ _hook() {
 		echo "output: $output"
 		return 1
 	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
 }
 
 @test "#2697: a pre-release tag is no release" {
@@ -417,6 +432,11 @@ _hook() {
 	run _run_gate
 	[ "$status" -eq 0 ] || {
 		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
 		return 1
 	}
 }

@@ -61,7 +61,8 @@ _message() { # $1 = subject; the body and trailer follow the template
 @test "--file reads the message from a file" {
 	_message 'docs(v0.0.1): say what the validator checks (#1)' >"$TEST_TMP/msg"
 	run "$V" --file "$TEST_TMP/msg"
-	[ "$status" -eq 0 ]
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ]
 }
 
 @test "an unknown argument is a usage error" {
