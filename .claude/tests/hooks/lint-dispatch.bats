@@ -279,8 +279,8 @@ _expect_context_shape() { # $1 = payload file, $2 = text the report must hold
 		echo "lint failure on $1 exited 0. stdout: $out"
 		return 1
 	}
-	printf '%s' "$out" | jq -e '(keys == ["hookSpecificOutput"])
-		and (.hookSpecificOutput.hookEventName == "PostToolUse")' >/dev/null || {
+	printf '%s' "$out" | jq -se 'length == 1 and (.[0] | (keys == ["hookSpecificOutput"])
+		and (.hookSpecificOutput.hookEventName == "PostToolUse"))' >/dev/null || {
 		echo "stdout is not one hookSpecificOutput object for $1: $out"
 		return 1
 	}

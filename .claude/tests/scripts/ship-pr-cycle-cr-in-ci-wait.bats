@@ -90,5 +90,8 @@ _cur_stage() { jq -r '.stage' "$STATE_DIR/$SHA.json"; }
 		echo "status $status: $output"
 		return 1
 	}
+	# The watcher ran and its rc 2 is what held the stage, not an earlier failure.
+	assert_output_contains "stub watcher for PR #123" || return 1
+	assert_output_contains "watch-until-done.sh exited rc=2" || return 1
 	[ "$(_cur_stage)" = cr-in-ci-wait ]
 }

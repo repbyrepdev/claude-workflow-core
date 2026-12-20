@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # covers: scripts/cr/watch-until-done.sh
+# shellcheck disable=SC2030,SC2031
 #
 # #2332: the CR-in-CI watcher must treat a path-filtered PR (CodeRabbit posts
 # no check) as TERMINAL (exit 3) instead of polling to the timeout — but ONLY
@@ -325,7 +326,9 @@ case "$1 $2" in
 		;;
 	*/check-runs*)
 		[ "${FAKE_RUNS_FAIL:-0}" = 1 ] && exit 1
-		_serve "$(cat "$FAKE_RUNS")"
+		# Reads after the first serve FAKE_RUNS_LATE when it is set.
+		n=$(grep -c 'check-runs' "$FAKE_GH_LOG")
+		if [ -n "${FAKE_RUNS_LATE:-}" ] && [ "$n" -gt 1 ]; then _serve "$(cat "$FAKE_RUNS_LATE")"; else _serve "$(cat "$FAKE_RUNS")"; fi
 		;;
 	*/commits/*) _serve "{\"commit\":{\"committer\":{\"date\":\"$FAKE_HEAD_DATE\"}}}" ;;
 	*)
@@ -368,7 +371,8 @@ _watch() { # $1 = --timeout seconds
 		FAKE_RUNS="$FAKE_RUNS" FAKE_HEAD="$FAKE_HEAD" FAKE_HEAD_DATE="$FAKE_HEAD_DATE" \
 		FAKE_CHECKS="$FAKE_CHECKS" FAIL_REVIEW_POST="${FAIL_REVIEW_POST:-0}" \
 		FAKE_RUNS_FAIL="${FAKE_RUNS_FAIL:-0}" FAKE_COMMENTS_LATE="${FAKE_COMMENTS_LATE:-}" \
-		FAKE_COMMENTS_FAIL_AFTER="${FAKE_COMMENTS_FAIL_AFTER:-0}" PATH="$TEST_TMP/fakebin:$PATH" \
+		FAKE_COMMENTS_FAIL_AFTER="${FAKE_COMMENTS_FAIL_AFTER:-0}" FAKE_RUNS_LATE="${FAKE_RUNS_LATE:-}" \
+		PATH="$TEST_TMP/fakebin:$PATH" \
 		bash -c 'cd "$1" && shift && exec bash "$@"' _ "$TEST_TMP/repo" "$SCRIPT" 999 --interval 1 --timeout "$1"
 }
 
@@ -383,6 +387,15 @@ _comment() {
 _page() { jq -cs '.'; } # comment objects on stdin → one page (a JSON array)
 
 _posts() { cat "$FAKE_POSTS"; }
+
+# The watch ran to its timeout (exit 2), as it must while a paused PR waits.
+_timed_out() {
+	[ "$status" -eq 2 ] || {
+		echo "status $status, want the timeout: $output"
+		return 1
+	}
+	assert_output_contains "timeout reached"
+}
 
 @test "paused: a commit since the pause, nothing queued → resume AND review, once; no exit 3 (#2700, #2571)" {
 	_cr_fixture || return 1
@@ -444,6 +457,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	_comment 'coderabbitai' "$(_iso -86400)" "$(_iso -600)" "$PAUSE_BODY" | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -3600)
 	_watch 2
+	_timed_out || return 1
 	assert_output_contains "posted @coderabbitai resume only" || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || {
 		echo "posts: $(_posts)"
@@ -460,6 +474,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	_comment 'coderabbitai[bot]' "$(_iso -86400)" "$(_iso -600)" "$PAUSE_BODY" | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -7200)
 	_watch 2
+	_timed_out || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || {
 		echo "posts: $(_posts)"
 		return 1
@@ -475,6 +490,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	} | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -60)
 	_watch 2
+	_timed_out || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || {
 		echo "posts: $(_posts)"
 		return 1
@@ -490,6 +506,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	} | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -60)
 	_watch 2
+	_timed_out || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || {
 		echo "posts: $(_posts)"
 		return 1
@@ -504,6 +521,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	} | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -60)
 	_watch 2
+	_timed_out || return 1
 	assert_output_contains "resumed at" || return 1
 	[ ! -s "$FAKE_POSTS" ] || {
 		echo "posted: $(_posts)"
@@ -522,6 +540,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	} >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -60)
 	_watch 2
+	_timed_out || return 1
 	[ ! -s "$FAKE_POSTS" ] || {
 		echo "posted: $(_posts)"
 		return 1
@@ -535,6 +554,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	_comment 'coderabbitai[bot]' "$(_iso -86400)" "$at" "$PAUSE_BODY" | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$at
 	_watch 2
+	_timed_out || return 1
 	[ "$(_posts)" = $'@coderabbitai resume\n@coderabbitai review' ] || {
 		echo "posts: $(_posts)"
 		return 1
@@ -546,6 +566,7 @@ _posts() { cat "$FAKE_POSTS"; }
 	_comment 'coderabbitai[bot]' "$(_iso -86400)" "garbage-not-a-date" "$PAUSE_BODY" | _page >"$FAKE_COMMENTS"
 	FAKE_HEAD_DATE=$(_iso -60)
 	_watch 2
+	_timed_out || return 1
 	assert_output_contains "does not parse" || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || {
 		echo "posts: $(_posts)"
@@ -559,10 +580,34 @@ _posts() { cat "$FAKE_POSTS"; }
 	FAKE_HEAD_DATE=$(_iso -60)
 	FAIL_REVIEW_POST=1
 	_watch 2
+	_timed_out || return 1
 	assert_output_contains "posting to it failed" || return 1
 	[ "$(_posts)" = "@coderabbitai resume" ] || return 1
 	grep -q '"status":"errored-review-post-failed"' "$AUDIT" || return 1
 	grep -q '"review_posted":false' "$AUDIT"
+}
+
+@test "a new run on the same head is read again: a rate limit after a skip exits 4 (#2702)" {
+	# The run used to be read once per head, so a review asked for again on the
+	# same head kept the first run's "Review skipped" and polled on past a
+	# rate limit whose row says nothing.
+	_cr_fixture || return 1
+	FAKE_CHECKS=$'CodeRabbit\tskipping\t0\thttps://coderabbit.ai?utm_source=cr_app&utm_medium=github\t\ngitleaks\tpass\t7s\thttps://example.invalid/1\t'
+	jq -n '{check_runs: [{name: "CodeRabbit", app: {slug: "coderabbitai"}, status: "completed",
+		conclusion: "neutral", started_at: "2026-12-18T18:00:00Z",
+		output: {title: "Review skipped", summary: "Result: Skipped"}}]}' >"$FAKE_RUNS"
+	FAKE_RUNS_LATE="$TEST_TMP/runs-late.json"
+	jq '.check_runs += [{name: "CodeRabbit", app: {slug: "coderabbitai"}, status: "completed",
+		conclusion: "neutral", started_at: "2026-12-18T19:00:00Z",
+		output: {title: "Review rate limited", summary: "Result: Rate limited - Review rate limited"}}]' \
+		"$FAKE_RUNS" >"$FAKE_RUNS_LATE"
+	_watch 6
+	[ "$status" -eq 4 ] || {
+		echo "status $status, want the rate-limit exit: $output"
+		return 1
+	}
+	assert_output_contains "Review skipped" || return 1
+	assert_output_contains "Review rate limited"
 }
 
 @test "rate limited: exit 4 on the first poll, with the wait CodeRabbit states (#2700)" {
@@ -644,8 +689,9 @@ _posts() { cat "$FAKE_POSTS"; }
 		return 1
 	}
 	assert_output_contains "skipping (Review skipped — Draft pull request) (not a rate limit — polling)" || return 1
-	# The run is read once for the head, not on every poll.
-	[ "$(grep -c 'check-runs' "$FAKE_GH_LOG")" -eq 1 ]
+	# The run is read on every skipped poll, once each (#2702): a review asked
+	# for again on the same head is a new run, which a per-head cache would miss.
+	[ "$(grep -c 'check-runs' "$FAKE_GH_LOG")" -eq "$(grep -c '^pr checks' "$FAKE_GH_LOG")" ]
 }
 
 @test "a skipped check whose run cannot be read keeps polling and warns once (#2700)" {

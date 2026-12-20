@@ -93,7 +93,7 @@ _meets_contract() {
 		return 1
 	}
 	[ -n "$output" ] || return 0
-	printf '%s' "$output" | jq -e 'type == "object"' >/dev/null 2>&1 || {
+	printf '%s' "$output" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 || {
 		echo "${1##*/} on '$2' printed something that is not one JSON object: $output"
 		return 1
 	}
@@ -160,27 +160,71 @@ _meets_contract() {
 # --- lint ------------------------------------------------------------------------
 
 # Matches in hooks/*.sh and _lib/*.sh, comment lines excepted, of ERE $1.
+# rc 2 when a file could not be read: grep's "no match" (1) is an empty
+# answer, anything above it is an inspection that did not happen.
 _code_matches() {
-	grep -nE "$1" "$PLUGIN"/hooks/*.sh "$PLUGIN"/_lib/*.sh 2>/dev/null |
-		grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true
+	local hits rc=0 kept
+	hits=$(grep -nE "$1" "$PLUGIN"/hooks/*.sh "$PLUGIN"/_lib/*.sh) || rc=$?
+	[ "$rc" -le 1 ] || {
+		echo "_code_matches: grep could not read the audited files (rc $rc)" >&2
+		return 2
+	}
+	[ -n "$hits" ] || return 0
+	rc=0
+	kept=$(printf '%s\n' "$hits" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') || rc=$?
+	[ "$rc" -le 1 ] || {
+		echo "_code_matches: filtering the matches failed (rc $rc)" >&2
+		return 2
+	}
+	[ -z "$kept" ] || printf '%s\n' "$kept"
+}
+
+# rc 0 when code line $1 prints additionalContext at the TOP of an object.
+# The nested form, `hookSpecificOutput: {additionalContext: ...}`, is taken
+# out first, so the order of the keys inside it never matters.
+_top_level_context() {
+	local rest
+	rest=$(printf '%s' "$1" | sed -E 's/hookSpecificOutput"?[[:space:]]*:[[:space:]]*\{[[:space:]]*"?additionalContext"?[[:space:]]*:/hookSpecificOutput: {nested:/g')
+	printf '%s' "$rest" | grep -qE '\{[[:space:]]*"?additionalContext"?[[:space:]]*:'
 }
 
 @test "no hook prints a top-level additionalContext (#2697)" {
 	# The JSON key at the TOP of a printed object: `{additionalContext:` from jq
-	# or `{"additionalContext":` from a literal. Under hookSpecificOutput the key
-	# follows `hookEventName`, so it never directly follows the opening brace.
-	local found
-	found=$(_code_matches '\{[[:space:]]*"?additionalContext"?[[:space:]]*:')
-	[ -z "$found" ] || {
+	# or `{"additionalContext":` from a literal. _top_level_context sets the
+	# nested form aside first, whatever order its keys are in.
+	local found f bad=""
+	found=$(_code_matches '\{[[:space:]]*"?additionalContext"?[[:space:]]*:') || return 1
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		_top_level_context "$f" && bad="$bad$f"$'\n'
+	done <<<"$found"
+	[ -z "$bad" ] || {
 		echo "top-level additionalContext (Claude Code reads only hookSpecificOutput.additionalContext):"
-		printf '%s\n' "$found"
+		printf '%s' "$bad"
 		return 1
 	}
 }
 
+@test "the additionalContext lint reads nesting, not key order (#2697)" {
+	_top_level_context 'jq -nc "{additionalContext: \"advice\"}"' || return 1
+	_top_level_context "printf '{\"additionalContext\":\"x\"}'" || return 1
+	! _top_level_context 'jq -nc "{hookSpecificOutput: {additionalContext: \"advice\", hookEventName: \"PostToolUse\"}}"' || return 1
+	! _top_level_context 'jq -nc "{hookSpecificOutput: {hookEventName: \"PostToolUse\", additionalContext: \"advice\"}}"' || return 1
+}
+
+@test "the contract takes one JSON object and refuses two (#2697)" {
+	local one
+	one=$(jq -nc '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: "a"}}')
+	status=0
+	output="$one$one"
+	! _meets_contract hooks/x.sh ls >/dev/null || return 1
+	output=$one
+	_meets_contract hooks/x.sh ls
+}
+
 @test "no hook reads tool_response's exit code (#2697)" {
 	local found f bad=""
-	found=$(_code_matches 'tool_response.*(exitCode|exit_code)')
+	found=$(_code_matches 'tool_response.*(exitCode|exit_code)') || return 1
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		bad="$bad$f"$'\n'

@@ -22,7 +22,8 @@ set -euo pipefail
 #     --migrate   rewrite version-pinned settings.json refs onto the launchers,
 #                 and remove retired hooks' registrations (_lib/retired-hooks.sh)
 #     --check     report drift only; rc 1 if anything would change
-#     --dry-run   print the plan, change nothing
+#     --dry-run   print the plan for both steps (launchers and settings.json),
+#                 change nothing
 # Exit codes: 0 ok · 1 drift found (--check) · 2 usage/precondition · 3 write failure
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -30,6 +31,12 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/../_lib/plugin-cache-resolve.sh"
 # shellcheck source=../_lib/event-frontmatter.sh
 . "$SCRIPT_DIR/../_lib/event-frontmatter.sh"
+# A missing retired-hook list is a broken install, not drift: exit 2, never
+# the 1 that --check means for drift (#2697).
+[ -r "$SCRIPT_DIR/../_lib/retired-hooks.sh" ] || {
+	echo "install-hook-launchers: $SCRIPT_DIR/../_lib/retired-hooks.sh is missing — reinstall the plugin" >&2
+	exit 2
+}
 # shellcheck source=../_lib/retired-hooks.sh
 . "$SCRIPT_DIR/../_lib/retired-hooks.sh"
 
@@ -70,6 +77,10 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+# A preview covers the settings.json step too, so a bare --dry-run shows the
+# registrations a retirement would remove (#2697). The migrate step stops
+# before its first write when DRY_RUN is set.
+[ "$DRY_RUN" -eq 0 ] || DO_MIGRATE=1
 
 # Reject --verify combined with an EXPLICIT --generate, in either order. --verify
 # is a read-only health check; letting it run after a generate means it inspects

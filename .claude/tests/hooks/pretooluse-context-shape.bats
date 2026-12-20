@@ -20,9 +20,9 @@ _pre() { # $1 = tool, $2 = tool_input JSON
 # stdout is one object: hookSpecificOutput with exactly hookEventName
 # "PreToolUse" and the context, no decision of its own; the context holds $1.
 _advice_shape() {
-	printf '%s' "$output" | jq -e '(keys == ["hookSpecificOutput"])
+	printf '%s' "$output" | jq -se 'length == 1 and (.[0] | (keys == ["hookSpecificOutput"])
 		and ((.hookSpecificOutput | keys) == ["additionalContext", "hookEventName"])
-		and (.hookSpecificOutput.hookEventName == "PreToolUse")' >/dev/null || {
+		and (.hookSpecificOutput.hookEventName == "PreToolUse"))' >/dev/null || {
 		echo "not the hookSpecificOutput shape Claude Code reads: $output"
 		return 1
 	}
@@ -33,6 +33,15 @@ _advice_shape() {
 		return 1
 		;;
 	esac
+}
+
+@test "the shape check refuses two objects, even two good ones (#2697)" {
+	local one
+	one=$(jq -nc '{hookSpecificOutput: {additionalContext: "advice", hookEventName: "PreToolUse"}}')
+	output="$one$one"
+	! _advice_shape advice >/dev/null || return 1
+	output=$one
+	_advice_shape advice
 }
 
 @test "check-gh-limits: a list without --limit warns Claude under hookSpecificOutput (#2697)" {

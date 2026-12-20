@@ -146,7 +146,6 @@ CR_ENGAGED=""
 CR_PAUSE_ACTED=""
 CR_HEAD=""
 CR_REASON=""
-CR_REASON_SHA=""
 CR_RUN_REASON=""
 
 _cr_warn_once() { # $1 = key, $2 = message: one warning per key per watch
@@ -322,8 +321,10 @@ _cr_check_reason() {
 
 # _cr_load_reason <raw checks> — set CR_HEAD and CR_REASON: why CodeRabbit's
 # check on the PR head neither passed nor failed, from the row's description
-# (a commit status carries one) and the check run's title. The run is read
-# once per head. A failed read leaves the row's text alone and warns once.
+# (a commit status carries one) and the check run's title. The run is read on
+# every call, not once per head: a review asked for again on the same head
+# starts a new run, which can be rate limited while the row says nothing. A
+# failed read leaves the row's text alone and warns once.
 _cr_load_reason() {
 	local desc head
 	desc=$(printf '%s\n' "$1" | awk -F'\t' 'tolower($1) == "coderabbit" {print $5; exit}')
@@ -334,13 +335,9 @@ _cr_load_reason() {
 		return 0
 	fi
 	CR_HEAD=$head
-	if [ "$head" != "$CR_REASON_SHA" ]; then
-		if CR_RUN_REASON=$(_cr_check_reason "$head"); then
-			CR_REASON_SHA=$head
-		else
-			CR_RUN_REASON=""
-			_cr_warn_once "reason-run-$head" "cannot read CodeRabbit's check run on $head, so a rate limit there cannot be confirmed"
-		fi
+	if ! CR_RUN_REASON=$(_cr_check_reason "$head"); then
+		CR_RUN_REASON=""
+		_cr_warn_once "reason-run-$head" "cannot read CodeRabbit's check run on $head, so a rate limit there cannot be confirmed"
 	fi
 	if [ -n "$desc" ] && [ -n "$CR_RUN_REASON" ]; then
 		CR_REASON="$desc — $CR_RUN_REASON"

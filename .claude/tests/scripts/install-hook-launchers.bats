@@ -976,6 +976,34 @@ _seed_retired_settings() {
 	[ -x "$PLUGIN_LAUNCHER_DIR/$R1" ]
 }
 
+@test "a bare --dry-run previews the settings.json retirement too (#2697)" {
+	"$SCRIPT" --generate
+	_seed_retired_settings
+	local before
+	before=$(cat "$CLAUDE_SETTINGS_FILE")
+	_ihl --dry-run
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "would remove $RETIRED_N ref(s) to retired hooks" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$before" ]
+}
+
+@test "a missing retired-hook list is a precondition failure, exit 2, not drift (#2697)" {
+	local copy="$TEST_TMP/plugin-copy"
+	mkdir -p "$copy/scripts" "$copy/hooks" || return 1
+	cp -R "${BATS_TEST_DIRNAME}/../../../_lib" "$copy/_lib" || return 1
+	rm -f "${copy:?}/_lib/retired-hooks.sh"
+	cp "$SCRIPT" "$copy/scripts/" || return 1
+	run env HOME="$TEST_TMP/home" bash "$copy/scripts/install-hook-launchers.sh" --check
+	[ "$status" -eq 2 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "retired-hooks.sh is missing"
+}
+
 @test "--dry-run previews the retirement, changes nothing, exits 0 (#2697)" {
 	"$SCRIPT" --generate
 	_stale_retired_launchers || return 1
