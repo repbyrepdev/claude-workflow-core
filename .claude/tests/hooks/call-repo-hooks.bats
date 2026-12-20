@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/call-repo.sh _lib/post-commit-detect.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/phase0.5-post-commit-rerun.sh hooks/post-commit-template-lint.sh hooks/task-issue-reconcile.sh hooks/phase1-post-commit-resume.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh hooks/pr-trigger.sh
+# covers: _lib/call-repo.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
 #
 # (#2668) Claude Code runs a session's hooks in the directory the session
 # STARTED in. The tool call can work somewhere else — a git worktree, another
@@ -134,10 +134,6 @@ _resolved_only_in_b() { # $1 = expected status, $2 = expected output fragment, o
 }
 
 _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%s}}' "$(jq -Rn --arg c "$1" '$c')"; }
-_bash_post() { # $1 = command, $2 = exit code
-	printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":%s},"tool_response":{"stdout":%s,"exit_code":%s,"exitCode":%s}}' \
-		"$(jq -Rn --arg c "$1" '$c')" "$(jq -Rn --arg c "${3:-}" '$c')" "$2" "$2"
-}
 
 # --- PreToolUse gates --------------------------------------------------------
 
@@ -267,42 +263,17 @@ _bash_post() { # $1 = command, $2 = exit code
 	_resolved_only_in_b 0 -
 }
 
-@test "phase0.5-post-commit-rerun reads the commit in the call's repo (#2668)" {
-	_run_from_a phase0.5-post-commit-rerun.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 "$B/.claude/review-config.yml missing"
-}
-
-@test "post-commit-template-lint reads the commit in the call's repo (#2668)" {
-	_run_from_a post-commit-template-lint.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "task-issue-reconcile reads the commit in the call's repo (#2668)" {
-	_run_from_a task-issue-reconcile.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "phase1-post-commit-resume reads the commit in the call's repo (#2668)" {
-	_run_from_a phase1-post-commit-resume.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "pr-trigger resolves the call's repo (#2668)" {
-	_run_from_a pr-trigger.sh "$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5')"
-	_resolved_only_in_b 0 'PR #5 just created'
-}
-
 @test "a hook run by a bare relative path with CDPATH set still finds its libs (#2668)" {
 	# When a CDPATH entry resolves the directory, `cd` prints it, and a
 	# captured HOOK_DIR would hold two lines: the lib check then fails, and the
 	# hook stays in the start repo. `CDPATH='' cd --` keeps the capture clean.
 	local p
-	p=$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5' | jq -c --arg c "$B" '. + {cwd: $c}')
+	p=$(_bash_pre 'coderabbit review --plain' | jq -c --arg c "$B" '. + {cwd: $c}')
 	: >"$CALLS"
 	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" CDPATH=".:$TEST_TMP" \
-		bash -c 'cd "$1" && bash hooks/pr-trigger.sh <<<"$2"' _ "$PLUGIN" "$p"
+		bash -c 'cd "$1" && bash hooks/phase0.5-before-cr.sh <<<"$2"' _ "$PLUGIN" "$p"
 	[[ $output != *"call-repo.sh missing"* ]] || return 1
-	_resolved_only_in_b 0 'PR #5 just created'
+	_resolved_only_in_b 0 'phase0.5-before-cr: Phase 0.5 log not found'
 }
 
 # --- Stop ---------------------------------------------------------------------

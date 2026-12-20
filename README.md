@@ -86,7 +86,6 @@ Server-side workflow gates (`.github/workflows/pr-lint.yml`, `pr-labeler.yml`) h
 | Pre-push | `hooks/pre-push-pipeline-gate.sh` (Phase 0.5/1/2 evidence) | (none; advisory) |
 | Turn end | `hooks/next-task-stop-nudge.sh` (#2555 next open task) | (none; session-local) |
 | Every tool call | `hooks/task-queue-track.sh` (#2555 stale `in_progress` item) | (none; session-local) |
-| Post-commit | `hooks/task-issue-reconcile.sh` (#2555 commit vs task list) | (none; session-local) |
 
 ### Task-queue nudges (#2551)
 

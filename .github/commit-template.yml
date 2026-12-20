@@ -3,7 +3,7 @@
 # Consumed by:
 #   - skills/git-commit/run.sh — drafts via Copilot gpt-4.1 using this as system context
 #   - pre-commit-hooks/commit-template-check.sh — schema drift guard
-#   - hooks/post-commit-template-lint.sh — post-commit lint, warns on drift
+#   - scripts/commit/validate-message.sh — the git-commit wrapper's check of each message
 #
 # Convention: Conventional Commits 1.0.0 + 70-char subject cap + body required
 # for feat/fix/refactor/perf explaining the WHY (not the WHAT).

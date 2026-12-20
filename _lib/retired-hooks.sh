@@ -23,6 +23,17 @@ set -u
 #                                 prunes after every merge now
 #   cr-pause-detector.sh   #2700  never ran; scripts/cr/watch-until-done.sh
 #                                 handles paused reviews now
+#   pr-trigger.sh, phase1-post-commit-resume.sh, phase0.5-post-commit-rerun.sh,
+#   post-commit-template-lint.sh, post-tool-failure.sh, task-issue-reconcile.sh
+#                          #2697  never ran either: each waited for the same
+#                                 exit code. ship-pr-cycle drives the PR and
+#                                 review stages, the git-commit wrapper checks
+#                                 each message (scripts/commit/validate-
+#                                 message.sh), Claude Code's transcripts keep
+#                                 every failed call, and the task-issue nudge,
+#                                 awake, would block the call after nearly
+#                                 every commit in a session that keeps its
+#                                 tasks outside TaskUpdate
 #
 # Sourced library — `set -u` only, so the caller's errexit/pipefail stay its own.
 #
@@ -35,5 +46,11 @@ retired_hooks() {
 next-step-advisor.sh
 pr-close-prune.sh
 cr-pause-detector.sh
+pr-trigger.sh
+phase1-post-commit-resume.sh
+phase0.5-post-commit-rerun.sh
+post-commit-template-lint.sh
+post-tool-failure.sh
+task-issue-reconcile.sh
 EOF
 }

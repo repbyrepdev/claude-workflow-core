@@ -5,6 +5,7 @@
 # `.tool_response.exitCode`, a field Claude Code's Bash payload does not carry,
 # and one printed a top-level `additionalContext`, which Claude Code drops. Their
 # own suites hand-built payloads WITH an exit code, so every suite was green.
+# Six more waited on the same field and were deleted the same way.
 #
 # This suite keeps that from coming back, in two halves:
 #   contract  every hook that declares `# event: PostToolUse` is run on the
@@ -177,24 +178,12 @@ _code_matches() {
 	}
 }
 
-# Hooks that still read tool_response's exit code, each waiting on the owner's
-# fix-or-delete call (#2697 out of scope: "file them separately"). On the real
-# payload each one sees no exit code and stands down, as the three deleted
-# hooks did. The list may only shrink: the test below fails once an entry no
-# longer reads one, so a fix takes its entry out with it.
-EXIT_CODE_PENDING="hooks/phase1-post-commit-resume.sh
-hooks/post-tool-failure.sh
-hooks/pr-trigger.sh
-_lib/post-commit-detect.sh"
-
-@test "no hook reads tool_response's exit code, beyond the listed pending ones (#2697)" {
-	local found f rel bad=""
+@test "no hook reads tool_response's exit code (#2697)" {
+	local found f bad=""
 	found=$(_code_matches 'tool_response.*(exitCode|exit_code)')
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
-		rel=${f#"$PLUGIN"/}
-		rel=${rel%%:*}
-		printf '%s\n' "$EXIT_CODE_PENDING" | grep -qxF "$rel" || bad="$bad$f"$'\n'
+		bad="$bad$f"$'\n'
 	done <<<"$found"
 	[ -z "$bad" ] || {
 		echo "reads an exit code Claude Code's Bash payload never carries (a failed call is a PostToolUseFailure event):"
@@ -203,16 +192,21 @@ _lib/post-commit-detect.sh"
 	}
 }
 
-@test "every pending exit-code reader still reads one, so the list only shrinks (#2697)" {
-	local p
-	while IFS= read -r p; do
-		[ -f "$PLUGIN/$p" ] || {
-			echo "$p is gone: take it out of EXIT_CODE_PENDING"
+@test "the hooks deleted for reading that exit code stay retired (#2697)" {
+	# Deleting a hook leaves its launcher and its settings.json entries behind.
+	# _lib/retired-hooks.sh is what clears them, so each name stays listed.
+	local n retired
+	retired=$(bash -c '. "$1/_lib/retired-hooks.sh" && retired_hooks' _ "$PLUGIN") || return 1
+	for n in next-step-advisor.sh pr-close-prune.sh cr-pause-detector.sh pr-trigger.sh \
+		phase1-post-commit-resume.sh phase0.5-post-commit-rerun.sh post-commit-template-lint.sh \
+		post-tool-failure.sh task-issue-reconcile.sh; do
+		printf '%s\n' "$retired" | grep -qxF "$n" || {
+			echo "$n is missing from _lib/retired-hooks.sh"
 			return 1
 		}
-		grep -vE '^[[:space:]]*#' "$PLUGIN/$p" | grep -qE 'tool_response.*(exitCode|exit_code)' || {
-			echo "$p no longer reads an exit code: take it out of EXIT_CODE_PENDING"
+		[ ! -e "$PLUGIN/hooks/$n" ] || {
+			echo "$n is back in hooks/"
 			return 1
 		}
-	done <<<"$EXIT_CODE_PENDING"
+	done
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: hooks/next-task-stop-nudge.sh hooks/task-issue-reconcile.sh hooks/task-queue-track.sh
+# covers: hooks/next-task-stop-nudge.sh hooks/task-queue-track.sh
 #
 # (#2555) The three mechanical nudges. Each writes a hook-ack diagnostic and
 # registers a sentinel, so `stale-state-gate.sh` denies the next tool call

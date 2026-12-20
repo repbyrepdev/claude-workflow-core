@@ -229,8 +229,8 @@ auto-merge also requires `allow_auto_merge` on the repository — if it is off,
 
 ## Task-queue nudges are NOT this pipeline (#2551)
 
-`hooks/next-task-stop-nudge.sh`, the staleness check in
-`hooks/task-queue-track.sh`, and `hooks/task-issue-reconcile.sh` advance the
+`hooks/next-task-stop-nudge.sh` and the staleness check in
+`hooks/task-queue-track.sh` advance the
 WORK QUEUE. This skill advances the PIPELINE. They are separate mechanisms and
 the stall #2551 records happens in the gap between them: `next` mechanically
 moves a PR from stage to stage, and nothing mechanically moved the agent from
