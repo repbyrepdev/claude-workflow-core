@@ -293,6 +293,71 @@ _state_file_for_finding() {
 	printf '%s/%s-%s.json\n' "$STATE_DIR" "$slug" "$hash"
 }
 
+# (#2675) A per-finding-id exclusive lock. mkdir is atomic on every
+# filesystem this runs on, and macOS ships no flock(1); the shape follows
+# _lib/task-queue.sh's _task_queue_lock. One finding-id maps to one lockdir,
+# keyed like its state file: $STATE_DIR/.<slug>-<hash>.lock (dot-named, so
+# cmd_audit's *.json glob never sees it). The holder writes its pid inside;
+# a waiter that finds that pid gone reclaims the lock (a record-fix killed
+# mid-write), and one with no pid written for a minute (killed between mkdir
+# and the write) is reclaimed too.
+#
+# FAIL CLOSED, unlike task-queue's fail-open WARN: when the budget runs out
+# the caller refuses to write. record-fix must not silently break the
+# single-use baseline contract by writing unlocked.
+_PROVE_LOCK_HELD=""
+_prove_lock_dir() { # $1 = finding-id
+	local sf base
+	sf=$(_state_file_for_finding "$1") || return 1
+	base=${sf##*/}
+	printf '%s/.%s.lock\n' "$STATE_DIR" "${base%.json}"
+}
+_prove_lock() { # $1 = finding-id
+	local lockdir tries=0 holder cur
+	lockdir=$(_prove_lock_dir "$1") || return 1
+	mkdir -p "$STATE_DIR" || return 1
+	while ! mkdir "$lockdir" 2>/dev/null; do
+		tries=$((tries + 1))
+		holder=$(cat "$lockdir/pid" 2>/dev/null || true)
+		if [[ $holder =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+			# Re-read just before removing: only the dead holder's lock is
+			# reclaimed, never one a faster waiter has just taken.
+			cur=$(cat "$lockdir/pid" 2>/dev/null || true)
+			if [ "$cur" = "$holder" ]; then
+				echo "record-fix: reclaiming the lock of a record-fix that is gone (pid $holder): $lockdir" >&2
+				rm -f "$lockdir/pid"
+				rmdir "$lockdir" 2>/dev/null || true
+			fi
+			continue
+		fi
+		if [ -z "$holder" ] && [ -n "$(find "$lockdir" -maxdepth 0 -type d -mmin +1 2>/dev/null)" ]; then
+			echo "record-fix: reclaiming a lock with no owner for over a minute: $lockdir" >&2
+			rmdir "$lockdir" 2>/dev/null || true
+			continue
+		fi
+		if [ "$tries" -ge 3000 ]; then
+			echo "error: record-fix could not lock finding-id $1 within 30s ($lockdir, held by pid ${holder:-unknown}) — refusing to write unlocked, since a concurrent record-fix could consume one baseline twice (#2656)" >&2
+			return 1
+		fi
+		sleep 0.01
+	done
+	if ! printf '%s\n' "$$" >"$lockdir/pid"; then
+		rmdir "$lockdir" 2>/dev/null || true
+		echo "error: record-fix could not write its pid into $lockdir — refusing to write unlocked (#2656)" >&2
+		return 1
+	fi
+	_PROVE_LOCK_HELD=$lockdir
+}
+# Idempotent and owner-checked: it releases only the lock this process
+# took, so a second call, or one from a process that never locked, is a
+# no-op.
+_prove_unlock() {
+	[ -n "$_PROVE_LOCK_HELD" ] || return 0
+	rm -f "$_PROVE_LOCK_HELD/pid"
+	rmdir "$_PROVE_LOCK_HELD" 2>/dev/null || true
+	_PROVE_LOCK_HELD=""
+}
+
 # ----- help -----
 
 # CR review #656: previous --help dumped every `^#` line via grep+sed,
@@ -720,12 +785,12 @@ cmd_record_rejection() {
 				# the 404 branch — DNS / resolver / network errors share
 				# that wording and would false-match as "issue missing".
 				# Generic network errors now fall through to the catch-all.
-				if echo "$gh_msg" | grep -qiE 'not found|HTTP 404|GraphQL: Could not resolve to an Issue'; then
+				if grep -qiE 'not found|HTTP 404|GraphQL: Could not resolve to an Issue' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue does not exist on the current repo's GitHub" >&2
-				elif echo "$gh_msg" | grep -qiE 'rate.limit|API rate|secondary rate'; then
+				elif grep -qiE 'rate.limit|API rate|secondary rate' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue verification hit gh API RATE LIMIT — retry after reset, or PROVE_YOURSELF_VERIFY_OFFLINE=1 (audit-logged)" >&2
 					echo "  $gh_msg" >&2
-				elif echo "$gh_msg" | grep -qiE 'authentication|not logged in|gh auth login|401|unauthorized|HTTP 403|Forbidden|Resource not accessible|Bad credentials|requires authentication'; then
+				elif grep -qiE 'authentication|not logged in|gh auth login|401|unauthorized|HTTP 403|Forbidden|Resource not accessible|Bad credentials|requires authentication' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue verification failed — gh AUTHENTICATION/AUTHORIZATION required. Run: gh auth login (or check repo scope)" >&2
 					echo "  $gh_msg" >&2
 				else
