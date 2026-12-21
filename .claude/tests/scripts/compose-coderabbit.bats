@@ -378,7 +378,7 @@ reviews:
   auto_review:
     path_filters:
       - "!vendor/**"
-      - "src/**"
+      - "!dist/**"
 EOF
 	mkdir -p "$TMP/emptyhooks"
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/pf-base.yaml" --overlay "$TMP/pf-overlay.yaml" --out "$TMP/.coderabbit.yaml"
@@ -393,7 +393,7 @@ EOF
 		return 1
 		;;
 	esac
-	[ "$(yq -r '.reviews.path_filters | join(",")' "$TMP/.coderabbit.yaml")" = '!**/*.md,!vendor/**,src/**' ] || {
+	[ "$(yq -r '.reviews.path_filters | join(",")' "$TMP/.coderabbit.yaml")" = '!**/*.md,!vendor/**,!dist/**' ] || {
 		echo "path_filters: $(yq -r '.reviews.path_filters' "$TMP/.coderabbit.yaml")"
 		return 1
 	}
@@ -414,4 +414,92 @@ EOF
 		return 1
 	}
 	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+# _includes <file> — the include patterns (no leading "!") in its path_filters.
+_includes() {
+	yq -r '[(.reviews.path_filters, .reviews.auto_review.path_filters) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("^!") | not)] | join(" ")' "$1"
+}
+
+@test "#2708: the repo's base and composed config hold no include pattern" {
+	# Any include turns path_filters into an allowlist; beside !**/*.md, four
+	# of them turned CodeRabbit's review off for this repository.
+	local root="${BATS_TEST_DIRNAME}/../../.."
+	local f inc
+	for f in .coderabbit.base.yaml .coderabbit.yaml; do
+		inc=$(_includes "$root/$f") || return 1
+		[ -z "$inc" ] || {
+			echo "$f has include pattern(s): $inc"
+			return 1
+		}
+	done
+	[ "$(yq -r '.reviews.path_filters | length' "$root/.coderabbit.yaml")" -gt 0 ] || return 1
+}
+
+@test "#2708: compose refuses an include pattern in the base" {
+	cat >"$TMP/inc-base.yaml" <<'EOF'
+reviews:
+  path_filters:
+    - "!LICENSE"
+    - "src/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/inc-base.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 2 ] || {
+		echo "a base include gave $status: $output"
+		return 1
+	}
+	case "$output" in
+	*"include pattern(s) in path_filters: src/**"*allowlist*) ;;
+	*)
+		echo "the refusal did not name the include and the rule: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+@test "#2708: compose refuses an overlay include without the opt-in, at either location" {
+	mkdir -p "$TMP/emptyhooks"
+	local loc
+	for loc in new old; do
+		if [ "$loc" = new ]; then
+			printf 'reviews:\n  path_filters:\n    - "src/**"\n' >"$TMP/inc-overlay.yaml"
+		else
+			printf 'reviews:\n  auto_review:\n    path_filters:\n      - "src/**"\n' >"$TMP/inc-overlay.yaml"
+		fi
+		run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+		[ "$status" -eq 2 ] || {
+			echo "an overlay include ($loc location) gave $status: $output"
+			return 1
+		}
+		case "$output" in
+		*"x-allowlist-intended: true"*) ;;
+		*)
+			echo "the refusal did not name the opt-in: $output"
+			return 1
+			;;
+		esac
+		[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+	done
+}
+
+@test "#2708: x-allowlist-intended lets an overlay add an include, and is dropped" {
+	cat >"$TMP/inc-overlay.yaml" <<'EOF'
+x-allowlist-intended: true
+reviews:
+  path_filters:
+    - "src/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 0 ] || {
+		echo "an opted-in overlay include gave $status: $output"
+		return 1
+	}
+	[ "$(_includes "$TMP/.coderabbit.yaml")" = "src/**" ] || return 1
+	[ "$(yq -r 'has("x-allowlist-intended")' "$TMP/.coderabbit.yaml")" = false ] || {
+		echo "the opt-in key reached CodeRabbit's file: $(cat "$TMP/.coderabbit.yaml")"
+		return 1
+	}
 }

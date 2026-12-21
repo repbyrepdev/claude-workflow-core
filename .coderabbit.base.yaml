@@ -69,17 +69,14 @@ reviews:
       - "rollback:"
     ignore_usernames:
       - "renovate[bot]"
-  # Generic doc/asset skips. Re-includes FIRST (order matters): SKILL.md +
-  # CLAUDE.md/AGENTS.md drive auto-invocation + operating rules, so they ARE
-  # reviewed. Repos append repo-specific source paths via overlay. The key is
-  # reviews.path_filters: under reviews.auto_review CodeRabbit rejects it as
-  # an unrecognized key and reviews every file (#2708).
+  # Generic asset skips: EXCLUSIONS ONLY. CodeRabbit treats any include
+  # pattern (an entry without a leading "!") as an allowlist: it then reviews
+  # only files that match an include, and an exclusion always wins over one
+  # (docs.coderabbit.ai/pr-reviews/which-files). So the base must never hold
+  # an include; scripts/compose-coderabbit.sh refuses one (#2708). Repos
+  # append their own exclusions via overlay. The key is reviews.path_filters:
+  # under reviews.auto_review CodeRabbit ignores it as an unrecognized key.
   path_filters:
-    - ".claude/skills/**/*.md"
-    - "CLAUDE.md"
-    - "AGENTS.md"
-    - "GEMINI.md"
-    - "!**/*.md"
     - "!LICENSE"
     - "!.gitignore"
     - "!.github/ISSUE_TEMPLATE/**"
