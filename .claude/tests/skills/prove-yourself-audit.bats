@@ -45,7 +45,19 @@ setup() {
 	}
 }
 
+# _reap_holder — kill and wait for the lock holder _hold_t1_lock started, if
+# any. The holder loops until killed, so teardown reaps it too: a test that
+# fails, or a readiness poll that expires, never leaves it running (CR on
+# #2709).
+_reap_holder() {
+	[ -n "${HOLDER:-}" ] || return 0
+	kill -9 "$HOLDER" 2>/dev/null || true
+	wait "$HOLDER" 2>/dev/null || true
+	HOLDER=""
+}
+
 teardown() {
+	_reap_holder
 	[ -n "${TEST_TMP:-}" ] && rm -rf "$TEST_TMP"
 }
 
@@ -886,7 +898,25 @@ _hold_t1_lock() {
 		sleep 0.1
 	done
 	echo "the holder never took the lock"
+	_reap_holder
 	return 1
+}
+
+@test "#2709: a lock holder left running is reaped" {
+	# Its output is closed, so even a holder never reaped cannot hold the
+	# test run open; it ends by itself in 30 seconds.
+	sleep 30 >/dev/null 2>&1 3>&- &
+	HOLDER=$!
+	local pid=$HOLDER
+	_reap_holder || return 1
+	[ -z "$HOLDER" ] || return 1
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "the holder $pid is still running"
+		return 1
+	fi
+	# With no holder it is a no-op.
+	run _reap_holder
+	[ "$status" -eq 0 ] || return 1
 }
 
 @test "#2709: a record-fix whose lock holder is STOPPED times out instead of entering" {

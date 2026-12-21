@@ -55,6 +55,13 @@ _tool_or_fails_closed() { # $1 = tool; rc 0 when installed, else asserts the ref
 		echo "forcing a missing $1 returned $status, expected the fail-closed 2: $output"
 		return 2
 	}
+	case "$output" in
+	*"neither flock(1) nor lockf(1) is available"*) ;;
+	*)
+		echo "forcing a missing $1 failed closed without saying why: $output"
+		return 2
+		;;
+	esac
 	return 1
 }
 
@@ -73,6 +80,10 @@ _tool_or_fails_closed() { # $1 = tool; rc 0 when installed, else asserts the ref
 		HOLDER=""
 		[ "$status" -eq 75 ] || {
 			echo "with $tool, a second caller got $status while the stopped holder had the lock, expected 75: $output"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "with $tool, a timeout printed: $output"
 			return 1
 		}
 	done
@@ -94,6 +105,10 @@ _tool_or_fails_closed() { # $1 = tool; rc 0 when installed, else asserts the ref
 			echo "with $tool, the killed holder's lock outlived it: $status $output"
 			return 1
 		}
+		[ -z "$output" ] || {
+			echo "with $tool, taking a free lock printed: $output"
+			return 1
+		}
 	done
 }
 
@@ -110,6 +125,7 @@ _tool_or_fails_closed() { # $1 = tool; rc 0 when installed, else asserts the ref
 			echo "with $tool, a busy lock gave $status, expected 75: $output"
 			return 1
 		}
+		[ -z "$output" ] || return 1
 		kill -9 "$HOLDER"
 		wait "$HOLDER" 2>/dev/null || true
 		HOLDER=""
@@ -119,6 +135,7 @@ _tool_or_fails_closed() { # $1 = tool; rc 0 when installed, else asserts the ref
 			echo "with $tool, the lock was not free after fd_unlock: $status $output"
 			return 1
 		}
+		[ -z "$output" ] || return 1
 	done
 }
 
