@@ -313,6 +313,65 @@ check_sh_gate() {
 }
 
 # ---------- LAYER 2: staged .bats gate ----------
+#
+# (#2703) In a MERGE, `git diff --cached` compares the result with HEAD,
+# which is only the first parent. Every test edit that arrived from the
+# other parent then reads as this commit's own: a branch that rewrote or
+# dropped an assertion, already gated on its own side, got its merge
+# refused as a "silent weakening", and each such merge needed
+# TEST_GATE_WEAKEN_OK=1, an override the owner approves every time.
+#
+# A merge commit's own change is what git's combined diff marks against
+# EVERY parent: `--` a line all parents had that the result drops, `++` a
+# line no parent had. Layer 2 counts only those lines in a merge. Deleting
+# an assertion that every side kept is still a removal, and a file taken
+# whole from one side has no such lines. Anything that stops this being
+# worked out leaves MERGE_TREE empty, and the plain diff against HEAD runs:
+# it over-counts, so it can only refuse more, never less.
+MERGE_TREE=""
+MERGE_NPARENTS=0
+_merge_setup() {
+	local head_file sha
+	head_file=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || return 0
+	[ -s "$head_file" ] || return 0
+	git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || return 0
+	MERGE_PARENTS=(HEAD)
+	MERGE_NPARENTS=1
+	# One line per merged head: two or more for an octopus merge.
+	while IFS= read -r sha || [ -n "$sha" ]; do
+		[ -n "$sha" ] || continue
+		git rev-parse -q --verify "$sha^{commit}" >/dev/null 2>&1 || return 0
+		MERGE_PARENTS+=("$sha")
+		MERGE_NPARENTS=$((MERGE_NPARENTS + 1))
+	done <"$head_file"
+	[ "$MERGE_NPARENTS" -ge 2 ] || return 0
+	# The staged result as a tree: the one `git commit` is about to write.
+	MERGE_TREE=$(git write-tree 2>/dev/null) || MERGE_TREE=""
+}
+_merge_setup
+
+# The lines this commit itself adds (+) and drops (-) in $1, in unified-diff
+# form, so every counter below reads a merge exactly as a plain commit.
+_own_diff() {
+	if [ -n "$MERGE_TREE" ]; then
+		local combined
+		if combined=$(git diff --no-ext-diff --no-color -c "$MERGE_TREE" "${MERGE_PARENTS[@]}" -- "$1" 2>/dev/null); then
+			# A hunk line opens with one marker column per parent.
+			printf '%s\n' "$combined" | awk -v n="$MERGE_NPARENTS" '
+				BEGIN { for (i = 0; i < n; i++) { all_add = all_add "+"; all_drop = all_drop "-" } }
+				/^diff / { in_hunk = 0; next }
+				/^@@@/ { in_hunk = 1; next }
+				!in_hunk { next }
+				{
+					m = substr($0, 1, n)
+					if (m == all_add) print "+" substr($0, n + 1)
+					else if (m == all_drop) print "-" substr($0, n + 1)
+				}'
+			return 0
+		fi
+	fi
+	git diff --cached -- "$1" 2>/dev/null
+}
 
 check_bats_gate() {
 	local b=$1
@@ -334,13 +393,13 @@ check_bats_gate() {
 	# `[ ` / `[[ ` / `run ` / `assert_` ANYWHERE on a diff line, not just
 	# at line start. The `|| true` suffixes are required under pipefail
 	# because grep returns non-zero on zero matches.
-	added_asserts=$(git diff --cached -- "$b" 2>/dev/null |
+	added_asserts=$(_own_diff "$b" |
 		grep -v '^+++' | grep -cE '^\+.*([[:space:]]\[[[:space:]]|[[:space:]]\[\[[[:space:]]|[[:space:]]run[[:space:]]|[[:space:]]assert_|\{[[:space:]]*\[[[:space:]])' || true)
-	removed_asserts=$(git diff --cached -- "$b" 2>/dev/null |
+	removed_asserts=$(_own_diff "$b" |
 		grep -v '^---' | grep -cE '^-.*([[:space:]]\[[[:space:]]|[[:space:]]\[\[[[:space:]]|[[:space:]]run[[:space:]]|[[:space:]]assert_|\{[[:space:]]*\[[[:space:]])' || true)
 
 	# Count added `skip "..."` OR `skip '...'` calls WITHOUT a #NNN ref in the message.
-	added_skips_no_ref=$(git diff --cached -- "$b" 2>/dev/null |
+	added_skips_no_ref=$(_own_diff "$b" |
 		grep -E '^\+[[:space:]]*skip[[:space:]]+["\047]' |
 		grep -vcE '#[0-9]+' || true)
 
@@ -362,6 +421,7 @@ check_bats_gate() {
 	# Net-negative assertions: refuse
 	if [ "$removed_asserts" -gt "$added_asserts" ]; then
 		echo "bats-gate: $b removed more assertions ($removed_asserts) than it added ($added_asserts)" >&2
+		[ -z "$MERGE_TREE" ] || echo "  (merge: counting only lines this merge changes against every parent)" >&2
 		echo "  Looks like a silent weakening. If the spec genuinely changed, set TEST_GATE_WEAKEN_OK=1" >&2
 		_bats_gate_ack "assertion-weakening" "$b"
 		FAIL=$((FAIL + 1))

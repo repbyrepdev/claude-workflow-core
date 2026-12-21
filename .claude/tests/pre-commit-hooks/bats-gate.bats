@@ -322,3 +322,213 @@ _assert_suite_saw_clean_git_env() {
 		return 1
 	}
 }
+
+# ---- layer 2 counts what the commit itself changes (#2703) ----------------
+#
+# In a merge, `git diff --cached` compares the result with HEAD, the first
+# parent only, so test edits that arrived from the other parent read as the
+# merge's own. These run real merges in the fixture repo.
+
+_commit() { # $1 = message. The fixture repo's own commits, with no hooks.
+	git -C "$WORK" -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m "$1"
+}
+
+_stage_lines() { # $1 = file under .claude/tests, then one argument per line
+	local f="$WORK/.claude/tests/$1"
+	shift
+	printf '%s\n' "$@" >"$f"
+	git -C "$WORK" add "$f"
+}
+
+# x.bats as the base has it: four assertion lines.
+_x_base() {
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '	[ "$output" = "" ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '}'
+}
+
+# A merge that is stopped before its commit. The other parent (side) rewrote
+# one assertion and dropped one in x.bats, and dropped one in y.bats. Our
+# parent added an assertion to x.bats, so the merged x.bats matches NEITHER
+# parent, and y.bats is taken whole from side.
+_merge_other_side_weakened() {
+	_x_base
+	_stage_lines y.bats '@test "c" {' '	run true' '	[ "$status" -eq 0 ]' '	[ -z "$output" ]' '}'
+	_commit base || return 1
+	git -C "$WORK" checkout -q -b side || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ] || return 1' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '}'
+	_stage_lines y.bats '@test "c" {' '	run true' '	[ "$status" -eq 0 ]' '}'
+	_commit side || return 1
+	git -C "$WORK" checkout -q - || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '	[ "$output" = "" ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '	[ -z "$output" ]' '}'
+	_commit ours || return 1
+	git -C "$WORK" -c core.hooksPath=/dev/null merge -q --no-ff --no-commit side >/dev/null || return 1
+	git -C "$WORK" rev-parse -q --verify MERGE_HEAD >/dev/null || {
+		echo "the fixture did not leave a merge in progress"
+		return 1
+	}
+}
+
+@test "#2703: a merge passes when the OTHER parent removed or rewrote assertions" {
+	# The false positive. Both files read as removals against HEAD, so the
+	# merge needed the weakening override for changes it never made.
+	_merge_other_side_weakened || return 1
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "a merge was refused for the other parent's test edits (rc $status): $output"
+		return 1
+	}
+}
+
+@test "#2703: a merge resolution that deletes an assertion BOTH parents have is refused" {
+	# The merge's own weakening must still count: both parents have
+	# test b's status check, and the resolution drops it.
+	_merge_other_side_weakened || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ] || return 1' '}' \
+		'@test "b" {' '	run false' '	[ -z "$output" ]' '}'
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "a resolution that drops an assertion every parent has returned $status, expected 1: $output"
+		return 1
+	}
+	case "$output" in
+	*"x.bats removed more assertions (1) than it added (0)"*) ;;
+	*)
+		echo "expected exactly the resolution's own removal to be counted: $output"
+		return 1
+		;;
+	esac
+	# y.bats came whole from the other parent, so it is not the merge's.
+	case "$output" in
+	*y.bats*)
+		echo "y.bats, taken unchanged from the other parent, was blamed on the merge: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2703: a plain commit that removes an assertion is still refused" {
+	_x_base
+	_commit base || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '}'
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "a plain commit that drops an assertion returned $status, expected 1: $output"
+		return 1
+	}
+	case "$output" in
+	*"x.bats removed more assertions (1) than it added (0)"*) ;;
+	*)
+		echo "the refusal does not name the file and its counts: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*merge:*)
+		echo "a plain commit was counted as a merge: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2703: a plain commit that adds assertions passes" {
+	_x_base
+	_commit base || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '	[ "$output" = "" ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '	[ -z "$output" ]' '}'
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "a plain commit that only adds an assertion was refused (rc $status): $output"
+		return 1
+	}
+}
+
+@test "#2703: the other parent's untracked skip does not block a merge; the resolution's own does" {
+	# Same layer, same diff: the skip check had the identical false positive.
+	_x_base
+	_commit base || return 1
+	git -C "$WORK" checkout -q -b side || return 1
+	_stage_lines x.bats '@test "a" {' '	skip "flaky"' '	run true' '	[ "$status" -eq 0 ]' '	[ "$output" = "" ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '}'
+	_commit side || return 1
+	git -C "$WORK" checkout -q - || return 1
+	_stage_lines z.bats '@test "z" {' '	run true' '}'
+	_commit ours || return 1
+	git -C "$WORK" -c core.hooksPath=/dev/null merge -q --no-ff --no-commit side >/dev/null || return 1
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "a merge was refused for a skip the other parent added (rc $status): $output"
+		return 1
+	}
+	_stage_lines x.bats '@test "a" {' '	skip "flaky"' '	run true' '	[ "$status" -eq 0 ]' '	[ "$output" = "" ]' '}' \
+		'@test "b" {' '	skip "also flaky"' '	run false' '	[ "$status" -eq 1 ]' '}'
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "a skip the resolution itself added returned $status, expected 1: $output"
+		return 1
+	}
+	case "$output" in
+	*"x.bats added 1 skip(s)"*) ;;
+	*)
+		echo "expected exactly the resolution's own skip to be counted: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2703: an octopus merge counts against every parent" {
+	_x_base
+	_stage_lines y.bats '@test "c" {' '	run true' '	[ "$status" -eq 0 ]' '	[ -z "$output" ]' '}'
+	_commit base || return 1
+	git -C "$WORK" checkout -q -b one || return 1
+	_stage_lines y.bats '@test "c" {' '	run true' '	[ "$status" -eq 0 ]' '}'
+	_commit one || return 1
+	git -C "$WORK" checkout -q - || return 1
+	git -C "$WORK" checkout -q -b two || return 1
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '}' \
+		'@test "b" {' '	run false' '	[ "$status" -eq 1 ]' '}'
+	_commit two || return 1
+	git -C "$WORK" checkout -q - || return 1
+	_stage_lines z.bats '@test "z" {' '	run true' '}'
+	_commit ours || return 1
+	git -C "$WORK" -c core.hooksPath=/dev/null merge -q --no-ff --no-commit one two >/dev/null 2>&1 || return 1
+	[ "$(wc -l <"$WORK/.git/MERGE_HEAD")" -eq 2 ] || {
+		echo "the fixture is not an octopus merge: $(cat "$WORK/.git/MERGE_HEAD")"
+		return 1
+	}
+	_run_gate
+	[ "$status" -eq 0 ] || {
+		echo "an octopus merge was refused for its parents' own edits (rc $status): $output"
+		return 1
+	}
+	# Every parent has test b's status check; dropping it is the merge's own.
+	_stage_lines x.bats '@test "a" {' '	run true' '	[ "$status" -eq 0 ]' '}' \
+		'@test "b" {' '	run false' '}'
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "an octopus resolution that drops an assertion every parent has returned $status, expected 1: $output"
+		return 1
+	}
+}
+
+@test "#2703: a merge whose parents cannot be read falls back to the strict count" {
+	# Fail safe, not open: if the merge's own change cannot be worked out,
+	# the gate counts against HEAD as it always did, which can only refuse
+	# more.
+	_merge_other_side_weakened || return 1
+	printf '%s\n' 0123456789abcdef0123456789abcdef01234567 >"$WORK/.git/MERGE_HEAD"
+	_run_gate
+	[ "$status" -eq 1 ] || {
+		echo "an unreadable MERGE_HEAD did not fall back to the strict count (rc $status): $output"
+		return 1
+	}
+	case "$output" in
+	*"y.bats removed more assertions"*) ;;
+	*)
+		echo "expected the plain diff against HEAD to count y.bats: $output"
+		return 1
+		;;
+	esac
+}
