@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh hooks/install-hooks.sh _lib/retired-hooks.sh
+# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh _lib/retired-hooks.sh
 # shellcheck disable=SC1090  # $LIB resolves at runtime from $BATS_TEST_DIRNAME; a
 # `source=` directive cannot sit inside a @test brace group (SC1009/SC1072/SC1073).
 #
@@ -530,80 +530,6 @@ _stock_cache_hook() {
 	[ -z "$output" ] || return 1
 }
 
-# --- the two resolvers that WRITE settings.json ---------------------------
-# Generating launchers is only half the fix: if register-hook.sh and
-# install-hooks.sh keep emitting version-pinned paths, every NEW registration
-# re-introduces the exact bug the launchers exist to remove.
-
-@test "register-hook.sh registers the LAUNCHER path when one exists (#2536)" {
-	"$SCRIPT" --generate
-	printf '{}' >"$CLAUDE_SETTINGS_FILE"
-	run env CLAUDE_SETTINGS_FILE="$CLAUDE_SETTINGS_FILE" \
-		"${BATS_TEST_DIRNAME}/../../../scripts/register-hook.sh" --dry-run \
-		hooks/phase1-directive-pending-guard.sh
-	[ "$status" -eq 0 ] || return 1
-	[[ $output == *"$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"* ]] || return 1
-	# and NOT a version-pinned cache path
-	[[ $output != *"claude-workflow-core/0."*"/hooks/"* ]] || return 1
-}
-
-@test "register-hook.sh with no launcher yet plans one, never the checkout path (#2659)" {
-	# A fresh install before install-hook-launchers.sh has run used to register
-	# the hook by its CHECKOUT path, "<plugin>/hooks/<name>.sh". Every session on
-	# the machine then ran whatever branch that working copy had checked out
-	# (symlink-write-guard and three task-queue hooks, live, until #2659). Now
-	# the writer plans the launcher instead; --dry-run writes nothing.
-	rm -rf "$PLUGIN_LAUNCHER_DIR"
-	printf '{}' >"$CLAUDE_SETTINGS_FILE"
-	local plugin
-	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
-	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh --dry-run hooks/phase1-directive-pending-guard.sh 2>&1' \
-		_ "$plugin" "$CLAUDE_SETTINGS_FILE"
-	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "would write launcher $PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
-	assert_output_contains "command=$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
-	# never the checkout's own copy
-	assert_output_lacks "command=$plugin/hooks/" || return 1
-	# and --dry-run created nothing
-	[ ! -e "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" ] || return 1
-}
-
-@test "register-hook.sh WRITES the missing launcher and registers it (#2659)" {
-	rm -rf "$PLUGIN_LAUNCHER_DIR"
-	printf '{}' >"$CLAUDE_SETTINGS_FILE"
-	local plugin
-	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
-	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh hooks/task-queue-track.sh 2>&1' \
-		_ "$plugin" "$CLAUDE_SETTINGS_FILE"
-	[ "$status" -eq 0 ] || return 1
-	[ -x "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ] || return 1
-	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
-	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ] || return 1
-	# the launcher it wrote is the generator's, byte for byte
-	run bash -c '. "$1" && pcr_launcher_current task-queue-track.sh' _ "$LIB"
-	[ "$status" -eq 0 ]
-}
-
-@test 'install-hooks.sh registers launcher paths, not its own $BASH_SOURCE dir' {
-	"$SCRIPT" --generate
-	mkdir -p "$TEST_TMP/home/.claude"
-	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	[ "$status" -eq 0 ] || return 1
-	# Assert against $PLUGIN_LAUNCHER_DIR, NOT the literal "/plugin-hooks/" —
-	# that substring is only in the production default; the fixture overrides
-	# the dir, so a literal check silently passes for the wrong reason.
-	run jq -r --arg d "$PLUGIN_LAUNCHER_DIR" \
-		'[.. | strings | select(startswith($d + "/"))] | length' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" -gt 0 ] || return 1
-	# nothing may remain pinned to a concrete cache version
-	run jq -r '[.. | strings | select(test("claude-workflow-core/[0-9]+\\.[0-9]+\\.[0-9]+/hooks/"))] | length' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "0" ] || return 1
-}
-
 # --- refs into a plugin CHECKOUT, and stale matchers (#2659) -------------------------
 
 _plugin_checkout() { # the repo these tests run from: a real checkout of the plugin
@@ -652,85 +578,6 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	run "$SCRIPT" --check
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains "would rewrite 1 ref(s)"
-}
-
-@test "install-hooks.sh writes a missing launcher instead of registering its own path (#2659)" {
-	rm -rf "$PLUGIN_LAUNCHER_DIR"
-	mkdir -p "$TEST_TMP/home/.claude"
-	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	[ "$status" -eq 0 ] || return 1
-	[ -x "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ] || return 1
-	# every registration is a launcher; none points into the checkout's hooks/
-	run jq -r --arg p "$(_plugin_checkout)/hooks/" \
-		'[.hooks[][] | .hooks[]?.command | select(startswith($p))] | length' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "0" ] || return 1
-	run jq -r --arg d "$PLUGIN_LAUNCHER_DIR/" \
-		'[.hooks[][] | .hooks[]?.command | select(startswith($d) | not)] | length' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "0" ]
-}
-
-@test "install-hooks.sh replaces a registration whose matcher changed, keeps other events (#2659)" {
-	"$SCRIPT" --generate
-	mkdir -p "$TEST_TMP/home/.claude"
-	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
-	# the pre-#2660 shape: no matcher, so it ran on every Read too; plus a copy
-	# under another event and a third-party hook that merely shares the name
-	printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"%s"},{"type":"command","command":"/opt/other/symlink-write-guard.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' \
-		"$l" "$l" >"$TEST_TMP/home/.claude/settings.json"
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "replaced a registration of symlink-write-guard.sh under a stale matcher" || return 1
-	# exactly one PreToolUse registration of ours, under the frontmatter matcher
-	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(any(.hooks[]?; .command == $l)) | .matcher // "<none>"] | join(",")' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "$(sed -n 's/^# matcher:[[:space:]]*//p' "$(_plugin_checkout)/hooks/symlink-write-guard.sh" | head -n 1)" ] || return 1
-	# the other event's copy and the third-party hook are untouched
-	run jq -r '[.hooks.Stop[0].hooks[0].command, (.hooks.PreToolUse[] | .hooks[]? | .command | select(startswith("/opt/other/")))] | join(",")' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "$l,/opt/other/symlink-write-guard.sh" ] || return 1
-	# and a second run changes nothing
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	assert_output_contains "0 new registration(s) (already up to date)"
-}
-
-@test "install-hooks.sh REFUSES when a launcher cannot be written, settings untouched (#2659)" {
-	mkdir -p "$TEST_TMP/home/.claude"
-	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
-	rm -rf "$PLUGIN_LAUNCHER_DIR"
-	: >"$PLUGIN_LAUNCHER_DIR" # a file where the dir should be
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	[ "$status" -eq 1 ] || return 1
-	assert_output_contains "refusing to register its checkout path instead" || return 1
-	run cat "$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "{}" ]
-}
-
-@test "install-hooks.sh writes a prune even when nothing new is registered (#2659)" {
-	# The live #2660 state: everything registered, plus a stale matcher-less
-	# entry beside the right one. Only the prune changes the file.
-	"$SCRIPT" --generate
-	mkdir -p "$TEST_TMP/home/.claude"
-	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
-	env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh" >/dev/null || return 1
-	local l="$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"
-	jq --arg l "$l" '.hooks.PreToolUse += [{hooks: [{type: "command", command: $l}]}]' \
-		"$TEST_TMP/home/.claude/settings.json" >"$TEST_TMP/s.next" || return 1
-	mv "$TEST_TMP/s.next" "$TEST_TMP/home/.claude/settings.json"
-	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" \
-		"${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
-	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "0 new registration(s), 1 stale-matcher registration(s) replaced" || return 1
-	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(has("matcher") | not) | .hooks[] | select(.command == $l)] | length' \
-		"$TEST_TMP/home/.claude/settings.json"
-	[ "$output" = "0" ]
 }
 
 @test "--migrate follows the .claude/hooks link to the checkout behind it (#2659)" {

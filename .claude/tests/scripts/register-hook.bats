@@ -612,3 +612,72 @@ _frontmatter_matcher() { # $1 = hook basename
 	[ "$status" -eq 0 ] || return 1
 	[ -x "$l" ]
 }
+
+# ---- registering onto LAUNCHERS (#2536, #2659; moved here by #2678) -------------
+# --- the two resolvers that WRITE settings.json ---------------------------
+# Generating launchers is only half the fix: if register-hook.sh and
+# install-hooks.sh keep emitting version-pinned paths, every NEW registration
+# re-introduces the exact bug the launchers exist to remove.
+
+# The launcher fixture these cases share with install-hook-launchers.bats: a
+# fake plugin cache, the generator ($GEN) and the cache-resolve lib ($LIB).
+# setup() already isolates CLAUDE_SETTINGS_FILE and PLUGIN_LAUNCHER_DIR.
+_launcher_fixture() {
+	GEN="${BATS_TEST_DIRNAME}/../../../scripts/install-hook-launchers.sh"
+	LIB="${BATS_TEST_DIRNAME}/../../../_lib/plugin-cache-resolve.sh"
+	[ -x "$GEN" ] && [ -f "$LIB" ] || return 1
+	export PLUGIN_CACHE_ROOT="$TEST_TMP/cache/claude-workflow-core/claude-workflow-core"
+	mkdir -p "$PLUGIN_CACHE_ROOT/0.34.108/hooks"
+}
+
+@test "register-hook.sh registers the LAUNCHER path when one exists (#2536)" {
+	_launcher_fixture || return 1
+	"$GEN" --generate
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	run env CLAUDE_SETTINGS_FILE="$CLAUDE_SETTINGS_FILE" \
+		"${BATS_TEST_DIRNAME}/../../../scripts/register-hook.sh" --dry-run \
+		hooks/phase1-directive-pending-guard.sh
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"* ]] || return 1
+	# and NOT a version-pinned cache path
+	[[ $output != *"claude-workflow-core/0."*"/hooks/"* ]] || return 1
+}
+
+@test "register-hook.sh with no launcher yet plans one, never the checkout path (#2659)" {
+	_launcher_fixture || return 1
+	# A fresh install before install-hook-launchers.sh has run used to register
+	# the hook by its CHECKOUT path, "<plugin>/hooks/<name>.sh". Every session on
+	# the machine then ran whatever branch that working copy had checked out
+	# (symlink-write-guard and three task-queue hooks, live, until #2659). Now
+	# the writer plans the launcher instead; --dry-run writes nothing.
+	rm -rf "$PLUGIN_LAUNCHER_DIR"
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	local plugin
+	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
+	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh --dry-run hooks/phase1-directive-pending-guard.sh 2>&1' \
+		_ "$plugin" "$CLAUDE_SETTINGS_FILE"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "would write launcher $PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
+	assert_output_contains "command=$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
+	# never the checkout's own copy
+	assert_output_lacks "command=$plugin/hooks/" || return 1
+	# and --dry-run created nothing
+	[ ! -e "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" ] || return 1
+}
+
+@test "register-hook.sh WRITES the missing launcher and registers it (#2659)" {
+	_launcher_fixture || return 1
+	rm -rf "$PLUGIN_LAUNCHER_DIR"
+	printf '{}' >"$CLAUDE_SETTINGS_FILE"
+	local plugin
+	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
+	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh hooks/task-queue-track.sh 2>&1' \
+		_ "$plugin" "$CLAUDE_SETTINGS_FILE"
+	[ "$status" -eq 0 ] || return 1
+	[ -x "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ] || return 1
+	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
+	[ "$output" = "$PLUGIN_LAUNCHER_DIR/task-queue-track.sh" ] || return 1
+	# the launcher it wrote is the generator's, byte for byte
+	run bash -c '. "$1" && pcr_launcher_current task-queue-track.sh' _ "$LIB"
+	[ "$status" -eq 0 ]
+}
