@@ -856,3 +856,44 @@ _baseline_t1() {
 	f=$(ls .claude/.session-state/prove-yourself/*.json)
 	[ "$(jq -r '.decision_data.baseline_verified' "$f")" = "false" ]
 }
+
+# ---- (#2656) one record-fix at a time per finding-id ------------------------
+
+# The lockdir record-fix takes for finding-id t1: keyed like its state file.
+_t1_lockdir() {
+	local h
+	if command -v sha256sum >/dev/null 2>&1; then
+		h=$(printf '%s' t1 | sha256sum | cut -c1-16)
+	else
+		h=$(printf '%s' t1 | shasum -a 256 | cut -c1-16)
+	fi
+	printf '%s\n' "$TEST_TMP/.claude/.session-state/prove-yourself/.t1-$h.lock"
+}
+
+@test "#2676: record-fix releases its lock, and reclaims one left by a record-fix that is gone" {
+	cd "$TEST_TMP" || return 1
+	local lockdir dead
+	lockdir=$(_t1_lockdir)
+	# A holder that no longer exists: a finished child's pid.
+	sh -c 'exit 0' &
+	dead=$!
+	wait "$dead" || true
+	mkdir -p "$lockdir" || return 1
+	printf '%s\n' "$dead" >"$lockdir/pid"
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || {
+		echo "record-fix did not get past a dead holder's lock: $output"
+		return 1
+	}
+	case "$output" in
+	*"reclaiming the lock of a record-fix that is gone (pid $dead)"*) ;;
+	*)
+		echo "the dead holder's lock was not reclaimed by record-fix: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$lockdir" ] || {
+		echo "record-fix left its lock behind: $(ls -la "$lockdir")"
+		return 1
+	}
+}

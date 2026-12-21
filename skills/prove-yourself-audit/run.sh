@@ -2361,6 +2361,23 @@ cmd_record_fix() {
 	fix_branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
 	fix_csha="${_cov_sha:-$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo "")}"
 
+	# (#2676) From the state write to the baseline's consumption, one
+	# record-fix at a time per finding-id. The long evidence steps above run
+	# unlocked; only this short window is serialized. Released on every exit
+	# path: the trap covers each `exit 1` below, a failed write under set -e
+	# included, and the success path releases explicitly.
+	_prove_lock "$finding_id" || exit 1
+	trap '_prove_unlock' EXIT
+	trap '_prove_unlock; exit 130' INT TERM HUP
+	# The baseline was read before the lock: a concurrent record-fix may have
+	# consumed it since. Then this record is the second one, exactly as if
+	# it had run after the other: it does not pair (#2656).
+	if [ "$_bl_present" = true ] && [ ! -f "$_bl_file" ]; then
+		echo "record-fix: the baseline for $finding_id was consumed by a concurrent record-fix — recording this fix without the pair (#2656)" >&2
+		_bl_present=false
+		_bl_rc="" _bl_ts="" _bl_sha="" _bl_tail="" _bl_note=""
+	fi
+
 	# v4.28-W4 #723: confidence may be empty when source=cr (uses
 	# severity instead); the `${confidence:-null}` inline default
 	# coerces to literal "null" for jq while keeping a numeric value
@@ -2442,6 +2459,8 @@ cmd_record_fix() {
 		rm -f "$_bl_file" ||
 			echo "WARN: could not remove consumed baseline $_bl_file — a future record-fix for this finding-id will trip over it" >&2
 	fi
+	_prove_unlock
+	trap - EXIT INT TERM HUP
 
 	echo "✓ Recorded fix: $finding_id"
 	echo "  $state_file"
