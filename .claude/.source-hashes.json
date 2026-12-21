@@ -55,7 +55,7 @@
     "_lib/resolve-orchestrator.sh": "89ed6ffdc5700266036078b3ed594df6ba44a9874114a91292ef31b01c357a81",
     "_lib/resolve-plugin-helper.sh": "6b19ac69fd5fa78134f30b18d03d266b561a208cc02650573d2d3a52b268f422",
     "_lib/resolve-plugin-identity.sh": "e59acb092e00573103930e5215d2ae83d1df82b5d97f3852ebe2c5fa92d54875",
-    "_lib/resolve-plugin-pin.sh": "8dc70972a700a53a8ef11afdfefe5900f7b74d209b0df1c916a07f2a5d787b3d",
+    "_lib/resolve-plugin-pin.sh": "890d8fb79ef7928b317ea73ad78165ffb52ed804bc597ad09e676a2e5861d155",
     "_lib/retired-hooks.sh": "96108a689d7ba39ef130d694fdc33bfd72ac58a025fe5cdfc8d98c04681dd4ff",
     "_lib/review-base.sh": "5f013e1e14ff1dbc2816f93a32e95ca71ca962c9e415c05c5553a2e4f8dfcbd5",
     "_lib/semantic-hash.sh": "bfbebf23bc9c62c19c0b270d7241d6915592a112b4f1d2f0053b91370c782632",

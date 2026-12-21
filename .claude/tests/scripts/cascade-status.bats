@@ -18,6 +18,9 @@ setup() {
 		mkdir -p "$PLUGIN/scripts" "$PLUGIN/.github" "$PLUGIN/.claude-plugin"
 		cp "$SCRIPT" "$PLUGIN/scripts/cascade-status.sh"
 		chmod +x "$PLUGIN/scripts/cascade-status.sh"
+		# (#2708) the one reader of a consumer's pin.
+		mkdir -p "$PLUGIN/_lib"
+		cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" "$PLUGIN/_lib/resolve-plugin-pin.sh"
 
 		cat >"$PLUGIN/.claude-plugin/plugin.json" <<'JSON'
 {"name":"test","version":"2.0.0"}
@@ -28,7 +31,6 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: /tmp/alpha
-    pinned_version: "1.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -36,7 +38,6 @@ consumers:
   - name: beta
     repo: org/beta
     local_path: /tmp/beta
-    pinned_version: "2.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-02-20
     contact: "@dev"
@@ -48,6 +49,22 @@ YAML
 		cat >"$TEST_TMP/bin/gh" <<'GHSCRIPT'
 #!/usr/bin/env bash
 case "$1" in
+  api)
+    # (#2708) a consumer's .pre-commit-config.yaml on its default branch;
+    # GH_STUB_PIN_<repo>=<X.Y.Z>|missing scripts it.
+    target=""
+    for a in "$@"; do
+      case "$a" in repos/*) target=$a ;; esac
+    done
+    r=${target#repos/}
+    r=${r%/contents/*}
+    pin=$(printenv "GH_STUB_PIN_$(printf '%s' "$r" | tr '/-' '__')" 2>/dev/null || echo "")
+    case "$pin" in
+      "" | missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v%s\n' "$pin" ;;
+    esac
+    exit 0
+    ;;
   issue)
     case "$2" in
       list) printf '[]\n'; exit 0 ;;
@@ -62,6 +79,9 @@ GHSCRIPT
 		return 1
 	}
 	export PATH="$TEST_TMP/bin:$PATH"
+	# (#2708) Each consumer's real pin, as its default branch has it.
+	export GH_STUB_PIN_org_alpha=1.0.0
+	export GH_STUB_PIN_org_beta=2.0.0
 }
 
 teardown() {
@@ -126,13 +146,12 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: /tmp/alpha
-    pinned_version: "2.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
     notes: "current"
 YAML
-	run scripts/cascade-status.sh --quiet
+	run env GH_STUB_PIN_org_alpha=2.0.0 scripts/cascade-status.sh --quiet
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 }
@@ -153,7 +172,6 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: /tmp/alpha
-    pinned_version: "1.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -181,4 +199,40 @@ YAML
 
 	run scripts/cascade-status.sh --quiet
 	[ "$status" -eq 0 ]
+}
+
+# ---- the consumer's real pin (#2708) -------------------------------------------
+
+@test "#2708: a consumer's pin is read from its default branch, not consumers.yml" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_PIN_org_alpha=1.5.0 scripts/cascade-status.sh --json
+	[ "$status" -eq 0 ] || return 1
+	[ "$(jq -r '.[] | select(.name == "alpha") | .pinned' <<<"$output")" = "1.5.0" ] || {
+		echo "alpha's pin is not the one on its default branch: $output"
+		return 1
+	}
+	[ "$(jq -r '.[] | select(.name == "beta") | .is_behind' <<<"$output")" = "false" ] || {
+		echo "beta, pinned at the current version, reads as behind: $output"
+		return 1
+	}
+}
+
+@test "#2708: an unreadable pin is '?' and a detection failure, not a guess" {
+	cd "$TEST_TMP/plugin" || return 1
+	run env GH_STUB_PIN_org_alpha=missing scripts/cascade-status.sh --quiet
+	[ "$status" -eq 1 ] || return 1
+	case "$output" in
+	*"alpha (org/alpha) — pin unknown"*) ;;
+	*)
+		echo "the unknown pin is not reported: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"detection failures"*) ;;
+	*)
+		echo "the unknown pin is not counted as a detection failure: $output"
+		return 1
+		;;
+	esac
 }

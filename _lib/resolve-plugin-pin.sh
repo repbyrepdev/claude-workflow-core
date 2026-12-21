@@ -186,3 +186,51 @@ resolve_plugin_pin() {
 
 	printf '%s\n' "$pin"
 }
+
+# (#2708) The pin consumer repository $1 (owner/name) has on its DEFAULT
+# branch: the rev: its own .pre-commit-config.yaml gives this plugin, fetched
+# through the GitHub API and read by plugin_pin_locate, so there is still one
+# reader. That file is the one source of a consumer's pin; consumers.yml no
+# longer carries a copy (its pinned_version went stale: written at bootstrap,
+# never moved).
+# Sets PLUGIN_PIN_REMOTE to the rev as written, without a leading `v`, and
+# prints nothing: call it directly, not in $(...), so the reason survives.
+# On failure PLUGIN_PIN_REMOTE is empty and PLUGIN_PIN_REMOTE_WHY says why:
+# rc 2 when the file cannot be fetched (no such file, no access, no
+# network), 1 when it names no plugin entry, 3 when its rev: cannot be
+# located.
+PLUGIN_PIN_REMOTE=""
+PLUGIN_PIN_REMOTE_WHY=""
+plugin_pin_remote() {
+	local repo="${1:-}" cfg err loc rc=0
+	PLUGIN_PIN_REMOTE=""
+	PLUGIN_PIN_REMOTE_WHY=""
+	if [ -z "$repo" ]; then
+		PLUGIN_PIN_REMOTE_WHY="no repository given"
+		return 2
+	fi
+	err=$(mktemp -t plugin-pin-remote.XXXXXX) || {
+		PLUGIN_PIN_REMOTE_WHY="mktemp failed"
+		return 2
+	}
+	if ! cfg=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/.pre-commit-config.yaml" 2>"$err"); then
+		PLUGIN_PIN_REMOTE_WHY="could not fetch its .pre-commit-config.yaml: $(head -c 200 "$err" | tr '\n' ' ')"
+		rm -f "$err"
+		return 2
+	fi
+	rm -f "$err"
+	loc=$(printf '%s\n' "$cfg" | plugin_pin_locate - 2>/dev/null) || rc=$?
+	case "$rc" in
+	0) ;;
+	3)
+		PLUGIN_PIN_REMOTE_WHY="its .pre-commit-config.yaml names the plugin, but the rev: line could not be located"
+		return 3
+		;;
+	*)
+		PLUGIN_PIN_REMOTE_WHY="its .pre-commit-config.yaml does not pin the plugin"
+		return 1
+		;;
+	esac
+	loc=${loc#*$'\t'}
+	PLUGIN_PIN_REMOTE=${loc#v}
+}

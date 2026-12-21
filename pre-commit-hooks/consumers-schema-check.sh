@@ -5,9 +5,11 @@ set -euo pipefail
 # Validates the consumer-registry SSOT every time `.github/consumers.yml`
 # is staged. Catches:
 #   * schema_version drift (must be 1)
-#   * missing required fields (name, repo, local_path, pinned_version,
-#     overrides_file, bootstrap_date, contact, notes)
-#   * malformed pinned_version (must be X.Y.Z semver)
+#   * missing required fields (name, repo, local_path, overrides_file,
+#     bootstrap_date, contact, notes)
+#   * a pinned_version key (#2708): retired. A consumer's pin is the rev:
+#     its own .pre-commit-config.yaml gives this plugin, which the cascade
+#     reads live; a copy here was written at bootstrap and went stale.
 #   * duplicate consumer names
 #   * malformed repo coordinate (must be owner/name)
 #   * bootstrap_date that doesn't parse as YYYY-MM-DD (shape-only check;
@@ -182,7 +184,7 @@ fi
 # 3. Per-consumer required fields + format checks.
 errors=()
 names_seen=""
-required_fields="name repo local_path pinned_version overrides_file bootstrap_date contact notes"
+required_fields="name repo local_path overrides_file bootstrap_date contact notes"
 i=0
 while [ "$i" -lt "$consumer_count" ]; do
 	for field in $required_fields; do
@@ -194,12 +196,12 @@ while [ "$i" -lt "$consumer_count" ]; do
 
 	name=$(_yq_or_die ".consumers[$i].name" "consumers[$i].name lookup")
 	repo=$(_yq_or_die ".consumers[$i].repo" "consumers[$i].repo lookup")
-	pinned=$(_yq_or_die ".consumers[$i].pinned_version" "consumers[$i].pinned_version lookup")
+	pinned=$(_yq_or_die ".consumers[$i] | has(\"pinned_version\")" "consumers[$i].pinned_version lookup")
 	bd=$(_yq_or_die ".consumers[$i].bootstrap_date" "consumers[$i].bootstrap_date lookup")
 
 	# Duplicate name
 	if [ -n "$name" ] && [ "$name" != "null" ]; then
-		if printf '%s\n' "$names_seen" | grep -Fxq "$name"; then
+		if grep -Fxq "$name" <<<"$names_seen"; then
 			errors+=("duplicate consumer name: $name")
 		fi
 		names_seen="${names_seen}${name}"$'\n'
@@ -212,13 +214,10 @@ while [ "$i" -lt "$consumer_count" ]; do
 		fi
 	fi
 
-	# pinned_version = X.Y.Z semver. Released-versions only by design;
-	# prerelease/build metadata deferred to schema v2 (Sub 13/14 #151/#152)
-	# if real need emerges.
-	if [ -n "$pinned" ] && [ "$pinned" != "null" ]; then
-		if ! [[ $pinned =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-			errors+=("consumers[$i].pinned_version '$pinned' must be X.Y.Z semver")
-		fi
+	# (#2708) pinned_version is retired: a second copy of the pin, written at
+	# bootstrap and never moved, is what made the cascade name stale versions.
+	if [ "$pinned" = "true" ]; then
+		errors+=("consumers[$i].pinned_version is retired (#2708): the pin is the rev: in that consumer's own .pre-commit-config.yaml — remove the key")
 	fi
 
 	# bootstrap_date = YYYY-MM-DD shape. Shape-only by design (informational

@@ -80,6 +80,17 @@ for cmd in yq jq gh; do
 	}
 done
 
+# (#2708) A consumer's pin is the rev: its own .pre-commit-config.yaml gives
+# this plugin on its default branch, read by the one reader
+# (plugin_pin_remote); consumers.yml no longer carries a stale copy.
+PIN_LIB="$REPO_ROOT/_lib/resolve-plugin-pin.sh"
+[ -f "$PIN_LIB" ] || {
+	echo "cascade-status: $PIN_LIB missing" >&2
+	exit 2
+}
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
+
 yq_err=""
 # shellcheck disable=SC2329,SC2317
 _cleanup() { [ -n "$yq_err" ] && rm -f "$yq_err"; }
@@ -157,17 +168,27 @@ for ((i = 0; i < n; i++)); do
 	fi
 	# r3 silent-failure-hunter LOW: guard every jq -r per the r2 mandate.
 	if ! name=$(jq -r '.name // empty' <<<"$entry" 2>"$yq_err") ||
-		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err") ||
-		! pinned=$(jq -r '.pinned_version // empty' <<<"$entry" 2>>"$yq_err"); then
+		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err"); then
 		echo "cascade-status: jq failed extracting fields for consumer[$i]:" >&2
 		cat "$yq_err" >&2
 		detection_failures=$((detection_failures + 1))
 		continue
 	fi
-	if [ -z "$name" ] || [ -z "$repo" ] || [ -z "$pinned" ]; then
+	if [ -z "$name" ] || [ -z "$repo" ]; then
 		echo "cascade-status: consumer[$i] missing required field — skipping" >&2
 		detection_failures=$((detection_failures + 1))
 		continue
+	fi
+	# An unreadable pin is "?", counted as a detection failure: never a
+	# guessed version.
+	pin_rc=0
+	plugin_pin_remote "$repo" || pin_rc=$?
+	if [ "$pin_rc" -eq 0 ] && [ -n "$PLUGIN_PIN_REMOTE" ]; then
+		pinned=$PLUGIN_PIN_REMOTE
+	else
+		pinned="?"
+		echo "cascade-status: $name ($repo) — pin unknown: $PLUGIN_PIN_REMOTE_WHY" >&2
+		detection_failures=$((detection_failures + 1))
 	fi
 
 	# is_behind is computed inside the jq builder below (avoids a bash

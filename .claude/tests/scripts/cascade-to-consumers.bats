@@ -27,6 +27,8 @@ setup() {
 		# fixture so require_plugin_identity passes (the manifest below also gains
 		# a .repository field for the same reason).
 		cp "$REPO_ROOT/_lib/resolve-plugin-identity.sh" "$PLUGIN/_lib/resolve-plugin-identity.sh"
+		# (#2708) and the pin lib, the one reader of a consumer's pin.
+		cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" "$PLUGIN/_lib/resolve-plugin-pin.sh"
 
 		cat >"$PLUGIN/.claude-plugin/plugin.json" <<'JSON'
 {"name":"test","version":"1.2.3","repository":"https://github.com/test-org/test"}
@@ -38,7 +40,6 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: /tmp/alpha
-    pinned_version: "1.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -46,7 +47,6 @@ consumers:
   - name: beta
     repo: org/beta
     local_path: /tmp/beta
-    pinned_version: "1.2.3"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-02-20
     contact: "@dev"
@@ -65,6 +65,28 @@ YAML
 LOG="${GH_STUB_LOG:-/tmp/gh-stub.log}"
 echo "gh-stub: $*" >>"$LOG"
 case "$1" in
+  api)
+    # (#2708) the consumer's .pre-commit-config.yaml on its default branch:
+    # `gh api -H 'Accept: ...raw' repos/<owner/name>/contents/.pre-commit-config.yaml`.
+    # GH_STUB_PIN_<repo>=<X.Y.Z>|missing|nopin scripts the answer.
+    target=""
+    for a in "$@"; do
+      case "$a" in repos/*) target=$a ;; esac
+    done
+    r=${target#repos/}
+    r=${r%/contents/*}
+    env_repo=$(printf '%s' "$r" | tr '/-' '__')
+    pin=$(printenv "GH_STUB_PIN_$env_repo" 2>/dev/null || echo "")
+    case "$pin" in
+      "" | missing)
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+        ;;
+      nopin) printf 'repos:\n  - repo: https://github.com/other/thing\n    rev: v9.9.9\n' ;;
+      *) printf 'repos:\n  - repo: https://github.com/test-org/test\n    rev: v%s\n    hooks:\n      - id: x\n' "$pin" ;;
+    esac
+    exit 0
+    ;;
   repo)
     # (#2659) archive probe: `gh repo view <owner/name> --json isArchived`.
     # GH_STUB_REPO_<repo>=archived|missing|error|garbage scripts the answer;
@@ -194,6 +216,9 @@ GHSCRIPT
 	export GH_STUB_LOG="$TEST_TMP/gh-stub.log"
 	export GH_STUB_CLOSE_LOG="$TEST_TMP/gh-stub-close.log"
 	export GH_STUB_BODY_LOG="$TEST_TMP/gh-issue-body.txt"
+	# (#2708) Each consumer's real pin, as its default branch has it.
+	export GH_STUB_PIN_org_alpha=1.0.0
+	export GH_STUB_PIN_org_beta=1.2.3
 }
 
 teardown() {
@@ -291,7 +316,6 @@ schema_version: 1
 consumers:
   - name: bogus
     local_path: /tmp/bogus
-    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -336,7 +360,6 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: /tmp/alpha
-    pinned_version: "1.0.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -542,8 +565,7 @@ EOF
 @test "a live consumer is still cascaded after an archived one is skipped (#2659)" {
 	cd "$TEST_TMP/plugin" || return 1
 	# beta is moved off the new version so it needs a cascade; alpha is archived
-	sed -i.bak 's/pinned_version: "1.2.3"/pinned_version: "1.1.0"/' .github/consumers.yml
-	run env GH_STUB_REPO_org_alpha=archived scripts/cascade-to-consumers.sh --version 1.2.3
+	run env GH_STUB_PIN_org_beta=1.1.0 GH_STUB_REPO_org_alpha=archived scripts/cascade-to-consumers.sh --version 1.2.3
 	[ "$status" -eq 0 ] || return 1
 	assert_output_contains "[SKIP-ARCHIVED] alpha" || return 1
 	assert_output_contains "[CREATED] beta (org/beta)" || return 1
@@ -567,4 +589,39 @@ EOF
 	assert_output_contains "no single boolean isArchived" || return 1
 	run grep -cE 'label create|issue create' "$GH_STUB_LOG"
 	[ "$output" = "0" ]
+}
+
+# ---- the consumer's real pin (#2708) -------------------------------------------
+
+@test "#2708: 'was' is the pin on the consumer's default branch, not one in consumers.yml" {
+	cd "$TEST_TMP/plugin" || return 1
+	# consumers.yml carries no pin at all; alpha's default branch pins v1.1.0.
+	run env GH_STUB_PIN_org_alpha=1.1.0 scripts/cascade-to-consumers.sh --dry-run --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[DRY-RUN] alpha (org/alpha) — would create: feat: refresh from plugin v1.2.3 (was v1.1.0)" || return 1
+	assert_output_contains "[CURRENT] beta (org/beta) — pinned v1.2.3 matches v1.2.3" || return 1
+	run env GH_STUB_PIN_org_alpha=1.1.0 scripts/cascade-to-consumers.sh --consumer alpha --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	grep -qF "(previously pinned: v1.1.0)" "$GH_STUB_BODY_LOG" || {
+		echo "the issue body does not name the real pin: $(cat "$GH_STUB_BODY_LOG")"
+		return 1
+	}
+}
+
+@test "#2708: a pin that cannot be read is called unknown, never guessed" {
+	cd "$TEST_TMP/plugin" || return 1
+	local state
+	for state in missing nopin; do
+		run env "GH_STUB_PIN_org_alpha=$state" scripts/cascade-to-consumers.sh --dry-run --consumer alpha --version 1.2.3
+		[ "$status" -eq 0 ] || return 1
+		assert_output_contains "[PIN-UNKNOWN] alpha (org/alpha)" || return 1
+		assert_output_contains "would create: feat: refresh from plugin v1.2.3 (current pin unknown)" || return 1
+		assert_output_lacks "(was v" || return 1
+	done
+	run env GH_STUB_PIN_org_alpha=missing scripts/cascade-to-consumers.sh --consumer alpha --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	grep -qF "(previously pinned: unknown — could not fetch its .pre-commit-config.yaml" "$GH_STUB_BODY_LOG" || {
+		echo "the issue body does not say the pin is unknown: $(cat "$GH_STUB_BODY_LOG")"
+		return 1
+	}
 }
