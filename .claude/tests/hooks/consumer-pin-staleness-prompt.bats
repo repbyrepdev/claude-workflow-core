@@ -157,7 +157,7 @@ _prompt() { # $1 = session id, $2 = cwd
 	grep -qxF '# auto-register: true' "$HOOK"
 }
 
-# --- CodeRabbit on the consumer refresh, plex_arr_media_stack#1249 (#2659) ----------
+# --- CodeRabbit on the consumer refresh, consumer#1249 (#2659) ----------
 
 @test "a symlinked state dir is never written through, and the check is skipped (#2659)" {
 	_make_repo "$TEST_TMP/consumer" v0.34.108 || return 1

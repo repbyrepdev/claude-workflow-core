@@ -161,7 +161,7 @@ _b4_hit() {
 _B4_PRE='(^|[;{()&|`])[[:space:]]*(((if|then|elif|else|do|while|until|!|builtin|command|time)([[:space:]]+-[A-Za-z][A-Za-z-]*)*|[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?=[^[:space:]]*|[0-9]*[<>]{1,2}[[:space:]]*[^[:space:]]+)[[:space:]]+)*'
 
 # Attribute builtin + its option words, up to the start of the word that
-# carries the bash-4 flag; each rule appends its flag letter (plex_arr_media_stack#1199). These
+# carries the bash-4 flag; each rule appends its flag letter (consumer#1199). These
 # builtins read EVERY leading option word, so `declare -r -A m` is exactly
 # `declare -rA m` — but the old form (`[[:space:]]+-[a-zA-Z]*A`) read only
 # the FIRST word, and one harmless flag in front walked past the -A/-g/-n

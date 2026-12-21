@@ -15,7 +15,7 @@
 # The allow-cases matter just as much: a guard that refuses ordinary work
 # gets bypassed, and then it guards nothing. v0.34.307 refused every Read and
 # every edit in a consumer's REAL .claude dirs (#2660, from
-# plex_arr_media_stack#1199).
+# consumer#1199).
 #
 # HERMETIC FIXTURES. Every case runs against two scratch repos: `plugin/` has
 # `.claude/{scripts,hooks,_lib}` as SYMLINKS into its own tree (this repo's
@@ -145,7 +145,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 @test "a Read is never inspected — not even of a symlinked .claude/hooks file" {
 	# v0.34.307 had no tool filter: Read's file_path was taken as a write
 	# target and refused, and hook-ack entries that only a Read clears could
-	# never be cleared (the deadlock in plex_arr_media_stack#1199).
+	# never be cleared (the deadlock in consumer#1199).
 	_tool "$PLUG" Read "$PLUG/.claude/hooks/shared-hook.sh"
 	_allowed
 	_tool "$CONS" Read "$CONS/.claude/hooks/real-hook.sh"
@@ -1017,7 +1017,7 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_allowed
 }
 
-# --- CodeRabbit on the consumer refresh, plex_arr_media_stack#1249 (#2659) ----------
+# --- CodeRabbit on the consumer refresh, consumer#1249 (#2659) ----------
 
 @test "a file-tool path ENDING in a newline is refused, not judged without it (#2659)" {
 	# `evil<LF>` links into the plugin; a plain `evil` sits beside it. $( )
@@ -1088,4 +1088,90 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_bash "$TEST_TMP" "printf x > /usr/share/not-a-real-file-xyz" "PATH='jump/..:$PATH'"
 	_denied
 	assert_output_contains "'/usr/share' is on \$PATH and outside this repo"
+}
+
+# --- #2705: an empty or relative PATH entry follows the command's cd's -------
+#
+# The shell searches such an entry from the directory it is in, and the
+# tokenizer follows every cd. Rule B resolved the entries against the call's
+# start directory only, so a write into the same entry after a cd went
+# through. /usr/share stands in for that directory: outside the repo, outside
+# the temp dirs Rule B exempts, and never on PATH by itself. Nothing is
+# written: the guard only decides.
+
+_path_abs_only() { # the test's PATH without its empty and relative entries
+	local rest="$PATH:" d out=""
+	while [ -n "$rest" ]; do
+		d=${rest%%:*}
+		rest=${rest#*:}
+		case "$d" in
+		/*) out="${out:+$out:}$d" ;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+@test "#2705: a relative PATH entry is searched from the dir a cd moves to: a write there is refused" {
+	# CodeRabbit's case: start in the repo with `share` on PATH, cd to /usr,
+	# and write share/<tool>. The shell would search /usr/share from there.
+	_bash "$CONS" "cd /usr && printf x > share/not-a-real-file-xyz" "PATH='share:$PATH'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+	# The same directory written by its absolute path, after the cd or
+	# before it: the shell searches it for the rest of the command either way.
+	local cmd
+	for cmd in "cd /usr && printf x > /usr/share/not-a-real-file-xyz" \
+		"printf x > /usr/share/not-a-real-file-xyz && cd /usr"; do
+		_bash "$CONS" "$cmd" "PATH='share:$PATH'"
+		_denied || {
+			echo "command: $cmd"
+			return 1
+		}
+		assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+	done
+}
+
+@test "#2705: an EMPTY PATH entry after a cd is the cd target: a write there is refused" {
+	_bash "$CONS" "cd /usr/share && printf x > not-a-real-file-xyz" "PATH='$PATH:'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+}
+
+@test "#2705: ...while with only absolute PATH entries the same writes are allowed" {
+	# Following the cd's must not turn every write after one into a refusal.
+	local abs cmd
+	abs=$(_path_abs_only)
+	case ":$abs:" in
+	*:/usr/share:*) skip "this runner has /usr/share on PATH, so it cannot stand in for a dir that is not (#2705)" ;;
+	esac
+	for cmd in "cd /usr && printf x > share/not-a-real-file-xyz" \
+		"cd /usr/share && printf x > not-a-real-file-xyz" \
+		"cd /usr && printf x > /usr/share/not-a-real-file-xyz"; do
+		_bash "$CONS" "$cmd" "PATH='$abs'"
+		_allowed || {
+			echo "command: $cmd"
+			return 1
+		}
+	done
+}
+
+@test "#2705: a write into the START directory's relative PATH dir is still refused after a cd" {
+	# The start directory keeps counting: the call began there, and a cd
+	# elsewhere does not take its `share` off the list.
+	_bash /usr "printf x > share/not-a-real-file-xyz" "PATH='share:$PATH'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+	_bash /usr "cd '$CONS' && printf x > /usr/share/not-a-real-file-xyz" "PATH='share:$PATH'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+}
+
+@test "#2705: a relative PATH entry holding a newline is kept whole: a write where it points is refused" {
+	# The entries were kept one per line until resolved, so `bin<LF>extra`
+	# became `bin` and `extra`, neither resolved, and the directory the whole
+	# entry names dropped off the list. The guard before #2705 denied this.
+	ln -s /usr/share "$CONS/bin"$'\n'"extra" || return 1
+	_bash "$CONS" "printf x > /usr/share/not-a-real-file-xyz" "PATH='bin"$'\n'"extra:$PATH'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
 }

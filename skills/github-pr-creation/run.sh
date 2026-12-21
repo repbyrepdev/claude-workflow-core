@@ -152,7 +152,7 @@ done
 # for. Consumers do not mirror scripts/ (#247: hash-drift.sh does not track it,
 # so refresh-from-source.sh never updates it), so a consumer's
 # scripts/meta-bootstrap.sh is whatever it last copied by hand.
-# plex_arr_media_stack's dated from v0.34.38 and still looked for
+# One consumer's dated from v0.34.38 and still looked for
 # .git/hooks/pre-commit, which fails in every git worktree (#2667 fixed the
 # plugin's copy): every PR from a worktree needed PR_BRANCH_VERIFY_SKIP. The
 # repo's own copy is only the fallback, for a layout that ships no scripts/.

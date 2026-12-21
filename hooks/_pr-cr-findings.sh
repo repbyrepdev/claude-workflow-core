@@ -333,7 +333,7 @@ if [ -n "$WALKTHROUGH_BODY" ]; then
 	esac
 fi
 if [ "$WALKTHROUGH_STYLE" = counter ]; then
-	# (#2697) Counter style, first seen on plex_arr_media_stack#1414:
+	# (#2697) Counter style, first seen on consumer#1414:
 	#   <summary><strong>Pre-merge checks: <sup><picture><img src="https://…/
 	#   pre-merge-checks-counter-passed-14-v2.svg" … alt="Passed" …></picture>
 	#   </sup> 4</strong></summary>

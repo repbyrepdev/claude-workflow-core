@@ -313,6 +313,146 @@ check_sh_gate() {
 }
 
 # ---------- LAYER 2: staged .bats gate ----------
+#
+# What counts as an assertion line and as a skip line, in both the plain
+# and the merge count below.
+ASSERT_ERE='([[:space:]]\[[[:space:]]|[[:space:]]\[\[[[:space:]]|[[:space:]]run[[:space:]]|[[:space:]]assert_|\{[[:space:]]*\[[[:space:]])'
+SKIP_ERE='[[:space:]]*skip[[:space:]]+["\047]'
+
+# (#2703) In a MERGE, `git diff --cached` compares the result with HEAD,
+# the first parent only, so every test edit that arrived from the other
+# parent reads as this commit's own. A branch that rewrote or dropped an
+# assertion, already gated on its own side, got its merge refused, and each
+# such merge needed TEST_GATE_WEAKEN_OK=1, which the owner approves every
+# time.
+#
+# So a merge is judged by what it changes against EVERY parent, counted by
+# line content, not position: the order the parents hold their lines in
+# must not hide a removal (git's combined diff aligns lines by position, so
+# it missed them).
+# For each distinct assertion line, the merge removes
+#     max(0, its lowest count in any parent - its count in the result)
+# and adds
+#     max(0, its count in the result - its highest count in any parent),
+# and added untracked skips are counted the same way. A file taken whole
+# from one side counts nothing; a resolution that deletes an assertion
+# every parent has counts it. Two sides each removing a different copy of
+# the same line also counts as a removal, so the count errs toward refusing
+# a clean merge, not toward passing a weakened one.
+#
+# FAIL CLOSED. A merge whose parents or file versions cannot be read, or
+# whose count fails, is REFUSED. It does not fall back to the diff against
+# HEAD: that diff nets the other side's added assertions against the
+# merge's own removals, so it can pass a merge that drops an assertion
+# every parent kept.
+MERGE_STATE="" # plain, merge or broken; worked out at the first .bats file
+MERGE_WHY=""
+_merge_setup() {
+	local head_file heads sha
+	MERGE_STATE=broken
+	if ! head_file=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null) || [ -z "$head_file" ]; then
+		MERGE_WHY="git cannot say where MERGE_HEAD is"
+		return 0
+	fi
+	if [ ! -e "$head_file" ] && [ ! -L "$head_file" ]; then
+		MERGE_STATE=plain
+		return 0
+	fi
+	if ! heads=$(cat "$head_file" 2>/dev/null); then
+		MERGE_WHY="cannot read $head_file"
+		return 0
+	fi
+	if ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+		MERGE_WHY="HEAD is not a commit"
+		return 0
+	fi
+	MERGE_PARENTS=(HEAD)
+	# One line per merged head: two or more for an octopus merge.
+	while IFS= read -r sha; do
+		[ -n "$sha" ] || continue
+		if ! git rev-parse -q --verify "$sha^{commit}" >/dev/null 2>&1; then
+			MERGE_WHY="$head_file names '$sha', which is not a commit here"
+			return 0
+		fi
+		MERGE_PARENTS+=("$sha")
+	done <<<"$heads"
+	if [ "${#MERGE_PARENTS[@]}" -lt 2 ]; then
+		MERGE_WHY="$head_file names no commit"
+		return 0
+	fi
+	MERGE_STATE=merge
+}
+
+_tag_lines() { # $1 = version, $2 = kind (A or S), $3 = lines; one tagged line each
+	[ -n "$3" ] || return 0
+	local l
+	while IFS= read -r l; do
+		printf '%s\t%s\t%s\n' "$1" "$2" "$l"
+	done <<<"$3"
+}
+
+# Prints "<added> <removed> <untracked skips>" for $1 in a merge, counted as
+# described above. Returns non-zero when any version of the file cannot be
+# read or counted, and the caller refuses.
+_merge_counts() {
+	local b=$1 rev obj entry content lines chunk tagged="" v=0
+	# Version 0 is the staged result, then one version per parent.
+	for rev in "" "${MERGE_PARENTS[@]}"; do
+		if [ -z "$rev" ]; then
+			obj=$(git rev-parse -q --verify ":$b" 2>/dev/null) || return 1
+		elif ! obj=$(git rev-parse -q --verify "$rev:$b" 2>/dev/null); then
+			# A failed lookup is not proof the file is absent: an unreadable
+			# tree fails it too, and counting that parent as empty would hide
+			# a shared assertion's removal. The parent has none of the lines
+			# only when its tree reads and does not hold the path.
+			entry=$(git ls-tree "$rev" -- "$b" 2>/dev/null) || return 1
+			[ -z "$entry" ] || return 1
+			obj=""
+		fi
+		content=""
+		if [ -n "$obj" ]; then
+			content=$(git cat-file blob "$obj") || return 1
+		fi
+		# grep exits 1 for no match and 2 for an error.
+		lines=$(printf '%s\n' "$content" | grep -E "$ASSERT_ERE") || [ $? -eq 1 ] || return 1
+		chunk=$(_tag_lines "$v" A "$lines") || return 1
+		tagged=$tagged$chunk$'\n'
+		lines=$(printf '%s\n' "$content" | grep -E "^$SKIP_ERE") || [ $? -eq 1 ] || return 1
+		if [ -n "$lines" ]; then
+			lines=$(printf '%s\n' "$lines" | grep -vE '#[0-9]+') || [ $? -eq 1 ] || return 1
+		fi
+		chunk=$(_tag_lines "$v" S "$lines") || return 1
+		tagged=$tagged$chunk$'\n'
+		v=$((v + 1))
+	done
+	printf '%s' "$tagged" | awk -v n=$((v - 1)) '
+		{
+			t = index($0, "\t")
+			if (!t) next
+			key = substr($0, t + 1)
+			seen[key] = 1
+			count[substr($0, 1, t - 1) SUBSEP key]++
+		}
+		END {
+			added = 0; removed = 0; skips = 0
+			for (key in seen) {
+				r = count["0" SUBSEP key] + 0
+				lo = -1; hi = 0
+				for (p = 1; p <= n; p++) {
+					c = count[p SUBSEP key] + 0
+					if (lo < 0 || c < lo) lo = c
+					if (c > hi) hi = c
+				}
+				if (substr(key, 1, 1) == "A") {
+					if (lo > r) removed += lo - r
+					if (r > hi) added += r - hi
+				} else if (r > hi) skips += r - hi
+			}
+			print added, removed, skips
+		}'
+}
+
+_is_count() { case "$1" in "" | *[!0-9]*) return 1 ;; esac }
 
 check_bats_gate() {
 	local b=$1
@@ -329,20 +469,41 @@ check_bats_gate() {
 		return
 	fi
 
-	# Count added/removed assertion lines. Bats tests commonly have
-	# assertions inline inside `{ ... }` blocks, so the regex matches
-	# `[ ` / `[[ ` / `run ` / `assert_` ANYWHERE on a diff line, not just
-	# at line start. The `|| true` suffixes are required under pipefail
-	# because grep returns non-zero on zero matches.
-	added_asserts=$(git diff --cached -- "$b" 2>/dev/null |
-		grep -v '^+++' | grep -cE '^\+.*([[:space:]]\[[[:space:]]|[[:space:]]\[\[[[:space:]]|[[:space:]]run[[:space:]]|[[:space:]]assert_|\{[[:space:]]*\[[[:space:]])' || true)
-	removed_asserts=$(git diff --cached -- "$b" 2>/dev/null |
-		grep -v '^---' | grep -cE '^-.*([[:space:]]\[[[:space:]]|[[:space:]]\[\[[[:space:]]|[[:space:]]run[[:space:]]|[[:space:]]assert_|\{[[:space:]]*\[[[:space:]])' || true)
+	[ -n "$MERGE_STATE" ] || _merge_setup
+	if [ "$MERGE_STATE" = broken ]; then
+		echo "bats-gate: $b: a merge is in progress, but its parents cannot be read ($MERGE_WHY) — refusing rather than guessing what the merge changes" >&2
+		_bats_gate_ack "merge-unreadable" "$b"
+		FAIL=$((FAIL + 1))
+		return
+	fi
 
-	# Count added `skip "..."` OR `skip '...'` calls WITHOUT a #NNN ref in the message.
-	added_skips_no_ref=$(git diff --cached -- "$b" 2>/dev/null |
-		grep -E '^\+[[:space:]]*skip[[:space:]]+["\047]' |
-		grep -vcE '#[0-9]+' || true)
+	if [ "$MERGE_STATE" = merge ]; then
+		local counts extra=""
+		if ! counts=$(_merge_counts "$b") ||
+			! read -r added_asserts removed_asserts added_skips_no_ref extra <<<"$counts" ||
+			! _is_count "$added_asserts" || ! _is_count "$removed_asserts" ||
+			! _is_count "$added_skips_no_ref" || [ -n "$extra" ]; then
+			echo "bats-gate: $b: could not count what this merge changes — refusing rather than letting it through unchecked" >&2
+			_bats_gate_ack "merge-count-failed" "$b"
+			FAIL=$((FAIL + 1))
+			return
+		fi
+	else
+		# Count added/removed assertion lines. Bats tests commonly have
+		# assertions inline inside `{ ... }` blocks, so the regex matches
+		# `[ ` / `[[ ` / `run ` / `assert_` ANYWHERE on a diff line, not just
+		# at line start. The `|| true` suffixes are required under pipefail
+		# because grep returns non-zero on zero matches.
+		added_asserts=$(git diff --cached -- "$b" 2>/dev/null |
+			grep -v '^+++' | grep -cE "^\\+.*$ASSERT_ERE" || true)
+		removed_asserts=$(git diff --cached -- "$b" 2>/dev/null |
+			grep -v '^---' | grep -cE "^-.*$ASSERT_ERE" || true)
+
+		# Count added `skip "..."` OR `skip '...'` calls WITHOUT a #NNN ref in the message.
+		added_skips_no_ref=$(git diff --cached -- "$b" 2>/dev/null |
+			grep -E "^\\+$SKIP_ERE" |
+			grep -vcE '#[0-9]+' || true)
+	fi
 
 	# Weakening bypass: allow net-negative asserts + unanchored skips.
 	if [ "${TEST_GATE_WEAKEN_OK:-0}" = "1" ]; then
@@ -362,6 +523,7 @@ check_bats_gate() {
 	# Net-negative assertions: refuse
 	if [ "$removed_asserts" -gt "$added_asserts" ]; then
 		echo "bats-gate: $b removed more assertions ($removed_asserts) than it added ($added_asserts)" >&2
+		[ "$MERGE_STATE" != merge ] || echo "  (merge: only what this merge itself changes, against every parent)" >&2
 		echo "  Looks like a silent weakening. If the spec genuinely changed, set TEST_GATE_WEAKEN_OK=1" >&2
 		_bats_gate_ack "assertion-weakening" "$b"
 		FAIL=$((FAIL + 1))
@@ -370,6 +532,7 @@ check_bats_gate() {
 	# Silent skips (no #NNN tracking)
 	if [ "$added_skips_no_ref" -gt 0 ]; then
 		echo "bats-gate: $b added $added_skips_no_ref skip(s) without a #NNN sub-issue reference" >&2
+		[ "$MERGE_STATE" != merge ] || echo "  (merge: only what this merge itself changes, against every parent)" >&2
 		echo '  Tracked skips look like: skip "pending #1234 — reason"' >&2
 		echo "  Silent skips are regression rot. If genuinely necessary, set TEST_GATE_WEAKEN_OK=1" >&2
 		_bats_gate_ack "untracked-skip" "$b"

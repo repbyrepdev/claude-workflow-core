@@ -58,7 +58,7 @@ teardown() {
 _mk_fixture() {
 	mkdir -p "$WORK/.claude/logs" || return 1
 	# No copy of _lib/pipeline-skip.sh in the scratch repo. The repin path finds
-	# its audit writer BESIDE THE SCRIPT (plex_arr_media_stack#1199), so it reaches the real lib
+	# its audit writer BESIDE THE SCRIPT (consumer#1199), so it reaches the real lib
 	# from $REPO_ROOT/hooks exactly as a consumer's .claude/hooks reaches
 	# .claude/_lib. This fixture used to copy the lib into $WORK/_lib, because
 	# the script looked in <repo>/_lib — a path only the plugin's own repo has,
@@ -82,7 +82,7 @@ _mk_fixture() {
 # Feeds the CR-findings signal the tier tables read, in the CURRENT writer's
 # shape (scripts/cr/local-review.sh via scm_log): the short HEAD sha and
 # complete:true. Only a COMPLETE row on this branch's lineage counts as CR
-# having reported (plex_arr_media_stack#1199); the sha-less row this helper used to write is
+# having reported (consumer#1199); the sha-less row this helper used to write is
 # unattributable, which floors the count but can no longer anchor a pin.
 # Appends are safe: each test gets a fresh TEST_TMP from setup().
 _log_cr() { # $1 = findings count for the latest CR entry
@@ -640,7 +640,7 @@ _scaler_pin() { # $1 = extra env words
 	# re-pin anyway — "it still re-pins, refusing would strand the operator" —
 	# which is an unlogged cap change, the one thing that promise rules out.
 	# Every other audited escape in this repo refuses its override when the
-	# row cannot be written (see _lib/pipeline-skip.sh); so does this (plex_arr_media_stack#1199).
+	# row cannot be written (see _lib/pipeline-skip.sh); so does this (consumer#1199).
 	_log_cr 10
 	_scaler_pin
 	[[ $output == *"ROUNDS=3"* ]] || return 1
@@ -1096,7 +1096,7 @@ _log_p05() { # $1 = findings count for a single ok agent row
 
 @test "scaler pin: the repin row comes from the SHARED writer, not the fallback" {
 	# Proves the fixture actually reaches the code path that ships. The
-	# fallback now writes the lib's exact row shape (plex_arr_media_stack#1199) — `gate` included —
+	# fallback now writes the lib's exact row shape (consumer#1199) — `gate` included —
 	# so the row alone cannot tell the two writers apart; the fallback's own
 	# warning can. If this ever flips, the audit tests above silently go back
 	# to certifying the fallback.
@@ -1212,7 +1212,7 @@ _log_p05() { # $1 = findings count for a single ok agent row
 	}
 }
 
-# --- plex_arr_media_stack#1199: CodeRabbit findings against v0.34.307 ----------------------------
+# --- consumer#1199: CodeRabbit findings against v0.34.307 ----------------------------
 #
 # Reported by a consumer repo. Each test below failed against v0.34.307 except
 # the one marked as a guard; the failure it reproduced is named in its opening

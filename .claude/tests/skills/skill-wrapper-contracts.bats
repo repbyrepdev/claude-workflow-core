@@ -161,7 +161,7 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 
 @test "github-pr-creation verifies the branch with ITS OWN meta-bootstrap, not the repo's stale copy (#2659)" {
 	# Consumers do not mirror scripts/ (#247), so a consumer's
-	# scripts/meta-bootstrap.sh is whatever it last copied: plex_arr_media_stack's
+	# scripts/meta-bootstrap.sh is whatever it last copied: one consumer's
 	# predated the worktree fix (#2667) and failed in every worktree.
 	local t="$BATS_TEST_TMPDIR" plug cons
 	plug="$t/plug"
