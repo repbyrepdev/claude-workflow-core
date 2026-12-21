@@ -1165,3 +1165,13 @@ _path_abs_only() { # the test's PATH without its empty and relative entries
 	_denied || return 1
 	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
 }
+
+@test "#2705: a relative PATH entry holding a newline is kept whole: a write where it points is refused" {
+	# The entries were kept one per line until resolved, so `bin<LF>extra`
+	# became `bin` and `extra`, neither resolved, and the directory the whole
+	# entry names dropped off the list. The guard before #2705 denied this.
+	ln -s /usr/share "$CONS/bin"$'\n'"extra" || return 1
+	_bash "$CONS" "printf x > /usr/share/not-a-real-file-xyz" "PATH='bin"$'\n'"extra:$PATH'"
+	_denied || return 1
+	assert_output_contains "'/usr/share' is on \$PATH and outside this repo" || return 1
+}

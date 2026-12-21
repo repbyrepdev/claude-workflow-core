@@ -584,7 +584,7 @@ _leaf_dest() { # $1 = a path that is a symlink
 # check needs it, and kept: a glob that checks many directories still forks
 # once per entry and base, not once per check.
 _PATH_REAL=""
-_PATH_REL=""   # the empty and relative entries as written, one per line ("." for an empty one)
+_PATH_REL=""   # the empty and relative entries as written, each ended by `:` ("." for an empty one)
 _PATH_SPLIT=0  # 1 once PATH is split and its absolute entries resolved
 _PATH_NBASES=0 # how many of BASES the relative entries are resolved against
 _path_real() {
@@ -607,8 +607,11 @@ _path_real() {
 				d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
 				_PATH_REAL="$_PATH_REAL$_nl$d_real"
 				;;
-			"") _PATH_REL="$_PATH_REL$_nl." ;;
-			*) _PATH_REL="$_PATH_REL$_nl$d" ;;
+			# Kept whole until resolved, so each is ended by `:`, which no entry
+			# can hold: a newline can be in one, and splitting on it lost the
+			# entry (CR on #2704).
+			"") _PATH_REL="$_PATH_REL.:" ;;
+			*) _PATH_REL="$_PATH_REL$d:" ;;
 			esac
 		done
 		_PATH_SPLIT=1
@@ -620,8 +623,10 @@ _path_real() {
 			[ -n "$b" ] || continue
 			i=$((i + 1))
 			[ "$i" -gt "$_PATH_NBASES" ] || continue
-			while IFS= read -r d; do
-				[ -n "$d" ] || continue
+			rest=$_PATH_REL
+			while [ -n "$rest" ]; do
+				d=${rest%%:*}
+				rest=${rest#*:}
 				# Joined without doubling a `/` base: `//` may name a different
 				# root, and `pwd -P` keeps it.
 				case "$d" in
@@ -630,9 +635,7 @@ _path_real() {
 				esac
 				d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
 				_PATH_REAL="$_PATH_REAL$_nl$d_real"
-			done <<R_EOF
-$_PATH_REL
-R_EOF
+			done
 		done <<B_EOF
 $BASES
 B_EOF

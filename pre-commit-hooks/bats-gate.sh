@@ -395,13 +395,19 @@ _tag_lines() { # $1 = version, $2 = kind (A or S), $3 = lines; one tagged line e
 # described above. Returns non-zero when any version of the file cannot be
 # read or counted, and the caller refuses.
 _merge_counts() {
-	local b=$1 rev obj content lines chunk tagged="" v=0
+	local b=$1 rev obj entry content lines chunk tagged="" v=0
 	# Version 0 is the staged result, then one version per parent.
 	for rev in "" "${MERGE_PARENTS[@]}"; do
 		if [ -z "$rev" ]; then
 			obj=$(git rev-parse -q --verify ":$b" 2>/dev/null) || return 1
 		elif ! obj=$(git rev-parse -q --verify "$rev:$b" 2>/dev/null); then
-			obj="" # no file at this path in this parent: it has none of the lines
+			# A failed lookup is not proof the file is absent: an unreadable
+			# tree fails it too, and counting that parent as empty would hide
+			# a shared assertion's removal. The parent has none of the lines
+			# only when its tree reads and does not hold the path.
+			entry=$(git ls-tree "$rev" -- "$b" 2>/dev/null) || return 1
+			[ -z "$entry" ] || return 1
+			obj=""
 		fi
 		content=""
 		if [ -n "$obj" ]; then

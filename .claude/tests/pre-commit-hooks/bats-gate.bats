@@ -667,3 +667,49 @@ _assert_reordered_drops_refused() {
 		;;
 	esac
 }
+
+@test "#2703: a file only the other parent has passes: a path a parent truly lacks counts as empty" {
+	_x_base
+	_commit base || return 1
+	git -C "$WORK" checkout -q -b side || return 1
+	_stage_lines n.bats '@test "n" {' '	run true' '	[ "$status" -eq 0 ]' '}'
+	_commit side || return 1
+	git -C "$WORK" checkout -q - || return 1
+	_stage_lines z.bats '@test "z" {' '	run true' '}'
+	_commit ours || return 1
+	git -C "$WORK" -c core.hooksPath=/dev/null merge -q --no-ff --no-commit side >/dev/null || return 1
+	_run_gate
+	_assert_passed_silently "a merge bringing in a file only the other parent has" || return 1
+}
+
+@test "#2703: a parent whose tree cannot be read is refused, not counted as empty" {
+	# A failed `<parent>:<path>` lookup used to count that parent as having
+	# none of the lines, so dropping an assertion both parents have passed.
+	# The stub fails every read of the other parent's tree, while the check
+	# that it is a commit still passes.
+	_merge_parents_reordered ab ba || return 1
+	_stage_one_dropped
+	local real_git theirs
+	real_git=$(command -v git) || return 1
+	theirs=$(cat "$WORK/.git/MERGE_HEAD") || return 1
+	mkdir -p "$WORK/shim"
+	printf '%s\n' '#!/bin/bash' \
+		'for a in "$@"; do' \
+		"	case \"\$a\" in $theirs:*) echo 'fatal: unable to read tree' >&2; exit 128 ;; esac" \
+		'done' \
+		"case \" \$* \" in *' ls-tree $theirs '*) echo 'fatal: unable to read tree' >&2; exit 128 ;; esac" \
+		"exec '$real_git' \"\$@\"" >"$WORK/shim/git"
+	chmod +x "$WORK/shim/git"
+	run bash -c 'cd "$1" && PATH="$1/shim:$PATH" BATS_GATE_AUTORUN=0 "$2"' _ "$WORK" "$GATE"
+	[ "$status" -eq 1 ] || {
+		echo "a merge whose other parent's tree cannot be read returned $status, expected 1: $output"
+		return 1
+	}
+	case "$output" in
+	*"x.bats: could not count what this merge changes — refusing"*) ;;
+	*)
+		echo "the refusal does not say why: $output"
+		return 1
+		;;
+	esac
+}
