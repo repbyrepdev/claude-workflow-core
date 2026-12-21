@@ -41,8 +41,8 @@ FAILED checks are surfaced as a warning (the ruleset blocks only REQUIRED
 checks — a red non-required check will not stop the merge). gh's
 clean-status fallback merges an already-green PR IMMEDIATELY instead of
 arming; the wrapper verifies the outcome post-call and reports which
-happened. Post-merge steps (checkout main, tag, trivy, auto-close-parent)
-run in neither case. `--delete-branch` only takes effect on an immediate
+happened. Post-merge steps (checkout main, tag, the consumer's post-merge
+hooks, auto-close-parent) run in neither case. `--delete-branch` only takes effect on an immediate
 (fallback) merge; for a genuinely armed merge, branch deletion is governed
 by the repo's delete-branch-on-merge setting (the wrapper reports which
 applies). Arm-to-merge drift window: a push after arming re-verifies
@@ -251,13 +251,11 @@ git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/**' 'config/**' 'sc
 
 If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. SWAG must come up AFTER authelia is healthy, or it serves 502s). The canonical order is restore.sh Step 5's `STACKS=(authelia swag aiostreams stremthru prowlarr nzbhydra2 byparr dispatcharr loki prometheus prometheus-exporters grafana homepage uptime-kuma dozzle docker-event-monitor logporter)` — iterate THAT list and skip anything not in `TOUCHED`.
 
-**v4.7.D (#411) — trivy post-merge CVE scan.** If any compose image changed (new pin OR digest bump), run the local Trivy replica to scan the newly-introduced image(s). Matches `trivy-post-merge.yml` semantics; opens a `priority:p1 auto:trivy-post-merge` issue on HIGH/CRITICAL. No-ops when `ACTIONS_MODE=remote` (workflow handles it).
+**v4.7.D (#411) — the consumer's post-merge hooks.** The merge then runs the consumer's own post-merge hooks, such as an image scan when a compose image changed. Each consumer decides what its hooks check and how they report; this skill only runs them, against the pre-merge SHA, and surfaces a non-zero exit.
 
 ```bash
-# Diff against the pre-merge SHA; script picks up new image pins automatically.
-.claude/hooks/trivy-post-merge.sh "${MERGE_SHA}^"
-# Exit 0 = clean or no-new-images; exit 1 = issue filed for CVEs; exit 2 = scan
-# tooling error (rare — check docker daemon / trivy image pull).
+# A consumer's post-merge hook, if it ships one, given the pre-merge SHA:
+[ ! -x .claude/hooks/trivy-post-merge.sh ] || .claude/hooks/trivy-post-merge.sh "${MERGE_SHA}^"
 ```
 
 ```bash
