@@ -732,3 +732,37 @@ STUB
 		return 1
 	}
 }
+
+@test "#2709: --install replaces an older cron entry, and --uninstall removes one by its tag" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	# What an older version of this script installed, beside another job.
+	printf '%s\n' '0 1 * * * other-job' '# claude-workflow-core bats baseline (#2642)' \
+		"0 3 * * 0 cd $WORK && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
+	_sched --install
+	[ "$status" -eq 0 ] || {
+		echo "--install failed: $output"
+		return 1
+	}
+	if grep -qF -- '--full' "$CRONTAB_FILE"; then
+		echo "the older entry survived a re-install: $(cat "$CRONTAB_FILE")"
+		return 1
+	fi
+	grep -qF -- '--shell /opt/example/bin/bash;' "$CRONTAB_FILE" || {
+		echo "the new entry was not written: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	[ "$(grep -cF '# claude-workflow-core bats baseline (#2642)' "$CRONTAB_FILE")" -eq 1 ] || return 1
+	grep -qx '0 1 \* \* \* other-job' "$CRONTAB_FILE" || return 1
+	# Uninstall by the tag, even for the older command line.
+	printf '%s\n' '0 1 * * * other-job' '# claude-workflow-core bats baseline (#2642)' \
+		"0 3 * * 0 cd $WORK && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
+	_sched --uninstall
+	[ "$status" -eq 0 ] || return 1
+	if grep -qF -e 'bats baseline' -e 'scripts/test.sh' "$CRONTAB_FILE"; then
+		echo "--uninstall left the older entry: $(cat "$CRONTAB_FILE")"
+		return 1
+	fi
+	grep -qx '0 1 \* \* \* other-job' "$CRONTAB_FILE" || return 1
+}

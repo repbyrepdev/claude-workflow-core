@@ -258,6 +258,16 @@ _is_installed() {
 	[ "$(_install_state)" = "loaded" ]
 }
 
+# The tagged cron entry is the tag line and the line after it (CR on #2709).
+# _cron_entry prints that line; _cron_without_entry prints the crontab
+# without the entry, and without any untagged copy of the current line.
+_cron_entry() {
+	awk -v tag="$CRON_TAG" 'take { print; exit } $0 == tag { take = 1 }'
+}
+_cron_without_entry() {
+	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" 'skip { skip = 0; next } $0 == tag { skip = 1; next } $0 == line { next } { print }'
+}
+
 _install() {
 	# (#2645 item 4) A baseline with one shell can never count: refuse to
 	# install a job that would run weekly and vouch for nothing.
@@ -316,8 +326,17 @@ _install() {
 			exit 2
 		fi
 		if grep -qF "$CRON_TAG" <<<"$current"; then
-			echo "✓ already installed (cron)"
-			return 0
+			if [ "$(_cron_entry <<<"$current")" = "$CRON_LINE" ]; then
+				echo "✓ already installed (cron)"
+				return 0
+			fi
+			# An entry from an older version of this script: replace it, so a
+			# re-install never leaves the old command behind.
+			current=$(_cron_without_entry <<<"$current") || {
+				echo "install-bats-baseline-scheduler: could not filter the old entry out of the crontab — NOT writing it" >&2
+				exit 2
+			}
+			echo "  replacing the older cron entry"
 		fi
 		printf '%s\n%s\n%s\n' "$current" "$CRON_TAG" "$CRON_LINE" | crontab - || {
 			echo "install-bats-baseline-scheduler: crontab write failed" >&2
@@ -366,7 +385,9 @@ _uninstall() {
 		# crontab is written over the operator's jobs. A single grep -v
 		# with two patterns has one status to read.
 		local grc=0
-		filtered=$(printf '%s\n' "$current" | grep -vF -e "$CRON_TAG" -e "$CRON_LINE") || grc=$?
+		# By the tag, whatever command line follows it (CR on #2709): an entry
+		# an older version wrote goes too.
+		filtered=$(_cron_without_entry <<<"$current") || grc=$?
 		if [ "$grc" -gt 1 ]; then
 			echo "install-bats-baseline-scheduler: grep failed (rc=$grc) filtering the crontab — NOT writing it back" >&2
 			exit 2
