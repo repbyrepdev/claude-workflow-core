@@ -235,7 +235,9 @@ Consumers run these scripts on stock macOS, where **both** `/bin/bash` and
 is therefore no promise about which bash runs a file, and it buys no
 exemption: `_lib/bash4-features-check.sh`, which both the commit gate and the
 PreToolUse write guard use, refuses a bash 4.0+ feature in **any** bash file,
-whatever its shebang.
+whatever its shebang. That includes a `.sh` file with no shebang at all: a
+sourced helper runs under whichever bash sources it. Only a file whose
+shebang names another interpreter (`sh`, `bats`, `python3`) is out of scope.
 
 The one way to use bash 4 is to say so and to stop older shells before they
 parse the code:

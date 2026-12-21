@@ -119,20 +119,27 @@ bash4_features_unsafe_shebang() {
 	esac
 	# shellcheck disable=SC2086  # deliberate word-split: interpreter, then its args
 	set -- ${_b4_line#"#!"}
-	case "${1##*/}" in
+	local _b4_arg=${1:-}
+	case "${_b4_arg##*/}" in
 	bash) return 0 ;;
 	env)
 		shift
 		# env's own options and NAME=value assignments come before the
-		# program; -u and -C/-P take an argument.
+		# program; -u and -C/-P take an argument. A malformed line (`env -u`
+		# with nothing after it, or `env` alone) must end the loop and must
+		# not trip set -u (CR on #2709): it names no bash.
 		while [ "$#" -gt 0 ]; do
 			case "$1" in
-			-u | -C | -P) shift 2 ;;
+			-u | -C | -P)
+				[ "$#" -ge 2 ] || return 1
+				shift 2
+				;;
 			-* | *=*) shift ;;
 			*) break ;;
 			esac
 		done
-		[ "${1##*/}" = bash ] && return 0
+		_b4_arg=${1:-}
+		[ "${_b4_arg##*/}" = bash ] && return 0
 		;;
 	esac
 	return 1
@@ -149,10 +156,19 @@ _b4_declared() {
 # _lib/require-bash4.sh: then bash 3.2 stops there, before it parses any
 # bash-4 code below (#2645).
 _b4_guard_first() {
+	# The command must source a path ending in _lib/require-bash4.sh, with an
+	# optional closing quote, as the whole command: a trailing comment is cut
+	# first, and no `;`, `&` or `|` may follow. A mention elsewhere on the
+	# line, or a `.bak` copy, is not the guard (CR on #2709).
 	awk '
-		NR == 1 { next }
+		NR == 1 && /^#!/ { next }
 		/^[ \t]*$/ || /^[ \t]*#/ || /^[ \t]*set[ \t]/ { next }
-		{ found = ($0 ~ /^[ \t]*(\.|source)[ \t].*require-bash4\.sh/); exit }
+		{
+			line = $0
+			sub(/[ \t]+#.*$/, "", line)
+			found = (line ~ /^[ \t]*(\.|source)[ \t]+[^;&|]*_lib\/require-bash4\.sh["\047]?[ \t]*$/)
+			exit
+		}
 		END { exit !found }
 	' <<<"${1:-}"
 }
@@ -163,12 +179,16 @@ _b4_guard_first() {
 # always blanked; double-quoted text only with 1. A backslash escapes the next
 # character outside single quotes. Quote state resets at each line end.
 _b4_unquote() {
+	# An ANSI-C string, $'...', takes backslash escapes, so `\'` inside it does
+	# not end it: treated as a plain single-quoted span it ended early and
+	# blanked the code after it, hiding a feature there (CR on #2709).
 	awk -v blankdq="${1:-0}" '{
-		out = ""; n = length($0); i = 1; sq = 0; dq = 0
+		out = ""; n = length($0); i = 1; sq = 0; dq = 0; ansi = 0
 		while (i <= n) {
 			c = substr($0, i, 1)
 			if (sq) {
-				if (c == "\047") { sq = 0; out = out c } else out = out " "
+				if (ansi && c == "\\" && i < n) { out = out "  "; i += 2; continue }
+				if (c == "\047") { sq = 0; ansi = 0; out = out c } else out = out " "
 				i++; continue
 			}
 			if (c == "\\" && i < n) {
@@ -178,7 +198,7 @@ _b4_unquote() {
 				if (c == "\"") { dq = 0; out = out c } else out = out (blankdq ? " " : c)
 				i++; continue
 			}
-			if (c == "\047") { sq = 1; out = out c; i++; continue }
+			if (c == "\047") { sq = 1; ansi = (i > 1 && substr($0, i - 1, 1) == "$"); out = out c; i++; continue }
 			if (c == "\"") { dq = 1; out = out c; i++; continue }
 			if (c == "#" && (i == 1 || index(" \t;&|(", substr($0, i - 1, 1)) > 0)) break
 			out = out c; i++
@@ -253,7 +273,12 @@ bash4_features_check_content() {
 	# a tool that no longer exists here.
 	shebang=${content%%$'\n'*}
 	# A non-bash interpreter is out of scope (shared predicate, one definition).
-	bash4_features_unsafe_shebang "$shebang" || return 0
+	# A file with no shebang is a sourced helper, run by whichever bash sources
+	# it, so it is held to 3.2 too (CR on #2709); the gates hand this lib only
+	# .sh files.
+	case "$shebang" in
+	"#!"*) bash4_features_unsafe_shebang "$shebang" || return 0 ;;
+	esac
 	# (#2645) A file that declares bash 4 must run the guard first; one that
 	# declares and does run it may use bash-4 features.
 	local _declared=0

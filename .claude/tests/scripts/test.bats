@@ -463,4 +463,10 @@ teardown() {
 		[ "$(jq -r '.baseline' "$TEST_TMP/rows.jsonl")" = "true" ] || return 1
 	done
 	[ -n "$seen" ] || skip "no bash found at the usual paths (#2645)"
+	# A machine with one bash major checks one row: say so in the TAP output
+	# (CR on #2709), so the missing second shell is visible.
+	case "$seen" in
+	*" "*" "*) ;;
+	*) echo "# only one bash major here ($seen): the other shell's row was not checked" >&3 ;;
+	esac
 }

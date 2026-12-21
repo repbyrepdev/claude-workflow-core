@@ -595,28 +595,121 @@ _B4_DECL='# bash4-required: associative arrays index the cache by key'
 	[ "$status" -eq 1 ] || return 1
 }
 
-@test "#2645: require-bash4.sh stops bash 3.2 with a clear message and lets bash 4+ through" {
-	local guard sh v old="" new=""
+@test "#2645: require-bash4.sh stops a too-old bash with a clear message and lets a new enough one through" {
+	# Always run, on any machine (CR on #2709): BASH_VERSINFO is read-only, so
+	# copies of the guard with the threshold moved make the running bash
+	# "too old" and "new enough" in turn, whatever version it is.
+	local guard sh v
 	guard="${BATS_TEST_DIRNAME}/../../../_lib/require-bash4.sh"
-	for sh in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
-		[ -x "$sh" ] || continue
-		v=$("$sh" -c 'echo "${BASH_VERSINFO[0]}"') || continue
-		if [ "$v" -lt 4 ]; then old=$sh; else new=$sh; fi
-	done
-	[ -n "$old" ] || skip "no bash older than 4 on this machine (#2645)"
-	[ -n "$new" ] || skip "no bash 4+ on this machine (#2645)"
-	run "$old" -c '. "$1"; echo REACHED' _ "$guard"
+	grep -q -- '-lt 4 ]' "$guard" || {
+		echo "the guard's threshold is not where this test moves it"
+		return 1
+	}
+	sed 's/-lt 4 ]/-lt 99 ]/' "$guard" >"$BATS_TEST_TMPDIR/too-old.sh"
+	sed 's/-lt 4 ]/-lt 0 ]/' "$guard" >"$BATS_TEST_TMPDIR/new-enough.sh"
+	run bash -c '. "$1"; echo REACHED' _ "$BATS_TEST_TMPDIR/too-old.sh"
 	[ "$status" -ne 0 ] || {
-		echo "the guard let $old through: $output"
+		echo "the too-old branch let the script go on: $output"
 		return 1
 	}
 	assert_output_contains "needs bash 4+" || return 1
 	assert_output_contains "brew install bash" || return 1
 	assert_output_lacks "REACHED" || return 1
-	run "$new" -c '. "$1"; echo REACHED' _ "$guard"
+	run bash -c '. "$1"; echo REACHED' _ "$BATS_TEST_TMPDIR/new-enough.sh"
 	[ "$status" -eq 0 ] || {
-		echo "the guard stopped $new: $output"
+		echo "the new-enough branch stopped the script: $output"
 		return 1
 	}
 	assert_output_contains "REACHED" || return 1
+	# And the real guard against each real bash this machine has.
+	for sh in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash; do
+		[ -x "$sh" ] || continue
+		v=$("$sh" -c 'echo "${BASH_VERSINFO[0]}"') || continue
+		run "$sh" -c '. "$1"; echo REACHED' _ "$guard"
+		if [ "$v" -lt 4 ]; then
+			[ "$status" -ne 0 ] || return 1
+			assert_output_contains "needs bash 4+" || return 1
+		else
+			[ "$status" -eq 0 ] || return 1
+			assert_output_contains "REACHED" || return 1
+		fi
+	done
+}
+
+# ---- (CR on #2709) the shebang parser, the guard check, ANSI-C strings -------
+
+_chk_bounded() { # $1 = content; the check in a fresh set -u bash, killed after 10s
+	run bash -c '
+		set -u
+		. "$1"
+		( bash4_features_check_content fixture.sh "$2" ) &
+		p=$!
+		for _ in $(seq 1 100); do
+			kill -0 "$p" 2>/dev/null || break
+			sleep 0.1
+		done
+		if kill -0 "$p" 2>/dev/null; then
+			kill "$p"
+			echo HUNG
+			exit 124
+		fi
+		wait "$p"
+	' _ "$LIB" "$1"
+}
+
+@test "#2709: a malformed env shebang neither hangs nor aborts under set -u" {
+	local sb
+	for sb in '#!/usr/bin/env -u' '#!/usr/bin/env -C' '#!' '#!/usr/bin/env'; do
+		_chk_bounded "$sb"$'\ndeclare -A m'
+		[ "$status" -eq 0 ] || {
+			echo "'$sb' gave $status (124 = hung): $output"
+			return 1
+		}
+	done
+}
+
+@test "#2709: only a real source of _lib/require-bash4.sh counts as the guard" {
+	local decl='# bash4-required: associative arrays index the cache by key' line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$decl" "$line")"
+		[ "$status" -eq 1 ] || {
+			echo "a mention passed as the guard: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+. ./other.sh # require-bash4.sh
+source "$x" || true; echo _lib/require-bash4.sh
+. ../_lib/require-bash4.sh.bak
+. ../_lib/require-bash4.sh && echo more
+LINES
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$decl" "$_B4_GUARD_LINE # the guard")"
+	[ "$status" -eq 0 ] || {
+		echo "the real guard with a trailing comment was refused: $output"
+		return 1
+	}
+}
+
+@test "#2709: an escaped quote in an ANSI-C string does not hide a feature after it" {
+	run _chk $'#!/bin/bash\nx=$\'\\\'\'; case $y in a) echo a ;& b) :;; esac'
+	[ "$status" -eq 1 ] || {
+		echo "the ;& after an ANSI-C string was hidden: $output"
+		return 1
+	}
+	assert_output_contains ";& / ;;&" || return 1
+	run _chk $'#!/bin/bash\nmsg=$\'it\\\'s ;& here\''
+	[ "$status" -eq 0 ] || {
+		echo "a ;& inside an ANSI-C string flagged: $output"
+		return 1
+	}
+}
+
+@test "#2709: a .sh file with no shebang, a sourced helper, is held to bash 3.2 too" {
+	run _chk $'# a sourced helper\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "a shebang-less helper with declare -A passed: $output"
+		return 1
+	}
+	run _chk $'# a sourced helper\nhelper() { echo "$1"; }'
+	[ "$status" -eq 0 ] || return 1
 }
