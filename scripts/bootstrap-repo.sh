@@ -269,7 +269,7 @@ _verify_target() {
 	if [ ! -f "$TARGET/.github/labels.yml" ]; then
 		_log "  ✗ missing: .github/labels.yml (labels SSOT)"
 		rc=1
-	elif command -v gh >/dev/null 2>&1 && git -C "$TARGET" remote get-url origin 2>/dev/null | grep -q github.com; then
+	elif command -v gh >/dev/null 2>&1 && grep -q github.com <<<"$(git -C "$TARGET" remote get-url origin 2>/dev/null)"; then
 		local expected actual gh_err
 		expected=$(yq -r '.labels[].name' "$MANIFEST_PATH" | sort -u)
 		# --limit 500 per project gh-query-limits guidance (default 30 truncates silently).
@@ -288,7 +288,7 @@ _verify_target() {
 		else
 			while IFS= read -r want; do
 				[ -z "$want" ] && continue
-				echo "$actual" | grep -qFx "$want" || {
+				grep -qFx "$want" <<<"$actual" || {
 					_log "  ✗ label missing on remote: $want"
 					missing_labels=$((missing_labels + 1))
 				}
@@ -1701,7 +1701,7 @@ _write .coderabbit.base.yaml 644 <<'EOF'
 #
 # OVERLAY (per-repo, consumer-owned `.coderabbit.overlay.yaml`) carries ONLY
 # repo-specific bits — never duplicate base keys there:
-#   - reviews.auto_review.path_filters       (repo source/asset paths)
+#   - reviews.path_filters                   (repo source/asset paths)
 #   - reviews.auto_review.ignore_title_keywords (repo bot-PR titles)
 #   - reviews.labeling_instructions           (domain area:* PR labels)
 #   - reviews.path_instructions               (repo file-path review rules)
@@ -1757,54 +1757,56 @@ reviews:
       - "rollback:"
     ignore_usernames:
       - "renovate[bot]"
-    # Generic doc/asset skips. Re-includes FIRST (order matters): SKILL.md +
-    # CLAUDE.md/AGENTS.md drive auto-invocation + operating rules, so they ARE
-    # reviewed. Repos append repo-specific source paths via overlay.
-    path_filters:
-      - ".claude/skills/**/*.md"
-      - "CLAUDE.md"
-      - "AGENTS.md"
-      - "GEMINI.md"
-      - "!**/*.md"
-      - "!LICENSE"
-      - "!.gitignore"
-      - "!.github/ISSUE_TEMPLATE/**"
-      - "!.github/release.yml"
-      - "!.claude/.session-state/**"
-      - "!.claude/audit/**"
-      # #2362: generated SHA-256 registry — integrity is enforced mechanically by
-      # the source-hashes-regen gate + hash-drift (sha256sum), not by review. On a
-      # mirrored-file change CR computes the BASE-version hash of that file (not
-      # HEAD), so it flags .source-hashes.json (which records the HEAD hashes) as
-      # "wrong" — a REAL base-version value, NOT a fabrication, but a guaranteed
-      # false positive against the HEAD registry. Exclude it.
-      - "!.claude/.source-hashes.json"
-      - "!**/*.svg"
-      - "!**/*.png"
-      # v0.34.36 (#2249) canonical-review-exclusion CR-layer globs — NARROWED.
-      # A consumer MIRRORS the plugin's _lib/ + the ship-pr-cycle skill into
-      # .claude/, and hash-drift --verify enforces byte-identity to the pinned
-      # cache, so those are already-reviewed-upstream mirrors; re-reviewing them
-      # is the "verbatim treadmill" (media-server #950). CR-in-CI can't express
-      # hash-equality, so we glob-exclude ONLY the dirs that are PURELY canonical
-      # mirrors in EVERY consumer:
-      #   _lib/                 — consumers never author _lib; all plugin mirror.
-      #   skills/ship-pr-cycle/ — the cache-driver wrapper; one canonical set.
-      # DELIBERATELY NOT excluded (v0.34.36 #2249 — the over-exclusion bug caught
-      # by dogfooding media-server #952):
-      #   pre-commit-hooks/ + scripts/ — consumers do NOT mirror these (#247: they
-      #     exec the plugin's from the pinned cache), so .claude/pre-commit-hooks/
-      #     + .claude/scripts/ are PURELY CONSUMER-AUTHORED (e.g. media-server's
-      #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
-      #     blinds CR to consumer security/ops code for ZERO canonical benefit.
-      #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
-      #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
-      #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
-      #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
-      #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
-      #     consumer-authored files in those dirs stay reviewed.
-      - "!.claude/_lib/**"
-      - "!.claude/skills/ship-pr-cycle/**"
+  # Generic doc/asset skips. Re-includes FIRST (order matters): SKILL.md +
+  # CLAUDE.md/AGENTS.md drive auto-invocation + operating rules, so they ARE
+  # reviewed. Repos append repo-specific source paths via overlay. The key is
+  # reviews.path_filters: under reviews.auto_review CodeRabbit rejects it as
+  # an unrecognized key and reviews every file (#2708).
+  path_filters:
+    - ".claude/skills/**/*.md"
+    - "CLAUDE.md"
+    - "AGENTS.md"
+    - "GEMINI.md"
+    - "!**/*.md"
+    - "!LICENSE"
+    - "!.gitignore"
+    - "!.github/ISSUE_TEMPLATE/**"
+    - "!.github/release.yml"
+    - "!.claude/.session-state/**"
+    - "!.claude/audit/**"
+    # #2362: generated SHA-256 registry — integrity is enforced mechanically by
+    # the source-hashes-regen gate + hash-drift (sha256sum), not by review. On a
+    # mirrored-file change CR computes the BASE-version hash of that file (not
+    # HEAD), so it flags .source-hashes.json (which records the HEAD hashes) as
+    # "wrong" — a REAL base-version value, NOT a fabrication, but a guaranteed
+    # false positive against the HEAD registry. Exclude it.
+    - "!.claude/.source-hashes.json"
+    - "!**/*.svg"
+    - "!**/*.png"
+    # v0.34.36 (#2249) canonical-review-exclusion CR-layer globs — NARROWED.
+    # A consumer MIRRORS the plugin's _lib/ + the ship-pr-cycle skill into
+    # .claude/, and hash-drift --verify enforces byte-identity to the pinned
+    # cache, so those are already-reviewed-upstream mirrors; re-reviewing them
+    # is the "verbatim treadmill" (media-server #950). CR-in-CI can't express
+    # hash-equality, so we glob-exclude ONLY the dirs that are PURELY canonical
+    # mirrors in EVERY consumer:
+    #   _lib/                 — consumers never author _lib; all plugin mirror.
+    #   skills/ship-pr-cycle/ — the cache-driver wrapper; one canonical set.
+    # DELIBERATELY NOT excluded (v0.34.36 #2249 — the over-exclusion bug caught
+    # by dogfooding media-server #952):
+    #   pre-commit-hooks/ + scripts/ — consumers do NOT mirror these (#247: they
+    #     exec the plugin's from the pinned cache), so .claude/pre-commit-hooks/
+    #     + .claude/scripts/ are PURELY CONSUMER-AUTHORED (e.g. media-server's
+    #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
+    #     blinds CR to consumer security/ops code for ZERO canonical benefit.
+    #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
+    #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
+    #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
+    #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
+    #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
+    #     consumer-authored files in those dirs stay reviewed.
+    - "!.claude/_lib/**"
+    - "!.claude/skills/ship-pr-cycle/**"
 
   # PR labels — by which files changed. Base ships ONLY the universal
   # area:infrastructure catch-all (present in every consumer's labels.yml).
@@ -2051,7 +2053,7 @@ _apply_labels() {
 		_log "NOTE: target has no .github/labels.yml — skipping label apply"
 		return 0
 	fi
-	if ! git -C "$TARGET" remote get-url origin 2>/dev/null | grep -q github.com; then
+	if ! grep -q github.com <<<"$(git -C "$TARGET" remote get-url origin 2>/dev/null)"; then
 		_log "NOTE: target has no GitHub remote yet — skipping label apply"
 		_log "      add a GitHub remote, then re-run with --apply-labels (bootstrap seeds no label-sync workflow), or add/run a label-sync workflow in the target"
 		return 0

@@ -9,7 +9,7 @@ set -euo pipefail
 # base arrays (so a repo's domain area:* labels / path rules EXTEND the base,
 # never silently drop it); base-only keys are preserved. The composed config is
 # then post-processed (#2254): a per-file `!.claude/hooks/<name>` exclusion is
-# appended to reviews.auto_review.path_filters for every CANONICAL hook (the
+# appended to reviews.path_filters for every CANONICAL hook (the
 # sibling hooks/ set) so CR-in-CI skips the byte-identical mirror hooks a
 # consumer carries. With NO overlay AND no resolvable sibling hooks/ dir, the
 # base is emitted verbatim (comments preserved) — the new-repo starter case.
@@ -162,6 +162,50 @@ else
 	result=$(cat "$BASE")
 fi
 
+# #2708: CodeRabbit reads path_filters at reviews.path_filters. Under
+# reviews.auto_review it is an unrecognized key: CodeRabbit warns and reviews
+# every file. An overlay (or an older base) that still uses that location is
+# read anyway: its entries are emitted at reviews.path_filters, after any
+# already there, and the old key is dropped, so no repo silently loses its
+# filters. Anything there but a list of strings fails the compose closed.
+_mvq=$(mktemp -t compose-cr-mv.XXXXXX) || {
+	echo "compose-coderabbit: mktemp failed for the path_filters move" >&2
+	exit 2
+}
+if ! _old_pf=$(yq '[(.reviews.auto_review // {}) | keys | .[] | select(. == "path_filters")] | length' <<<"$result" 2>"$_mvq"); then
+	echo "compose-coderabbit: failed reading reviews.auto_review:" >&2
+	cat "$_mvq" >&2
+	rm -f "$_mvq"
+	exit 2
+fi
+if [ "$_old_pf" != "0" ]; then
+	# Empty (null) or a list of strings; a list's non-string entries counted.
+	_pf_bad=1
+	if _pf_tag=$(yq '.reviews.auto_review.path_filters | tag' <<<"$result" 2>"$_mvq"); then
+		case "$_pf_tag" in
+		'!!null') _pf_bad=0 ;;
+		'!!seq') _pf_bad=$(yq '[.reviews.auto_review.path_filters[] | select(tag != "!!str")] | length' <<<"$result" 2>"$_mvq") || _pf_bad=1 ;;
+		esac
+	fi
+	if [ "$_pf_bad" != "0" ]; then
+		echo "compose-coderabbit: reviews.auto_review.path_filters must be a list of strings — NOT composing" >&2
+		cat "$_mvq" >&2
+		rm -f "$_mvq"
+		exit 2
+	fi
+	if ! result=$(yq '
+		.reviews.path_filters = ((.reviews.path_filters // []) + .reviews.auto_review.path_filters) |
+		del(.reviews.auto_review.path_filters)
+	' <<<"$result" 2>"$_mvq"); then
+		echo "compose-coderabbit: failed moving reviews.auto_review.path_filters to reviews.path_filters:" >&2
+		cat "$_mvq" >&2
+		rm -f "$_mvq"
+		exit 2
+	fi
+	echo "compose-coderabbit: NOTE: reviews.auto_review.path_filters is not a CodeRabbit key; its entries were emitted at reviews.path_filters. Move them there in the overlay." >&2
+fi
+rm -f "$_mvq"
+
 # #2254/#2257/#2427: CR-in-CI canonical-MIRROR exclusion. .claude/hooks/ +
 # .claude/_lib/ carry byte-identical plugin mirrors a consumer cannot modify
 # (hash-drift forbids it), so re-reviewing them is the "verbatim treadmill"
@@ -258,10 +302,10 @@ if [ -n "$_all_excl" ]; then
 		exit 2
 	}
 	if ! result=$(printf '%s\n' "$result" | EXCL="$_all_excl" yq '
-		.reviews.auto_review.path_filters =
-			((.reviews.auto_review.path_filters // []) +
+		.reviews.path_filters =
+			((.reviews.path_filters // []) +
 				(strenv(EXCL) | split("\n") | map(select(. != "")))) |
-		.reviews.auto_review.path_filters head_comment =
+		.reviews.path_filters head_comment =
 			"#2254/#2257/#2427: the trailing !.claude/hooks/<name> + !.claude/_lib/<name> entries are per-file canonical-mirror exclusions auto-appended by compose-coderabbit.sh (byte-identical mirrors ONLY; consumer-overridden/authored files stay reviewed). CR-in-CI ignores the !.claude/_lib/** dir-glob (#2241) so per-file is required. Earlier entries are from base/overlay. Regenerated each compose."
 	' 2>"$_yqe"); then
 		echo "compose-coderabbit: failed appending canonical-mirror exclusions:" >&2

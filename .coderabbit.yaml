@@ -13,7 +13,7 @@
 #
 # OVERLAY (per-repo, consumer-owned `.coderabbit.overlay.yaml`) carries ONLY
 # repo-specific bits — never duplicate base keys there:
-#   - reviews.auto_review.path_filters       (repo source/asset paths)
+#   - reviews.path_filters                   (repo source/asset paths)
 #   - reviews.auto_review.ignore_title_keywords (repo bot-PR titles)
 #   - reviews.labeling_instructions           (domain area:* PR labels)
 #   - reviews.path_instructions               (repo file-path review rules)
@@ -69,190 +69,195 @@ reviews:
       - "rollback:"
     ignore_usernames:
       - "renovate[bot]"
-    # Generic doc/asset skips. Re-includes FIRST (order matters): SKILL.md +
-    # CLAUDE.md/AGENTS.md drive auto-invocation + operating rules, so they ARE
-    # reviewed. Repos append repo-specific source paths via overlay.
-    path_filters:
-      #2254/#2257/#2427: the trailing !.claude/hooks/<name> + !.claude/_lib/<name> entries are per-file canonical-mirror exclusions auto-appended by compose-coderabbit.sh (byte-identical mirrors ONLY; consumer-overridden/authored files stay reviewed). CR-in-CI ignores the !.claude/_lib/** dir-glob (#2241) so per-file is required. Earlier entries are from base/overlay. Regenerated each compose.
-      - ".claude/skills/**/*.md"
-      - "CLAUDE.md"
-      - "AGENTS.md"
-      - "GEMINI.md"
-      - "!**/*.md"
-      - "!LICENSE"
-      - "!.gitignore"
-      - "!.github/ISSUE_TEMPLATE/**"
-      - "!.github/release.yml"
-      - "!.claude/.session-state/**"
-      - "!.claude/audit/**"
-      # #2362: generated SHA-256 registry — integrity is enforced mechanically by
-      # the source-hashes-regen gate + hash-drift (sha256sum), not by review. On a
-      # mirrored-file change CR computes the BASE-version hash of that file (not
-      # HEAD), so it flags .source-hashes.json (which records the HEAD hashes) as
-      # "wrong" — a REAL base-version value, NOT a fabrication, but a guaranteed
-      # false positive against the HEAD registry. Exclude it.
-      - "!.claude/.source-hashes.json"
-      - "!**/*.svg"
-      - "!**/*.png"
-      # v0.34.36 (#2249) canonical-review-exclusion CR-layer globs — NARROWED.
-      # A consumer MIRRORS the plugin's _lib/ + the ship-pr-cycle skill into
-      # .claude/, and hash-drift --verify enforces byte-identity to the pinned
-      # cache, so those are already-reviewed-upstream mirrors; re-reviewing them
-      # is the "verbatim treadmill" (media-server #950). CR-in-CI can't express
-      # hash-equality, so we glob-exclude ONLY the dirs that are PURELY canonical
-      # mirrors in EVERY consumer:
-      #   _lib/                 — consumers never author _lib; all plugin mirror.
-      #   skills/ship-pr-cycle/ — the cache-driver wrapper; one canonical set.
-      # DELIBERATELY NOT excluded (v0.34.36 #2249 — the over-exclusion bug caught
-      # by dogfooding media-server #952):
-      #   pre-commit-hooks/ + scripts/ — consumers do NOT mirror these (#247: they
-      #     exec the plugin's from the pinned cache), so .claude/pre-commit-hooks/
-      #     + .claude/scripts/ are PURELY CONSUMER-AUTHORED (e.g. media-server's
-      #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
-      #     blinds CR to consumer security/ops code for ZERO canonical benefit.
-      #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
-      #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
-      #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
-      #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
-      #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
-      #     consumer-authored files in those dirs stay reviewed.
-      - "!.claude/_lib/**"
-      - "!.claude/skills/ship-pr-cycle/**"
-      - '!.claude/hooks/_lib.sh'
-      - '!.claude/hooks/_otel-silence.sh'
-      - '!.claude/hooks/_phase1-collect-logs.sh'
-      - '!.claude/hooks/_pr-cr-findings.sh'
-      - '!.claude/hooks/_read-actions-mode.sh'
-      - '!.claude/hooks/agent-relevant-files.sh'
-      - '!.claude/hooks/auto-close-parent.sh'
-      - '!.claude/hooks/bash-safety-write-guard.sh'
-      - '!.claude/hooks/bash4-features-write-guard.sh'
-      - '!.claude/hooks/brainstorm-detect.sh'
-      - '!.claude/hooks/capture-signal.sh'
-      - '!.claude/hooks/check-gh-limits.sh'
-      - '!.claude/hooks/check-hook-ack-wiring.sh'
-      - '!.claude/hooks/cleanup-orphan-poll-shells.sh'
-      - '!.claude/hooks/consumer-pin-staleness-prompt.sh'
-      - '!.claude/hooks/context7-reminder.sh'
-      - '!.claude/hooks/cr-auto-parse-poll.sh'
-      - '!.claude/hooks/cr-budget-check.sh'
-      - '!.claude/hooks/cr-log-invocation.sh'
-      - '!.claude/hooks/detect-actions-cap.sh'
-      - '!.claude/hooks/edit-corruption-pretooluse-guard.sh'
-      - '!.claude/hooks/hook-ack-clear.sh'
-      - '!.claude/hooks/install-hooks.sh'
-      - '!.claude/hooks/install-session-state-hook.sh'
-      - '!.claude/hooks/issue-before-code.sh'
-      - '!.claude/hooks/lint-dispatch.sh'
-      - '!.claude/hooks/lint-gate-bash.sh'
-      - '!.claude/hooks/list-agent-files.sh'
-      - '!.claude/hooks/list-phase1-agents.sh'
-      - '!.claude/hooks/log-retention-session.sh'
-      - '!.claude/hooks/memory-guard.sh'
-      - '!.claude/hooks/migrate-review-log-on-amend.sh'
-      - '!.claude/hooks/monitor-misuse-block.sh'
-      - '!.claude/hooks/next-task-stop-nudge.sh'
-      - '!.claude/hooks/no-handoff-to-user.sh'
-      - '!.claude/hooks/persist-session-state.sh'
-      - '!.claude/hooks/phase-log-carry-forward.sh'
-      - '!.claude/hooks/phase0.5-before-cr.sh'
-      - '!.claude/hooks/phase0.5-before-phase1.sh'
-      - '!.claude/hooks/phase0.5-codex-prefilter.sh'
-      - '!.claude/hooks/phase0.5-copilot-prefilter.sh'
-      - '!.claude/hooks/phase0.5-dedupe-against-audit.sh'
-      - '!.claude/hooks/phase0.5-gemini-prefilter.sh'
-      - '!.claude/hooks/phase0.5-launchers-all.sh'
-      - '!.claude/hooks/phase1-agent-id.sh'
-      - '!.claude/hooks/phase1-agent-ids-session-clear.sh'
-      - '!.claude/hooks/phase1-before-cr.sh'
-      - '!.claude/hooks/phase1-dashboard.sh'
-      - '!.claude/hooks/phase1-dedup.sh'
-      - '!.claude/hooks/phase1-directive-emit.sh'
-      - '!.claude/hooks/phase1-directive-pending-guard.sh'
-      - '!.claude/hooks/phase1-launch-completeness-gate.sh'
-      - '!.claude/hooks/phase1-launcher.sh'
-      - '!.claude/hooks/phase1-log-pending-gate.sh'
-      - '!.claude/hooks/phase1-post-agent-nudge.sh'
-      - '!.claude/hooks/phase1-resume-message.sh'
-      - '!.claude/hooks/phase1-scaler.sh'
-      - '!.claude/hooks/post-commit-ship-cycle.sh'
-      - '!.claude/hooks/post-merge-clean-phase1-markers.sh'
-      - '!.claude/hooks/post-merge-release-fire.sh'
-      - '!.claude/hooks/pr-lint-check.sh'
-      - '!.claude/hooks/pre-compact-flush.sh'
-      - '!.claude/hooks/pre-merge-cr-comments-gate.sh'
-      - '!.claude/hooks/pre-push-pipeline-gate.sh'
-      - '!.claude/hooks/recreate-baseline-gate.sh'
-      - '!.claude/hooks/restore-session-state.sh'
-      - '!.claude/hooks/review-log.sh'
-      - '!.claude/hooks/security-reminder.sh'
-      - '!.claude/hooks/session-start-chmod-self-heal.sh'
-      - '!.claude/hooks/session-start-consumer-pin-staleness.sh'
-      - '!.claude/hooks/session-start-report.sh'
-      - '!.claude/hooks/session-start-stale-marker-sweep.sh'
-      - '!.claude/hooks/session-start-stale-pin.sh'
-      - '!.claude/hooks/ship-cycle-director-gate.sh'
-      - '!.claude/hooks/ship-cycle-guard.sh'
-      - '!.claude/hooks/skill-bypass-guard.sh'
-      - '!.claude/hooks/skip-env-approval-gate.sh'
-      - '!.claude/hooks/skip-env-approval-spend-failure.sh'
-      - '!.claude/hooks/skip-env-approval-spend.sh'
-      - '!.claude/hooks/stale-state-gate.sh'
-      - '!.claude/hooks/stop-uncommitted-changes.sh'
-      - '!.claude/hooks/symlink-write-guard.sh'
-      - '!.claude/hooks/task-queue-track.sh'
-      - '!.claude/hooks/teleport-stop-advisory.sh'
-      - '!.claude/hooks/test-sh-scope-nudge.sh'
-      - '!.claude/_lib/bash-safety-check.sh'
-      - '!.claude/_lib/bash4-features-check.sh'
-      - '!.claude/_lib/bats-assertion-check.sh'
-      - '!.claude/_lib/bats-scope.sh'
-      - '!.claude/_lib/board-paginate.sh'
-      - '!.claude/_lib/branch-convention.sh'
-      - '!.claude/_lib/call-repo.sh'
-      - '!.claude/_lib/canonical-consumer-skip.sh'
-      - '!.claude/_lib/canonical-review-exclude.sh'
-      - '!.claude/_lib/cmd-anchor.sh'
-      - '!.claude/_lib/cmd-launder-screen.sh'
-      - '!.claude/_lib/cmd-prefix-regex.sh'
-      - '!.claude/_lib/content-hash-cache.sh'
-      - '!.claude/_lib/cr-phase2-coverage.sh'
-      - '!.claude/_lib/cr-thread-state.sh'
-      - '!.claude/_lib/dogfood-fingerprint.sh'
-      - '!.claude/_lib/epic-completeness-check.sh'
-      - '!.claude/_lib/event-frontmatter.sh'
-      - '!.claude/_lib/gh-issue-classify.sh'
-      - '!.claude/_lib/git-hooks-dir.sh'
-      - '!.claude/_lib/hook-ack.sh'
-      - '!.claude/_lib/hook-deny.sh'
-      - '!.claude/_lib/hook-inline-sentinel.sh'
-      - '!.claude/_lib/issue-trailers.sh'
-      - '!.claude/_lib/lint-gate-core.sh'
-      - '!.claude/_lib/lint-log.sh'
-      - '!.claude/_lib/merge-auto-ok.sh'
-      - '!.claude/_lib/openwiki-mcp-state.sh'
-      - '!.claude/_lib/phase-graduation.sh'
-      - '!.claude/_lib/phase05-auth-summary.sh'
-      - '!.claude/_lib/phase05-dedupe.sh'
-      - '!.claude/_lib/phase1-agent-prompt.sh'
-      - '!.claude/_lib/phase1-round-coverage.sh'
-      - '!.claude/_lib/pipeline-skip.sh'
-      - '!.claude/_lib/plugin-cache-resolve.sh'
-      - '!.claude/_lib/prove-yourself-scope.sh'
-      - '!.claude/_lib/repo-guard.sh'
-      - '!.claude/_lib/resolve-orchestrator.sh'
-      - '!.claude/_lib/resolve-plugin-helper.sh'
-      - '!.claude/_lib/resolve-plugin-identity.sh'
-      - '!.claude/_lib/resolve-plugin-pin.sh'
-      - '!.claude/_lib/retired-hooks.sh'
-      - '!.claude/_lib/review-base.sh'
-      - '!.claude/_lib/semantic-hash.sh'
-      - '!.claude/_lib/shell-write-targets.sh'
-      - '!.claude/_lib/ship-cycle-directives.sh'
-      - '!.claude/_lib/ship-cycle-protocol.sh'
-      - '!.claude/_lib/skip-approval.sh'
-      - '!.claude/_lib/stage-findings.sh'
-      - '!.claude/_lib/task-queue.sh'
+  # Generic doc/asset skips. Re-includes FIRST (order matters): SKILL.md +
+  # CLAUDE.md/AGENTS.md drive auto-invocation + operating rules, so they ARE
+  # reviewed. Repos append repo-specific source paths via overlay. The key is
+  # reviews.path_filters: under reviews.auto_review CodeRabbit rejects it as
+  # an unrecognized key and reviews every file (#2708).
+  path_filters:
+    #2254/#2257/#2427: the trailing !.claude/hooks/<name> + !.claude/_lib/<name> entries are per-file canonical-mirror exclusions auto-appended by compose-coderabbit.sh (byte-identical mirrors ONLY; consumer-overridden/authored files stay reviewed). CR-in-CI ignores the !.claude/_lib/** dir-glob (#2241) so per-file is required. Earlier entries are from base/overlay. Regenerated each compose.
+    - ".claude/skills/**/*.md"
+    - "CLAUDE.md"
+    - "AGENTS.md"
+    - "GEMINI.md"
+    - "!**/*.md"
+    - "!LICENSE"
+    - "!.gitignore"
+    - "!.github/ISSUE_TEMPLATE/**"
+    - "!.github/release.yml"
+    - "!.claude/.session-state/**"
+    - "!.claude/audit/**"
+    # #2362: generated SHA-256 registry — integrity is enforced mechanically by
+    # the source-hashes-regen gate + hash-drift (sha256sum), not by review. On a
+    # mirrored-file change CR computes the BASE-version hash of that file (not
+    # HEAD), so it flags .source-hashes.json (which records the HEAD hashes) as
+    # "wrong" — a REAL base-version value, NOT a fabrication, but a guaranteed
+    # false positive against the HEAD registry. Exclude it.
+    - "!.claude/.source-hashes.json"
+    - "!**/*.svg"
+    - "!**/*.png"
+    # v0.34.36 (#2249) canonical-review-exclusion CR-layer globs — NARROWED.
+    # A consumer MIRRORS the plugin's _lib/ + the ship-pr-cycle skill into
+    # .claude/, and hash-drift --verify enforces byte-identity to the pinned
+    # cache, so those are already-reviewed-upstream mirrors; re-reviewing them
+    # is the "verbatim treadmill" (media-server #950). CR-in-CI can't express
+    # hash-equality, so we glob-exclude ONLY the dirs that are PURELY canonical
+    # mirrors in EVERY consumer:
+    #   _lib/                 — consumers never author _lib; all plugin mirror.
+    #   skills/ship-pr-cycle/ — the cache-driver wrapper; one canonical set.
+    # DELIBERATELY NOT excluded (v0.34.36 #2249 — the over-exclusion bug caught
+    # by dogfooding media-server #952):
+    #   pre-commit-hooks/ + scripts/ — consumers do NOT mirror these (#247: they
+    #     exec the plugin's from the pinned cache), so .claude/pre-commit-hooks/
+    #     + .claude/scripts/ are PURELY CONSUMER-AUTHORED (e.g. media-server's
+    #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
+    #     blinds CR to consumer security/ops code for ZERO canonical benefit.
+    #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
+    #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
+    #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
+    #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
+    #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
+    #     consumer-authored files in those dirs stay reviewed.
+    - "!.claude/_lib/**"
+    - "!.claude/skills/ship-pr-cycle/**"
+    - '!.claude/hooks/_lib.sh'
+    - '!.claude/hooks/_otel-silence.sh'
+    - '!.claude/hooks/_phase1-collect-logs.sh'
+    - '!.claude/hooks/_pr-cr-findings.sh'
+    - '!.claude/hooks/_read-actions-mode.sh'
+    - '!.claude/hooks/agent-relevant-files.sh'
+    - '!.claude/hooks/auto-close-parent.sh'
+    - '!.claude/hooks/bash-safety-write-guard.sh'
+    - '!.claude/hooks/bash4-features-write-guard.sh'
+    - '!.claude/hooks/brainstorm-detect.sh'
+    - '!.claude/hooks/capture-signal.sh'
+    - '!.claude/hooks/check-gh-limits.sh'
+    - '!.claude/hooks/check-hook-ack-wiring.sh'
+    - '!.claude/hooks/cleanup-orphan-poll-shells.sh'
+    - '!.claude/hooks/consumer-pin-staleness-prompt.sh'
+    - '!.claude/hooks/context7-reminder.sh'
+    - '!.claude/hooks/cr-auto-parse-poll.sh'
+    - '!.claude/hooks/cr-budget-check.sh'
+    - '!.claude/hooks/cr-log-invocation.sh'
+    - '!.claude/hooks/detect-actions-cap.sh'
+    - '!.claude/hooks/edit-corruption-pretooluse-guard.sh'
+    - '!.claude/hooks/hook-ack-clear.sh'
+    - '!.claude/hooks/install-hooks.sh'
+    - '!.claude/hooks/install-session-state-hook.sh'
+    - '!.claude/hooks/issue-before-code.sh'
+    - '!.claude/hooks/lint-dispatch.sh'
+    - '!.claude/hooks/lint-gate-bash.sh'
+    - '!.claude/hooks/list-agent-files.sh'
+    - '!.claude/hooks/list-phase1-agents.sh'
+    - '!.claude/hooks/log-retention-session.sh'
+    - '!.claude/hooks/memory-guard.sh'
+    - '!.claude/hooks/migrate-review-log-on-amend.sh'
+    - '!.claude/hooks/monitor-misuse-block.sh'
+    - '!.claude/hooks/next-task-stop-nudge.sh'
+    - '!.claude/hooks/no-handoff-to-user.sh'
+    - '!.claude/hooks/persist-session-state.sh'
+    - '!.claude/hooks/phase-log-carry-forward.sh'
+    - '!.claude/hooks/phase0.5-before-cr.sh'
+    - '!.claude/hooks/phase0.5-before-phase1.sh'
+    - '!.claude/hooks/phase0.5-codex-prefilter.sh'
+    - '!.claude/hooks/phase0.5-copilot-prefilter.sh'
+    - '!.claude/hooks/phase0.5-dedupe-against-audit.sh'
+    - '!.claude/hooks/phase0.5-gemini-prefilter.sh'
+    - '!.claude/hooks/phase0.5-launchers-all.sh'
+    - '!.claude/hooks/phase1-agent-id.sh'
+    - '!.claude/hooks/phase1-agent-ids-session-clear.sh'
+    - '!.claude/hooks/phase1-before-cr.sh'
+    - '!.claude/hooks/phase1-dashboard.sh'
+    - '!.claude/hooks/phase1-dedup.sh'
+    - '!.claude/hooks/phase1-directive-emit.sh'
+    - '!.claude/hooks/phase1-directive-pending-guard.sh'
+    - '!.claude/hooks/phase1-launch-completeness-gate.sh'
+    - '!.claude/hooks/phase1-launcher.sh'
+    - '!.claude/hooks/phase1-log-pending-gate.sh'
+    - '!.claude/hooks/phase1-post-agent-nudge.sh'
+    - '!.claude/hooks/phase1-resume-message.sh'
+    - '!.claude/hooks/phase1-scaler.sh'
+    - '!.claude/hooks/post-commit-ship-cycle.sh'
+    - '!.claude/hooks/post-merge-clean-phase1-markers.sh'
+    - '!.claude/hooks/post-merge-release-fire.sh'
+    - '!.claude/hooks/pr-lint-check.sh'
+    - '!.claude/hooks/pre-compact-flush.sh'
+    - '!.claude/hooks/pre-merge-cr-comments-gate.sh'
+    - '!.claude/hooks/pre-push-pipeline-gate.sh'
+    - '!.claude/hooks/recreate-baseline-gate.sh'
+    - '!.claude/hooks/restore-session-state.sh'
+    - '!.claude/hooks/review-log.sh'
+    - '!.claude/hooks/security-reminder.sh'
+    - '!.claude/hooks/session-start-chmod-self-heal.sh'
+    - '!.claude/hooks/session-start-consumer-pin-staleness.sh'
+    - '!.claude/hooks/session-start-report.sh'
+    - '!.claude/hooks/session-start-stale-marker-sweep.sh'
+    - '!.claude/hooks/session-start-stale-pin.sh'
+    - '!.claude/hooks/ship-cycle-director-gate.sh'
+    - '!.claude/hooks/ship-cycle-guard.sh'
+    - '!.claude/hooks/skill-bypass-guard.sh'
+    - '!.claude/hooks/skip-env-approval-gate.sh'
+    - '!.claude/hooks/skip-env-approval-spend-failure.sh'
+    - '!.claude/hooks/skip-env-approval-spend.sh'
+    - '!.claude/hooks/stale-state-gate.sh'
+    - '!.claude/hooks/stop-uncommitted-changes.sh'
+    - '!.claude/hooks/symlink-write-guard.sh'
+    - '!.claude/hooks/task-queue-track.sh'
+    - '!.claude/hooks/teleport-stop-advisory.sh'
+    - '!.claude/hooks/test-sh-scope-nudge.sh'
+    - '!.claude/_lib/bash-safety-check.sh'
+    - '!.claude/_lib/bash4-features-check.sh'
+    - '!.claude/_lib/bats-assertion-check.sh'
+    - '!.claude/_lib/bats-baseline.sh'
+    - '!.claude/_lib/bats-scope.sh'
+    - '!.claude/_lib/board-paginate.sh'
+    - '!.claude/_lib/branch-convention.sh'
+    - '!.claude/_lib/call-repo.sh'
+    - '!.claude/_lib/canonical-consumer-skip.sh'
+    - '!.claude/_lib/canonical-review-exclude.sh'
+    - '!.claude/_lib/cmd-anchor.sh'
+    - '!.claude/_lib/cmd-launder-screen.sh'
+    - '!.claude/_lib/cmd-prefix-regex.sh'
+    - '!.claude/_lib/content-hash-cache.sh'
+    - '!.claude/_lib/cr-phase2-coverage.sh'
+    - '!.claude/_lib/cr-thread-state.sh'
+    - '!.claude/_lib/dogfood-fingerprint.sh'
+    - '!.claude/_lib/epic-completeness-check.sh'
+    - '!.claude/_lib/event-frontmatter.sh'
+    - '!.claude/_lib/fd-lock.sh'
+    - '!.claude/_lib/gh-issue-classify.sh'
+    - '!.claude/_lib/git-hooks-dir.sh'
+    - '!.claude/_lib/hook-ack.sh'
+    - '!.claude/_lib/hook-deny.sh'
+    - '!.claude/_lib/hook-inline-sentinel.sh'
+    - '!.claude/_lib/issue-trailers.sh'
+    - '!.claude/_lib/lint-gate-core.sh'
+    - '!.claude/_lib/lint-log.sh'
+    - '!.claude/_lib/merge-auto-ok.sh'
+    - '!.claude/_lib/openwiki-mcp-state.sh'
+    - '!.claude/_lib/phase-graduation.sh'
+    - '!.claude/_lib/phase05-auth-summary.sh'
+    - '!.claude/_lib/phase05-dedupe.sh'
+    - '!.claude/_lib/phase1-agent-prompt.sh'
+    - '!.claude/_lib/phase1-round-coverage.sh'
+    - '!.claude/_lib/pipeline-skip.sh'
+    - '!.claude/_lib/plugin-cache-resolve.sh'
+    - '!.claude/_lib/prove-yourself-scope.sh'
+    - '!.claude/_lib/repo-guard.sh'
+    - '!.claude/_lib/require-bash4.sh'
+    - '!.claude/_lib/resolve-orchestrator.sh'
+    - '!.claude/_lib/resolve-plugin-helper.sh'
+    - '!.claude/_lib/resolve-plugin-identity.sh'
+    - '!.claude/_lib/resolve-plugin-pin.sh'
+    - '!.claude/_lib/retired-hooks.sh'
+    - '!.claude/_lib/review-base.sh'
+    - '!.claude/_lib/semantic-hash.sh'
+    - '!.claude/_lib/shell-write-targets.sh'
+    - '!.claude/_lib/ship-cycle-directives.sh'
+    - '!.claude/_lib/ship-cycle-protocol.sh'
+    - '!.claude/_lib/skip-approval.sh'
+    - '!.claude/_lib/stage-findings.sh'
+    - '!.claude/_lib/task-queue.sh'
   # PR labels — by which files changed. Base ships ONLY the universal
   # area:infrastructure catch-all (present in every consumer's labels.yml).
   # Domain labels — area:hooks/skills/workflows, type:test/secrets, plus a
