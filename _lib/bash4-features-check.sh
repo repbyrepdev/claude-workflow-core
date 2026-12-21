@@ -135,10 +135,13 @@ bash4_features_unsafe_shebang() {
 				shift 2
 				;;
 			-S?*)
-				# The program attached to -S: `-Sbash -e` (CR on #2709).
+				# Text attached to -S is env's split string: options or the
+				# program, `-Sbash -e` or `-S-i bash`. Put its words back in
+				# the list and keep parsing (CR on #2709).
 				_b4_arg=${1#-S}
-				[ "${_b4_arg##*/}" = bash ] && return 0
-				return 1
+				shift
+				# shellcheck disable=SC2086  # deliberate word-split of env -S text
+				set -- $_b4_arg "$@"
 				;;
 			-* | *=*) shift ;;
 			*) break ;;
@@ -182,7 +185,12 @@ _b4_guard_first() {
 				op = line
 				sub(/^[ \t]*(\.|source)[ \t]+/, "", op)
 				gsub(/\$\([^)]*\)/, "", op)
-				found = (op !~ /[ \t]/ && op ~ /_lib\/require-bash4\.sh["\047]?$/)
+				# One shell word: blanks inside quotes do not split it
+				# (`. "/a b/_lib/require-bash4.sh"`); outside they do.
+				words = op
+				gsub(/"[^"]*"/, "Q", words)
+				gsub(/\047[^\047]*\047/, "Q", words)
+				found = (words !~ /[ \t]/ && op ~ /_lib\/require-bash4\.sh["\047]?$/)
 			}
 			exit
 		}
@@ -199,13 +207,15 @@ _b4_unquote() {
 	# An ANSI-C string, $'...', takes backslash escapes, so `\'` inside it does
 	# not end it: treated as a plain single-quoted span it ended early and
 	# blanked the code after it, hiding a feature there (CR on #2709).
-	# A line holding a command substitution, $( or a backquote, is passed
+	# A line where the scanner meets a command substitution, $( or a
+	# backquote, in shell text (code or a double-quoted string) is passed
 	# through untouched: quotes nest inside it (`x="$(echo "a'")"`), and a
 	# per-line tracker that misreads them blanks real code after it. Untouched
-	# is the fail-closed choice: such a line can only flag more (CR on #2709).
-	awk -v blankdq="${1:-0}" 'index($0, "$(") || index($0, "`") { print; next }
-	{
-		out = ""; n = length($0); i = 1; sq = 0; dq = 0; ansi = 0
+	# is the fail-closed choice: such a line can only flag more. One in a
+	# comment or a single-quoted string is inert and does not count (CR on
+	# #2709).
+	awk -v blankdq="${1:-0}" '{
+		out = ""; n = length($0); i = 1; sq = 0; dq = 0; ansi = 0; raw = 0
 		while (i <= n) {
 			c = substr($0, i, 1)
 			if (sq) {
@@ -216,6 +226,7 @@ _b4_unquote() {
 			if (c == "\\" && i < n) {
 				out = out ((dq && blankdq) ? "  " : substr($0, i, 2)); i += 2; continue
 			}
+			if (c == "`" || (c == "$" && substr($0, i + 1, 1) == "(")) { raw = 1; break }
 			if (dq) {
 				if (c == "\"") { dq = 0; out = out c } else out = out (blankdq ? " " : c)
 				i++; continue
@@ -225,7 +236,7 @@ _b4_unquote() {
 			if (c == "#" && (i == 1 || index(" \t;&|(", substr($0, i - 1, 1)) > 0)) break
 			out = out c; i++
 		}
-		print out
+		print (raw ? $0 : out)
 	}'
 }
 

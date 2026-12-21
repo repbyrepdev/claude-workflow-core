@@ -739,3 +739,46 @@ LINES
 	}
 	assert_output_contains "case transforms" || return 1
 }
+
+@test "#2709: options inside an attached -S string keep parsing: env -S-i bash is bash" {
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -S-i bash'
+	[ "$status" -eq 0 ] || {
+		echo "-S-i bash was not read as bash"
+		return 1
+	}
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Sbash -e'
+	[ "$status" -eq 0 ] || return 1
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Spython3'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/usr/bin/env -S-i bash\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "an env -S-i bash file with declare -A passed: $output"
+		return 1
+	}
+}
+
+@test "#2709: a quoted guard path holding a space is one operand" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" '. "/tmp/work tree/_lib/require-bash4.sh"')"
+	[ "$status" -eq 0 ] || {
+		echo "a quoted guard path with a space was refused: $output"
+		return 1
+	}
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" 'source ./other.sh _lib/require-bash4.sh')"
+	[ "$status" -eq 1 ] || return 1
+}
+
+@test "#2709: a substitution in a comment or a single-quoted string is not active shell text" {
+	run _chk $'#!/bin/bash\necho ok # avoid `${v^^}` on bash 3.2'
+	[ "$status" -eq 0 ] || {
+		echo "a backquote in a comment made the comment text scan as code: $output"
+		return 1
+	}
+	run _chk $'#!/bin/bash\necho \'$(not run) `nor this` ${v^^}\' ; echo ok'
+	[ "$status" -eq 0 ] || {
+		echo "a substitution in single quotes made the string scan as code: $output"
+		return 1
+	}
+	# A real one still leaves the line untouched: fail closed.
+	run _chk $'#!/bin/bash\nx=`date`; echo ${y^^}'
+	[ "$status" -eq 1 ] || return 1
+}
