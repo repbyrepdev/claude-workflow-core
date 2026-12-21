@@ -93,7 +93,7 @@ COPILOT_DRAFT_OFF=1 .claude/skills/git-commit/run.sh --message "..."
 - `--no-copilot` or `COPILOT_DRAFT_OFF=1` + no message: refuses with rc=2 (clear remediation)
 - Copilot helper missing or returns empty: refuses with rc=3 (distinct from arg-error rc=2)
 
-Post-commit validation fires automatically via `.claude/hooks/post-commit-template-lint.sh` (PostToolUse Bash hook) — warns if the committed message drifts from `.github/commit-template.yml` schema. Non-blocking; drift only triggers a stderr warning so you can fix in the next commit.
+Before it commits, the wrapper checks the message against `.github/commit-template.yml` with `scripts/commit/validate-message.sh`. A Copilot draft that fails is refused (exit 4); a message you supplied gets the same warnings on stderr.
 
 ## Secret scanning — 3 layers
 

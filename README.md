@@ -60,7 +60,7 @@ Per `scripts/ship-pr-cycle.sh` (the `# Stages (state.stage):` header block), the
 - **phase1** — Claude Phase 1 review rounds (cap from scaler tier)
 - **phase2** — CR-CLI review loop (cap from scaler tier)
 - **push** — pre-push pipeline gate + local pr-lint mirror (#119/#127); `github-pr-creation` enforces label gates (#118/#120/#121)
-- **cr-in-ci-wait** — wait for server-side CodeRabbit on the open PR
+- **cr-in-ci-wait** — wait for server-side CodeRabbit on the open PR; resumes a paused review, and holds a rate-limited head with CodeRabbit's stated wait (#2700)
 - **auto-triage** — classify CR threads via `scripts/cr/auto-triage.sh` (#733); routes by unresolved-thread count
 - **cr-autofix** — apply actionable CR findings via `coderabbit:autofix`, then loop back to phase1 for delta re-review
 - **cr-thread-reply** — reply-with-evidence to verified-fixed / false-positive / rejected threads (#2548); UNADDRESSED and STRANDED threads block, `replied-awaiting-CR` passes through. Stranded (unresolved + outdated) is not repliable — resolve it via `scripts/cr/resolve-stranded.sh`
@@ -86,7 +86,6 @@ Server-side workflow gates (`.github/workflows/pr-lint.yml`, `pr-labeler.yml`) h
 | Pre-push | `hooks/pre-push-pipeline-gate.sh` (Phase 0.5/1/2 evidence) | (none; advisory) |
 | Turn end | `hooks/next-task-stop-nudge.sh` (#2555 next open task) | (none; session-local) |
 | Every tool call | `hooks/task-queue-track.sh` (#2555 stale `in_progress` item) | (none; session-local) |
-| Post-commit | `hooks/task-issue-reconcile.sh` (#2555 commit vs task list) | (none; session-local) |
 
 ### Task-queue nudges (#2551)
 
@@ -172,8 +171,11 @@ The mechanical gates that fire on commit:
   stderr only).
 
 - **`plugin-version-bump-gate`** (#87) — pre-commit gate. Any
-  staged change under `hooks/` requires a matching `plugin.json`
-  version bump. Bypass: `PLUGIN_VERSION_BUMP_SKIP=1`.
+  staged change under `hooks/` requires `plugin.json`'s version to be
+  newer than the latest release (the highest `vX.Y.Z` tag reachable
+  from HEAD), so one bump covers a whole unreleased branch (#2697).
+  With no release tag reachable it compares with HEAD instead, and says
+  so. Bypass: `PLUGIN_VERSION_BUMP_SKIP=1`.
 
 ### 2. Commit
 

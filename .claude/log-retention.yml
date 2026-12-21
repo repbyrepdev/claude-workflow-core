@@ -72,3 +72,8 @@ retention:
     format: dir
     retention_days: 7   # per-ack diagnostic artifacts (Option E); short window
                         # since gate-fail diagnostics lose relevance fast
+  - path: .claude/.session-state/skip-approval-calls
+    format: dir
+    retention_days: 2   # (#2697) claims of skip approvals by calls that never
+                        # ran (each stops counting after 5 minutes), and one
+                        # spend-hooks-ran mark per session (_lib/skip-approval.sh)

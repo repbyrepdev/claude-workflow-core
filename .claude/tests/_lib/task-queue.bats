@@ -556,10 +556,10 @@ _item_status() { # $1 = state JSON, $2 = content → that item's status
 }
 
 @test "track: a lock it could NOT acquire means NO write — the tick is skipped" {
-	# task-issue-reconcile.sh read-modify-writes ids_at_last_commit in this
-	# same file under this same lock. Writing after a lock timeout is an
-	# unlocked read-modify-write: it can put back the baseline it read before
-	# the sibling's write landed. Skipping one update is cheap; that is not.
+	# An overlapping run read-modify-writes this same file under this same
+	# lock. Writing after a lock timeout is an unlocked read-modify-write: it
+	# can put back state it read before the other run's write landed.
+	# Skipping one update is cheap; that is not.
 	local p before
 	p=$(TASK_QUEUE_STATE_DIR="$STATE_DIR" task_queue_state_path "sess-1")
 	TASK_QUEUE_STATE_DIR="$STATE_DIR" task_queue_state_write "sess-1" \
@@ -852,8 +852,7 @@ _item_status() { # $1 = state JSON, $2 = content → that item's status
 }
 
 @test "task-queue: concurrent read-modify-write loses NO increment" {
-	# The race: task-queue-track.sh and task-issue-reconcile.sh both match
-	# PostToolUse, both fire on the same `git commit`, and both
+	# The race: overlapping runs of task-queue-track.sh each
 	# read-modify-write this one file. The mv is atomic so the file never
 	# tears; the loser read before the winner wrote, so it writes back a
 	# stale object and the winner's change is gone.

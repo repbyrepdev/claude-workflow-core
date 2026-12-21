@@ -270,3 +270,137 @@ _refused() {
 	done
 	[ ! -e "$G/.claude/logs/ship-cycle-gate-skip.jsonl" ]
 }
+
+# --- the repo the push names (#2697) --------------------------------------------
+#
+# The session's repo S is where the gate runs and where the call starts. A push
+# that names another repo T, with `git -C T` or a leading `cd T &&`, pushes T:
+# T's cycle is the one to weigh. Here S is graduated at stage push, so a push
+# of S passes; T has no cycle at all, so a push of T is refused. A gate that
+# judged S let T's push through (or, with the roles swapped, refused it).
+
+_two_repos() {
+	_gate_repo
+	T=$G
+	mv "$T" "$BATS_TEST_TMPDIR/target"
+	T="$BATS_TEST_TMPDIR/target"
+	_gate_repo
+	S=$G
+	(
+		set -e
+		cd "$S"
+		# shellcheck source=/dev/null
+		. "$S/_lib/phase-graduation.sh"
+		graduation_mark "fix/v0.0.1/1-x" "$(git rev-parse HEAD)" 1
+		mkdir -p .claude/.session-state/ship-cycle
+		printf '{"stage":"push"}\n' >".claude/.session-state/ship-cycle/$(git rev-parse HEAD).json"
+	) || return 1
+}
+
+@test "baseline: S itself, graduated at stage push, may push (#2697)" {
+	_two_repos || return 1
+	_gate "git push -u origin fix/v0.0.1/1-x"
+	[ "$status" -eq 0 ] || {
+		echo "rc=$status: $output"
+		return 1
+	}
+	# An allowed push is a silent one: no warning, no fail-open note.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
+}
+
+@test "a push that names T with git -C or a leading cd is judged in T, not in S (#2697)" {
+	_two_repos || return 1
+	local c
+	for c in \
+		"git -C $T push -u origin fix/v0.0.1/1-x" \
+		"git -C \"$T\" -C . push" \
+		"cd $T && git push -u origin fix/v0.0.1/1-x" \
+		"(cd \"$T\" && git push)" \
+		"cd $T || exit 1"$'\n'"git push"; do
+		_gate "$c"
+		_refused "$status" "$output" || {
+			echo "judged in S, not in T (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+		[[ $output == *"current=<unset>"* ]] || {
+			echo "not T's state: $output"
+			return 1
+		}
+	done
+}
+
+@test "an approved inline bypass behind a leading cd is honoured, and audited in T (#2697)" {
+	# skip-env-approval-gate asks the owner for a skip after `&&`, so refusing
+	# it here would block a call the owner approved.
+	_two_repos || return 1
+	_gate "cd $T && SHIP_CYCLE_GATE_SKIP=1 SHIP_CYCLE_GATE_SKIP_REASON=approved git push -u origin fix/v0.0.1/1-x"
+	[ "$status" -eq 0 ] || {
+		echo "rc=$status: $output"
+		return 1
+	}
+	run jq -r '.reason' "$T/.claude/logs/ship-cycle-gate-skip.jsonl"
+	[ "$output" = "approved" ] || return 1
+	[ ! -e "$S/.claude/logs/ship-cycle-gate-skip.jsonl" ]
+}
+
+@test "a push whose directory the gate cannot read for certain is left as written, as before (#2697)" {
+	# `cd "$X"` may go anywhere: no repo can be judged for it, so it is no
+	# push here, exactly as before #2697 (the pre-push hook still runs).
+	_two_repos || return 1
+	_gate 'cd "$X" && git push'
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ]
+}
+
+@test "a push behind git's other global options is a push: -c a=b first among them (#2697)" {
+	# The gate knew a push only once -C came off, so `git -c a=b push` and
+	# every other option in front hid one: refused nowhere, audited nowhere.
+	_gate_repo
+	local c
+	for c in "git -c a=b push" "git -c a=b push -u origin fix/v0.0.1/1-x" \
+		"git --no-pager -c a=b push" "X=1 git -c a=b push" \
+		"git --git-dir=.git --work-tree=. push" "git --git-dir .git push"; do
+		_gate "$c"
+		_refused "$status" "$output" || {
+			echo "not judged a push (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+	done
+	# An option that changes the operation still runs no push.
+	for c in "git -c a=b --version" "git -c a=b --help push"; do
+		_gate "$c"
+		[ "$status" -eq 0 ] || {
+			echo "refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
+	done
+}
+
+@test "git --help push is no push, with or without a -C or a cd in front (CR #2702)" {
+	# git reads it as a request for the push manual. Only -C comes off the
+	# command, so --help keeps its meaning and the gate has nothing to judge.
+	_two_repos || return 1
+	local c
+	for c in "git -C $T --help push" "git --help push" "cd $T && git --help push"; do
+		_gate "$c"
+		[ "$status" -eq 0 ] || {
+			echo "refused (rc=$status): $c"
+			echo "$output"
+			return 1
+		}
+		[ -z "$output" ] || {
+			echo "unexpected output for $c: $output"
+			return 1
+		}
+	done
+}

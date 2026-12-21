@@ -109,7 +109,7 @@ _load() {
 # aggregate. The authority (ship-pr-cycle.sh::_phase05_findings_for_sha)
 # reads a sha whose rows are all skips as 0; this arm read it as `unknown`,
 # so record-fix refused every record on a sha whose diff was too large for
-# the prefilter (#2665: re-encrypted .enc files routinely are).
+# the prefilter (#2665: a diff of re-encrypted secret files routinely was).
 
 @test "phase0.5: a sha whose only row is the run-level skip is a definitive 0 (#2665)" {
 	_load

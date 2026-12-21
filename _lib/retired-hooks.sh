@@ -1,0 +1,56 @@
+#!/bin/bash
+set -u
+# (#2697) SSOT: the hooks this plugin has retired.
+#
+# Deleting a hook from hooks/ does not stop it from running. The operator's
+# settings.json still names its launcher, and a launcher runs the newest
+# plugin-cache version that STILL ships the hook, so an older cached release
+# keeps it alive. Once no cached version has it, the launcher allows every
+# call and prints a fail-open warning on each one instead. So a retired hook
+# goes in this list, and scripts/install-hook-launchers.sh reads it:
+#   --generate  deletes the hook's launcher
+#   --migrate   removes the hook's registrations from settings.json, the
+#               plugin-owned ones only (register-hook.sh --unregister's rule)
+#   --check, --dry-run and --verify report either as drift
+# .claude/tests/scripts/install-hook-launchers.bats checks that none of these
+# is back in hooks/ under the same name.
+#
+# The list, with the issue that retired each hook:
+#   next-step-advisor.sh   #2698  never delivered advice: it gated on an exit
+#                                 code Bash payloads do not carry and printed
+#                                 a context field Claude Code drops
+#   pr-close-prune.sh      #2699  never ran; skills/github-pr-merge/run.sh
+#                                 prunes after every merge now
+#   cr-pause-detector.sh   #2700  never ran; scripts/cr/watch-until-done.sh
+#                                 handles paused reviews now
+#   pr-trigger.sh, phase1-post-commit-resume.sh, phase0.5-post-commit-rerun.sh,
+#   post-commit-template-lint.sh, post-tool-failure.sh, task-issue-reconcile.sh
+#                          #2697  never ran either: each waited for the same
+#                                 exit code. ship-pr-cycle drives the PR and
+#                                 review stages, the git-commit wrapper checks
+#                                 each message (scripts/commit/validate-
+#                                 message.sh), Claude Code's transcripts keep
+#                                 every failed call, and the task-issue nudge,
+#                                 awake, would block the call after nearly
+#                                 every commit in a session that keeps its
+#                                 tasks outside TaskUpdate
+#
+# Sourced library — `set -u` only, so the caller's errexit/pipefail stay its own.
+#
+# Public API:
+#   retired_hooks   print each retired hook's basename, one per line. Each is
+#                   a bare <name>.sh, the launcher dir's own charset.
+
+retired_hooks() {
+	cat <<'EOF'
+next-step-advisor.sh
+pr-close-prune.sh
+cr-pause-detector.sh
+pr-trigger.sh
+phase1-post-commit-resume.sh
+phase0.5-post-commit-rerun.sh
+post-commit-template-lint.sh
+post-tool-failure.sh
+task-issue-reconcile.sh
+EOF
+}

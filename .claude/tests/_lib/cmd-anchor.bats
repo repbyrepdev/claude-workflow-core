@@ -124,13 +124,3 @@ setup() {
 	[ "$status" -ne 0 ]
 	[ -z "$output" ] # matchers are silent — output would mean a regression
 }
-
-@test "match_git_commit_or_wrapper: bare, env-prefixed, and wrapper-path forms" {
-	match_git_commit_or_wrapper "git commit -m x"
-	match_git_commit_or_wrapper "FOO=bar git commit"
-	match_git_commit_or_wrapper ".claude/skills/git-commit/run.sh --message-file /tmp/m"
-	match_git_commit_or_wrapper "bash .claude/skills/git-commit/run.sh"
-	run match_git_commit_or_wrapper "git committee"
-	[ "$status" -ne 0 ]
-	[ -z "$output" ] # matchers are silent — output would mean a regression
-}

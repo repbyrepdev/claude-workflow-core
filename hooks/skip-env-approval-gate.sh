@@ -29,16 +29,23 @@ trap 'exit 2' ERR
 # (see SKIP_PATTERN below) — the hook refuses with a structured deny message
 # that explains what skip was attempted and prompts the operator to
 # authorize via a popup (AskUserQuestion). Approval is keyed to the exact
-# command and consumed on use, so the operator can't accidentally grant a
-# session-wide bypass.
+# command and spent by the one run it allows, so the operator can't
+# accidentally grant a session-wide bypass.
 #
 # Approval state: $REPO_ROOT/.claude/.session-state/skip-approvals/${HASH}.txt
 #   HASH = sha256(skip_var_name + "|" + full_cmd)
 #   File is a sentinel (empty); presence == approval granted.
-#   File is consumed via atomic rename on first hook fire that matches.
+#   (#2697) The gate CLAIMS it for the call it lets start, keyed to that
+#   call's tool_use_id; skip-env-approval-spend.sh (PostToolUse) and
+#   skip-env-approval-spend-failure.sh (PostToolUseFailure) spend it once the
+#   command has RUN, whether it succeeded or failed. A call stopped before it
+#   runs keeps it for the identical retry, within limits. It used to be spent
+#   when the call started, so a call that a later hook, a permission check or
+#   auto mode stopped lost the owner's approval without running.
+#   _lib/skip-approval.sh owns the lifecycle and its limits.
 #
 # Audit log: $REPO_ROOT/.claude/logs/skip-approvals.jsonl
-#   Every approval grant, denial, and use is logged.
+#   Every refusal, claim, carry-over, expiry and use is logged.
 #
 # Bypass-the-gate (operator-only, audit-logged):
 #   SKIP_ENV_APPROVAL_BYPASS=1 <cmd>  — itself a SKIP, so it's recursively
@@ -265,9 +272,22 @@ if ! REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || [ -z "$REPO_ROOT"
 	echo "skip-env-approval-gate: ERROR cannot resolve REPO_ROOT (not in a git work tree) — refusing skip rather than write approval state to ambiguous location" >&2
 	exit 2
 fi
-APPROVAL_DIR="$REPO_ROOT/.claude/.session-state/skip-approvals"
-LOG_DIR="$REPO_ROOT/.claude/logs"
-LOG_FILE="$LOG_DIR/skip-approvals.jsonl"
+# (#2697) Where approvals live and when one is spent: _lib/skip-approval.sh,
+# shared with the spend hooks. Without it no approval can be read: refuse.
+LIB_SKIP_APPROVAL="$HOOK_DIR/../_lib/skip-approval.sh"
+if [ ! -f "$LIB_SKIP_APPROVAL" ]; then
+	echo "skip-env-approval-gate: ERROR _lib/skip-approval.sh missing — cannot read the owner's approvals; refusing $SKIP_VAR (reinstall the plugin)" >&2
+	exit 2
+fi
+# shellcheck source=../_lib/skip-approval.sh
+source "$LIB_SKIP_APPROVAL"
+if ! skip_approval_call "$PAYLOAD"; then
+	echo "skip-env-approval-gate: ERROR cannot read the call's identity from the payload — refusing skip" >&2
+	exit 2
+fi
+APPROVAL_DIR=$(skip_approval_dir "$REPO_ROOT")
+LOG_FILE=$(skip_approval_log_file "$REPO_ROOT")
+LOG_DIR=$(dirname "$LOG_FILE")
 # CR fix #8: fail-closed when approval/log directories can't be created.
 # Silent degradation here would tell the operator to `touch` a file in a
 # location that doesn't exist + lose the audit log silently.
@@ -294,38 +314,45 @@ else
 	exit 2
 fi
 APPROVAL_FILE="$APPROVAL_DIR/$HASH.txt"
-TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-# If a per-call approval file exists, consume it + let through. CR fix #5:
-# use atomic rename for consumption — `rm -f ... || true` swallowed
-# failures, letting an undeletable approval file persist (effectively
-# session-wide grant). Atomic mv either succeeds (file gone) or fails
-# (file claimed by another concurrent fire). Only treat approval as
-# consumed when the mv succeeds.
-if [ -f "$APPROVAL_FILE" ]; then
-	_consumed="${APPROVAL_FILE}.consumed.$$"
-	if mv "$APPROVAL_FILE" "$_consumed" 2>/dev/null; then
-		rm -f "$_consumed" 2>/dev/null || true
-		if command -v jq >/dev/null 2>&1; then
-			jq -nc --arg ts "$TS" --arg var "$SKIP_VAR" --arg cmd "$CMD_PREVIEW" \
-				'{ts:$ts, event:"approval-used", skip_var:$var, cmd_preview:$cmd}' \
-				>>"$LOG_FILE" 2>/dev/null || true
-		fi
-		echo "skip-env-approval-gate: approval consumed for $SKIP_VAR" >&2
-		exit 0
-	fi
-	# mv failed — either undeletable (permission, immutable) OR another
-	# concurrent hook fire already claimed it. Don't treat as consumed.
-fi
+# (#2697) Let the call START on an approval, spending it only once the command
+# has RUN (the spend hooks do that). Every move is an atomic rename, so two
+# concurrent fires can never both take one approval (CR fix #5's rule, kept).
+_take_rc=0
+skip_approval_take "$REPO_ROOT" "$HASH" "$SKIP_VAR" "$CMD_PREVIEW" || _take_rc=$?
+case "$_take_rc" in
+0)
+	case "${SA_TAKEN:-}" in
+	spent-at-start) echo "skip-env-approval-gate: approval consumed for $SKIP_VAR (spent as the command starts: ${SA_WHY:-})" >&2 ;;
+	reclaimed) echo "skip-env-approval-gate: approval for $SKIP_VAR carried over from an earlier attempt that never ran — spent once this command has run" >&2 ;;
+	*) echo "skip-env-approval-gate: approval claimed for $SKIP_VAR — spent once the command has run" >&2 ;;
+	esac
+	exit 0
+	;;
+3)
+	skip_approval_log "$LOG_FILE" approval-held "$SKIP_VAR" "$CMD_PREVIEW" \
+		"$(jq -nc --arg c "${SA_CALL_ID:-}" --argjson s "${SA_HELD_FOR:-0}" '{tool_use_id:$c, held_for_s:$s}')"
+	cat >&2 <<HELD
+BLOCKED by skip-env-approval-gate: the approval for this exact command was
+claimed ${SA_HELD_FOR:-0}s ago by another call, which may still be running.
+  skip_var:    $SKIP_VAR
+  cmd_preview: $CMD_PREVIEW
+
+If that call was stopped before it ran, repeat the identical command in a few
+seconds: its approval carries over, and no new approval is needed. Two runs
+never share one approval.
+HELD
+	exit 2
+	;;
+esac
 
 # No approval — refuse with a structured deny so the operator sees what
 # was attempted + can grant per-call approval via the AskUserQuestion
 # flow the assistant should now invoke.
-if command -v jq >/dev/null 2>&1; then
-	jq -nc --arg ts "$TS" --arg var "$SKIP_VAR" --arg cmd "$CMD_PREVIEW" --arg hash "$HASH" \
-		'{ts:$ts, event:"refused", skip_var:$var, cmd_preview:$cmd, approval_hash:$hash}' \
-		>>"$LOG_FILE" 2>/dev/null || true
-fi
+skip_approval_log "$LOG_FILE" refused "$SKIP_VAR" "$CMD_PREVIEW" "$(jq -nc --arg h "$HASH" '{approval_hash:$h}')"
+_note=""
+[ -z "${SA_NOTE:-}" ] || _note="
+An earlier approval of this command does not carry over: ${SA_NOTE}."
 
 cat >&2 <<DENY
 BLOCKED by skip-env-approval-gate: command uses workflow-skip env var.
@@ -341,7 +368,9 @@ i have to approve every single time".
 To grant approval for THIS exact command + skip var, ask the user via
 AskUserQuestion, then on their YES write:
   touch "$APPROVAL_FILE"
-and retry the command. The approval file is consumed on first use.
+and retry the command. The approval is spent once the command has run,
+whether it succeeds or fails. A call stopped before it runs keeps it for
+the identical retry, during the same prompt, for $((SKIP_APPROVAL_INFLIGHT_TTL / 60)) minutes.${_note}
 
 Audit log: $LOG_FILE
 DENY

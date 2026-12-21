@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/call-repo.sh _lib/post-commit-detect.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/phase0.5-post-commit-rerun.sh hooks/post-commit-template-lint.sh hooks/task-issue-reconcile.sh hooks/phase1-post-commit-resume.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh hooks/cr-pause-detector.sh hooks/pr-trigger.sh hooks/pr-close-prune.sh
+# covers: _lib/call-repo.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
 #
 # (#2668) Claude Code runs a session's hooks in the directory the session
 # STARTED in. The tool call can work somewhere else — a git worktree, another
@@ -134,10 +134,6 @@ _resolved_only_in_b() { # $1 = expected status, $2 = expected output fragment, o
 }
 
 _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%s}}' "$(jq -Rn --arg c "$1" '$c')"; }
-_bash_post() { # $1 = command, $2 = exit code
-	printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":%s},"tool_response":{"stdout":%s,"exit_code":%s,"exitCode":%s}}' \
-		"$(jq -Rn --arg c "$1" '$c')" "$(jq -Rn --arg c "${3:-}" '$c')" "$2" "$2"
-}
 
 # --- PreToolUse gates --------------------------------------------------------
 
@@ -267,52 +263,17 @@ _bash_post() { # $1 = command, $2 = exit code
 	_resolved_only_in_b 0 -
 }
 
-@test "phase0.5-post-commit-rerun reads the commit in the call's repo (#2668)" {
-	_run_from_a phase0.5-post-commit-rerun.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 "$B/.claude/review-config.yml missing"
-}
-
-@test "post-commit-template-lint reads the commit in the call's repo (#2668)" {
-	_run_from_a post-commit-template-lint.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "task-issue-reconcile reads the commit in the call's repo (#2668)" {
-	_run_from_a task-issue-reconcile.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "phase1-post-commit-resume reads the commit in the call's repo (#2668)" {
-	_run_from_a phase1-post-commit-resume.sh "$(_bash_post 'git commit -m x' 0)"
-	_resolved_only_in_b 0 -
-}
-
-@test "cr-pause-detector looks the PR up from the call's repo (#2668)" {
-	_run_from_a cr-pause-detector.sh "$(_bash_post 'git push -u origin HEAD' 0)"
-	_resolved_only_in_b 0 'gh pr list failed for fix/v0.0.1/1-test (rc=1) — skipping'
-}
-
-@test "pr-trigger resolves the call's repo (#2668)" {
-	_run_from_a pr-trigger.sh "$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5')"
-	_resolved_only_in_b 0 'PR #5 just created'
-}
-
 @test "a hook run by a bare relative path with CDPATH set still finds its libs (#2668)" {
 	# When a CDPATH entry resolves the directory, `cd` prints it, and a
 	# captured HOOK_DIR would hold two lines: the lib check then fails, and the
 	# hook stays in the start repo. `CDPATH='' cd --` keeps the capture clean.
 	local p
-	p=$(_bash_post 'gh pr create --title x --body y' 0 'https://github.com/o/r/pull/5' | jq -c --arg c "$B" '. + {cwd: $c}')
+	p=$(_bash_pre 'coderabbit review --plain' | jq -c --arg c "$B" '. + {cwd: $c}')
 	: >"$CALLS"
 	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" CDPATH=".:$TEST_TMP" \
-		bash -c 'cd "$1" && bash hooks/pr-trigger.sh <<<"$2"' _ "$PLUGIN" "$p"
+		bash -c 'cd "$1" && bash hooks/phase0.5-before-cr.sh <<<"$2"' _ "$PLUGIN" "$p"
 	[[ $output != *"call-repo.sh missing"* ]] || return 1
-	_resolved_only_in_b 0 'PR #5 just created'
-}
-
-@test "pr-close-prune prunes the call's repo, not CLAUDE_PROJECT_DIR (#2668)" {
-	_run_from_a pr-close-prune.sh "$(_bash_post 'gh pr merge 5 --squash' 0)"
-	_resolved_only_in_b 0 -
+	_resolved_only_in_b 0 'phase0.5-before-cr: Phase 0.5 log not found'
 }
 
 # --- Stop ---------------------------------------------------------------------
@@ -356,4 +317,191 @@ _bash_post() { # $1 = command, $2 = exit code
 	' _ "$A" "$PLUGIN" "$B"
 	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "$A/.claude/.session-state/task-queue" ]
+}
+
+# --- the command names the repo it works in (#2697) ------------------------------
+#
+# Here the call STARTS where the session did — process cwd and payload .cwd are
+# both A — but the command itself works in B: `cd "$B" && …` or `git -C "$B" …`.
+# Every gate that asks "which repo does this command act on?" must judge B, the
+# way the tests above judge the payload's cwd. Until #2697 each judged A.
+
+# Run hook $1 from A with payload $2, its .cwd A as well. $3: env assignments.
+_run_in_a() {
+	local p
+	p=$(printf '%s' "$2" | jq -c --arg c "$A" '. + {cwd: $c, session_id: "sess-1", transcript_path: "/nonexistent"}') || return 1
+	: >"$CALLS"
+	# shellcheck disable=SC2086
+	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+		CLAUDE_PROJECT_DIR="$A" SHIP_CYCLE_POST_COMMIT_SKIP=1 ${3:-} \
+		bash -c 'cd "$1" && bash "$2" <<<"$3"' _ "$A" "$PLUGIN/hooks/$1" "$p"
+}
+
+# One row per gate: hook@@expected status@@expected output (- for none)@@the
+# command it gates, which each test prefixes with the directory change.
+_GATES_ON_B='lint-gate-bash.sh@@0@@-@@git commit -m x
+phase0.5-before-cr.sh@@0@@phase0.5-before-cr: Phase 0.5 log not found@@coderabbit review --plain
+phase0.5-before-phase1.sh@@0@@phase0.5-before-phase1: Phase 0.5 log not found@@.claude/hooks/phase1-launcher.sh
+phase1-before-cr.sh@@0@@phase1-before-cr: .claude/hooks/list-phase1-agents.sh missing@@coderabbit review --plain
+pre-merge-cr-comments-gate.sh@@0@@PR #5 has UNADDRESSED CodeRabbit findings — merge refused@@gh pr merge 5 --squash
+ship-cycle-director-gate.sh@@0@@phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation@@git push -u origin HEAD
+ship-cycle-guard.sh@@0@@-@@gh pr merge 5 --squash
+test-sh-scope-nudge.sh@@0@@BLOCKED: bare `scripts/test.sh` runs all@@scripts/test.sh
+skip-env-approval-gate.sh@@2@@BLOCKED by skip-env-approval-gate@@LINT_GATE_SKIP=1 git commit -m x'
+
+_each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" && `; [$2 = what closes it]
+	local row hook want_status want_out cmd
+	while IFS= read -r row; do
+		[ -n "$row" ] || continue
+		hook=${row%%@@*}
+		row=${row#*@@}
+		want_status=${row%%@@*}
+		row=${row#*@@}
+		want_out=${row%%@@*}
+		cmd=${row#*@@}
+		_run_in_a "$hook" "$(_bash_pre "$1$cmd${2:-}")"
+		_resolved_only_in_b "$want_status" "$want_out" || {
+			echo "hook: $hook, command: $1$cmd${2:-}"
+			return 1
+		}
+	done <<<"$_GATES_ON_B"
+}
+
+@test "every gate that judges the repo a command acts on judges the one its leading cd names (#2697)" {
+	_each_gate_on_b "cd \"$B\" && " || return 1
+	# The approval the skip gate asks for lives in B too.
+	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/" || return 1
+	[ ! -e "$A/.claude/.session-state/skip-approvals" ]
+}
+
+@test "...and the one a leading subshell's cd names (#2697)" {
+	_each_gate_on_b "(cd \"$B\" && " ")"
+}
+
+@test "a push or a commit that names its repo with git -C is judged in that repo (#2697)" {
+	_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "git -C \"$B\" push -u origin HEAD")"
+	_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || return 1
+	_run_in_a skip-env-approval-gate.sh "$(_bash_pre "LINT_GATE_SKIP=1 git -C \"$B\" commit -m x")"
+	_resolved_only_in_b 2 'BLOCKED by skip-env-approval-gate' || return 1
+	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/"
+}
+
+@test "a cd in the command does not move the policy hooks off the repo the call starts in (#2697)" {
+	# memory-guard's blocking rules and recreate-baseline-gate's health baseline
+	# belong to where the call starts: a cd prefix must not escape them. A has
+	# the rule and no baseline; B has a baseline and no rule.
+	mkdir -p "$A/.claude/hooks" "$B/.claude/logs/health-check"
+	printf '{"rules":[{"id":"t2697","tool":"Bash","pattern":"forbidden-thing","message":"no","block":true}]}\n' \
+		>"$A/.claude/hooks/memory-guard.rules.json"
+	: >"$B/.claude/logs/health-check/baseline.txt"
+	_run_in_a memory-guard.sh "$(_bash_pre "cd \"$B\" && echo forbidden-thing")"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains '"permissionDecision":"deny"' || return 1
+	assert_output_contains "t2697" || return 1
+	_run_in_a recreate-baseline-gate.sh "$(_bash_pre "cd \"$B\" && docker compose up -d --force-recreate grafana")"
+	# Its refusal is a deny decision on stdout and exit 0, like memory-guard's.
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains '"permissionDecision":"deny"' || return 1
+	assert_output_contains 'without recent health-check baseline'
+}
+
+@test "issue-before-code looks the issue up in the repo a git -C or a leading cd names (#2697)" {
+	local c
+	for c in "git -C \"$B\" checkout -b fix/v0.0.2/2-y" "git -C \"$B\" switch -c fix/v0.0.2/2-y" \
+		"cd \"$B\" && git checkout -b fix/v0.0.2/2-y" "(cd \"$B\" && git checkout -b fix/v0.0.2/2-y)"; do
+		_run_in_a issue-before-code.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
+@test "an inline ISSUE_BEFORE_CODE_SKIP behind a leading cd is honoured, its row in the named repo (#2697)" {
+	# skip-env-approval-gate asks the owner for a skip after `&&`, so the gate
+	# must honour it, or the approved call is blocked anyway.
+	_run_in_a issue-before-code.sh \
+		"$(_bash_pre "cd \"$B\" && ISSUE_BEFORE_CODE_SKIP=1 ISSUE_BEFORE_CODE_SKIP_REASON=test git checkout -b fix/v0.0.2/2-y")"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "bypassing (reason: test; logged to $B/.claude/logs/issue-before-code-skip.jsonl)" || return 1
+	[ -s "$B/.claude/logs/issue-before-code-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/issue-before-code-skip.jsonl" ]
+}
+
+# B carries a committed script that fails the gate's lint (a shellcheck warning
+# and an shfmt diff); A is clean. So a lint gate that judges B refuses, and one
+# that judges A lets the call through.
+_lint_debt_in_b() {
+	printf '#!/bin/bash\nset -u\nunused=1\nf() {\n    echo hi\n}\n' >"$B/bad.sh"
+	git -C "$B" add bad.sh && git -C "$B" commit -qm "bad.sh (#1)"
+}
+
+@test "lint-gate-bash judges a commit or push that names its repo with git -C or a leading cd, in that repo (#2697)" {
+	_lint_debt_in_b || return 1
+	local c
+	for c in "git -C \"$B\" commit -m x" "git -C \"$B\" -C . push -u origin HEAD" \
+		"cd \"$B\" && git push" "(cd \"$B\" && git commit -m x)"; do
+		_run_in_a lint-gate-bash.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'unresolved lint issues' || {
+			echo "command: $c"
+			return 1
+		}
+		assert_output_contains '"permissionDecision":"deny"' || return 1
+	done
+}
+
+# `git -c a=b push` pushes, and the same holds for git's other global options.
+# Each gate below knew its command only once -C came off, so any other option
+# in front hid it and the call went out unjudged. _lib/call-repo.sh now walks
+# git's options as git reads them, for all three gates alike.
+@test "lint-gate-bash judges git -c a=b push or commit, in the repo -C or a cd names (#2697)" {
+	_lint_debt_in_b || return 1
+	local c
+	for c in "git -C \"$B\" -c a=b push" "git -c a=b -C \"$B\" --no-pager commit -m x" \
+		"cd \"$B\" && git -c a=b push -u origin HEAD"; do
+		_run_in_a lint-gate-bash.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'unresolved lint issues' || {
+			echo "command: $c"
+			return 1
+		}
+		assert_output_contains '"permissionDecision":"deny"' || return 1
+	done
+}
+
+@test "ship-cycle-director-gate judges git -c a=b push, in the repo -C or a cd names (#2697)" {
+	local c
+	for c in "git -c a=b -C \"$B\" push -u origin HEAD" "cd \"$B\" && git -c a=b --no-pager push"; do
+		_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
+@test "issue-before-code judges git -c a=b checkout -b or switch -c, in the repo -C or a cd names (#2697)" {
+	local c
+	for c in "git -c a=b -C \"$B\" checkout -b fix/v0.0.2/2-y" \
+		"cd \"$B\" && git --no-pager -c a=b switch -c fix/v0.0.2/2-y"; do
+		_run_in_a issue-before-code.sh "$(_bash_pre "$c")"
+		_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification' || {
+			echo "command: $c"
+			return 1
+		}
+	done
+}
+
+@test "an inline LINT_GATE_SKIP behind a leading cd is honoured, its row in the named repo (#2697)" {
+	# skip-env-approval-gate asks the owner for a skip after `&&`, so the gate
+	# must honour it, or the approved call is refused anyway.
+	_lint_debt_in_b || return 1
+	_run_in_a lint-gate-bash.sh \
+		"$(_bash_pre "cd \"$B\" && LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON=test git commit -m x")"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output != *'"permissionDecision":"deny"'* ]] || {
+		echo "refused despite the approved skip: $output"
+		return 1
+	}
+	[ -s "$B/.claude/logs/lint-gate-skip.jsonl" ] || return 1
+	[ ! -e "$A/.claude/logs/lint-gate-skip.jsonl" ]
 }

@@ -56,10 +56,6 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null || 
 # bypass was never logged.
 _q="'"
 _ibc_re="^([[:space:]]*[A-Za-z_][A-Za-z_0-9]*=(\"[^\"]*\"|${_q}[^${_q}]*${_q}|[^[:space:]\"${_q}])*[[:space:]]+)*git[[:space:]]+(checkout[[:space:]]+(-[bB]|--orphan)[[:space:]]+|switch[[:space:]]+(-[cC]|--create|--orphan)[[:space:]]+|switch[[:space:]]+--create=)[^[:space:]]"
-if [[ ! $CMD =~ $_ibc_re ]]; then
-	exit 0
-fi
-
 # v4.24-Q (#604) — shared sentinel + deny libs. Resolve via the hook's own
 # install dir (not `git rev-parse`) so the hook works when invoked from an
 # unrelated cwd (test harness tmpdir, arbitrary git repo under the session).
@@ -67,11 +63,32 @@ fi
 # caller (the shell/wrapper) when the hook is sourced or invoked via a
 # wrapper, which would misresolve ../_lib. Matches every other hook.
 HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# (#2668) Judge the repo this CALL works in — the payload's cwd — not the
-# directory the session started in (_lib/call-repo.sh says why). Without the
-# lib, or when that directory cannot be entered, the hook stays where it was
-# started, as it always did, and says so.
 LIB_CALL_REPO="$HOOK_DIR/../_lib/call-repo.sh"
+# (#2697) The command as it reads once the directory changes it makes first are
+# taken off: `git -C <dir> checkout -b …` and `cd <dir> && git switch -c …`
+# create a branch in <dir>, and the pre-filter knows a command by how it
+# starts. _lib/call-repo.sh reads those changes; one it cannot read for certain
+# stays as written, and so is no branch creation here, as before. The lib is
+# loaded only for a command that mentions a create verb at all, which keeps it
+# off the hot path.
+CMD_NORM=$CMD
+if [[ ! $CMD =~ $_ibc_re ]]; then
+	case "$CMD" in
+	*checkout* | *switch*) ;;
+	*) exit 0 ;;
+	esac
+	[ -f "$LIB_CALL_REPO" ] || exit 0
+	# shellcheck source=../_lib/call-repo.sh
+	source "$LIB_CALL_REPO"
+	CMD_NORM=$(call_repo_cmd_rest "$CMD")
+	[[ $CMD_NORM =~ $_ibc_re ]] || exit 0
+fi
+
+# (#2668) Judge the repo this CALL works in — the payload's cwd, moved by the
+# directory the command itself names (#2697) — not the directory the session
+# started in (_lib/call-repo.sh says why). Without the lib, or when that
+# directory cannot be entered, the hook stays where it was started, as it
+# always did, and says so.
 if [ -f "$LIB_CALL_REPO" ]; then
 	# shellcheck source=../_lib/call-repo.sh
 	source "$LIB_CALL_REPO"
@@ -99,7 +116,14 @@ else
 fi
 # Inline-sentinel bypass — checked BEFORE the SSOT libs so an operator can still
 # bypass even when a core lib is missing (the libs below fail CLOSED).
+# (#2697) One behind a leading cd counts too (`cd <dir> &&
+# ISSUE_BEFORE_CODE_SKIP=1 git checkout -b …`): skip-env-approval-gate asks the
+# owner for it, so refusing it here would block a call the owner approved.
 if hook_inline_sentinel_check "ISSUE_BEFORE_CODE_SKIP" "$CMD" "issue-before-code"; then
+	exit 0
+fi
+if [ "$CMD_NORM" != "$CMD" ] &&
+	hook_inline_sentinel_check "ISSUE_BEFORE_CODE_SKIP" "$CMD_NORM" "issue-before-code"; then
 	exit 0
 fi
 
@@ -133,8 +157,9 @@ fi
 # with a space; and switch --create=<name>). If a new create verb/flag is
 # supported, update BOTH this grep and the pre-filter, or a command the
 # pre-filter admits could fail extraction (and fail-open). The trailing sed
-# strips whichever verb matched.
-BRANCH=$(printf '%s' "$CMD" | grep -oE '(checkout[[:space:]]+(-[bB]|--orphan)|switch[[:space:]]+(-[cC]|--create|--orphan))[[:space:]]+[^[:space:];&|]+|switch[[:space:]]+--create=[^[:space:];&|]+' | head -1 | sed -E 's/^(checkout|switch)[[:space:]]+(-[bBcC]|--create|--orphan)[[:space:]]+//; s/^switch[[:space:]]+--create=//')
+# strips whichever verb matched. Read from the command the pre-filter matched
+# (#2697), where a `)` ends the name: `(cd <dir> && git checkout -b <name>)`.
+BRANCH=$(printf '%s' "$CMD_NORM" | grep -oE '(checkout[[:space:]]+(-[bB]|--orphan)|switch[[:space:]]+(-[cC]|--create|--orphan))[[:space:]]+[^[:space:];&|)]+|switch[[:space:]]+--create=[^[:space:];&|)]+' | head -1 | sed -E 's/^(checkout|switch)[[:space:]]+(-[bBcC]|--create|--orphan)[[:space:]]+//; s/^switch[[:space:]]+--create=//')
 if [ -z "$BRANCH" ]; then
 	# Pre-filter matched but extraction failed (weird spacing) — fail-open
 	# rather than block a legit command.

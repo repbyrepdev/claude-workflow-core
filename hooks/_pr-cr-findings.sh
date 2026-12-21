@@ -13,7 +13,8 @@
 #      unaddressed finding. Now surfaced as a separate count so the
 #      operator runs `resolveReviewThread` explicitly before merge.
 #   3. Walkthrough issue-comment "🚥 Pre-merge checks | ✅ N | ❌ M"
-#      (CR's own PR-body/description/docstring check summary)
+#      (CR's own PR-body/description/docstring check summary), or its
+#      counter-image form "Pre-merge checks: <img …counter-passed…> N" (#2697)
 #   4. Outside-diff-range findings embedded in review BODIES
 #      — v4.1 lesson (PR #359): when CR wants to flag a line NOT in the
 #      diff (cross-reference inconsistency, untouched-neighbor
@@ -245,7 +246,8 @@ fi
 
 # ---- Source 2: CR walkthrough Pre-merge checks (issue-comment) ----
 # CR posts ONE walkthrough comment per PR, updated as commits are pushed.
-# Summary block: "🚥 Pre-merge checks | ✅ N | ❌ M"
+# Summary block: "🚥 Pre-merge checks | ✅ N | ❌ M", or since #2697 a counter
+# image per state followed by its count (both parsed below).
 # Multiple CR comments might exist (past incremental reviews); take the most
 # recent one (highest id) that contains "Pre-merge checks".
 # CR feedback: --paginate + --jq applies the filter PER PAGE, so
@@ -291,7 +293,15 @@ WALKTHROUGH_BODY=$(echo "$WALKTHROUGH_BODY" | jq -r . 2>/dev/null || echo "")
 
 WALKTHROUGH_FAILURES=0
 WALKTHROUGH_WARNINGS=0
+WALKTHROUGH_NOTE="" # (#2697) the report's aside; empty = "warnings: N"
+WALKTHROUGH_STYLE=text
 if [ -n "$WALKTHROUGH_BODY" ]; then
+	# (#2697) CR writes this summary in two styles. The TEXT style is the one
+	# described below and is parsed, unchanged, by the `elif` branch further
+	# down. The COUNTER style (an image per state, then its count) has its own
+	# branch. Both share the summary-line extraction and its fail-closed check,
+	# so a summary in neither style still fails closed.
+	#
 	# CR's walkthrough summary line: "🚥 Pre-merge checks | ✅ N | ❌ M", where M
 	# counts both ❌ Failed AND ⚠ Warning rows. For merge gating we block only on
 	# hard failures (M - warnings); warnings are informational.
@@ -318,6 +328,79 @@ if [ -n "$WALKTHROUGH_BODY" ]; then
 		printf '%s\n' "$WALKTHROUGH_BODY" | head -20 >&2
 		exit 1
 	fi
+	case "$SUMMARY_LINE" in
+	*pre-merge-checks-counter-*) WALKTHROUGH_STYLE=counter ;;
+	esac
+fi
+if [ "$WALKTHROUGH_STYLE" = counter ]; then
+	# (#2697) Counter style, first seen on plex_arr_media_stack#1414:
+	#   <summary><strong>Pre-merge checks: <sup><picture><img src="https://…/
+	#   pre-merge-checks-counter-passed-14-v2.svg" … alt="Passed" …></picture>
+	#   </sup> 4</strong></summary>
+	# The image's file name carries the state and the number after the image
+	# the count. passed → clean, whatever the count. failed or warning →
+	# findings, as many as the count. That count covers every check that did
+	# not pass, warnings included (a failed counter of 1 sat over a single
+	# Warning row), so nothing is subtracted: the text style's ⚠ subtraction
+	# has no counterpart here.
+	#
+	# Each counter <img> becomes a "@@state@@" token, every other tag goes, and
+	# each token must be followed by its count. Every counter is read, not just
+	# the first, so a passed counter cannot hide a failed one after it. Fails
+	# closed on a failure glyph beside a counter (two styles, two counts), a
+	# counter with no count, an unknown state, and a failed or warning count
+	# of 0.
+	if printf '%s' "$SUMMARY_LINE" | grep -qE "(${PMG})"; then
+		echo "ERROR: 'Pre-merge checks' summary carries both a counter image and a failure glyph — format drift; failing closed" >&2
+		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+		exit 1
+	fi
+	# Every counter image must become a token before the other tags go (CR on
+	# #2702). One this parser cannot read (`counter-FAILED-14-v2.svg`) used to
+	# vanish with them, and the counts then agreed on what was left: a passed
+	# counter beside an unreadable failed one read as zero failures. So every
+	# image that names a counter, in any case, must carry a lower-case state
+	# ended by `-` or `.`, the only form the token below reads.
+	COUNTER_IMAGES=$(printf '%s' "$SUMMARY_LINE" | grep -oiE '<img[^>]*pre-merge-checks-counter[^>]*>' | wc -l | tr -d '[:space:]') || true
+	COUNTER_READABLE=$(printf '%s' "$SUMMARY_LINE" | grep -oE '<img[^>]*pre-merge-checks-counter-[a-z]+[-.][^>]*>' | wc -l | tr -d '[:space:]') || true
+	if [ "${COUNTER_IMAGES:-0}" -ne "${COUNTER_READABLE:-0}" ]; then
+		echo "ERROR: 'Pre-merge checks' summary holds a counter image this parser cannot read ($COUNTER_READABLE of $COUNTER_IMAGES readable) — format drift; failing closed" >&2
+		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+		exit 1
+	fi
+	COUNTER_TEXT=$(printf '%s' "$SUMMARY_LINE" |
+		sed -E 's/<img[^>]*pre-merge-checks-counter-([a-z]+)[-.][^>]*>/ @@\1@@ /g; s/<[^>]*>//g; s/&nbsp;/ /g')
+	COUNTER_TOKENS=$(printf '%s' "$COUNTER_TEXT" | grep -oE '@@[a-z]+@@' | wc -l | tr -d '[:space:]') || true
+	COUNTER_PAIRS=$(printf '%s' "$COUNTER_TEXT" | grep -oE '@@[a-z]+@@[^@0-9]{0,8}[0-9]+') || true
+	COUNTER_PAIRED=$(printf '%s' "$COUNTER_PAIRS" | grep -c '@@') || true
+	if [ "${COUNTER_TOKENS:-0}" -eq 0 ] || [ "${COUNTER_PAIRED:-0}" -ne "$COUNTER_TOKENS" ]; then
+		echo "ERROR: 'Pre-merge checks' counter image with no parseable count after it — format drift; failing closed" >&2
+		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+		exit 1
+	fi
+	while IFS= read -r COUNTER_PAIR; do
+		COUNTER_STATE=${COUNTER_PAIR#@@}
+		COUNTER_STATE=${COUNTER_STATE%%@@*}
+		COUNTER_N=$((10#${COUNTER_PAIR##*[!0-9]}))
+		case "$COUNTER_STATE" in
+		passed) ;;
+		failed | warning)
+			if [ "$COUNTER_N" -eq 0 ]; then
+				echo "ERROR: '$COUNTER_STATE' Pre-merge counter reads 0 — cannot reconcile CR summary; failing closed" >&2
+				printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+				exit 1
+			fi
+			WALKTHROUGH_FAILURES=$((WALKTHROUGH_FAILURES + COUNTER_N))
+			;;
+		*)
+			echo "ERROR: unrecognised Pre-merge counter state '$COUNTER_STATE' — format drift; failing closed" >&2
+			printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+			exit 1
+			;;
+		esac
+	done <<<"$COUNTER_PAIRS"
+	WALKTHROUGH_NOTE="counter style, warnings included"
+elif [ -n "$WALKTHROUGH_BODY" ]; then
 	if ! printf '%s' "$SUMMARY_LINE" | grep -qE '✅[^0-9]{0,8}[0-9]+'; then
 		echo "ERROR: 'Pre-merge checks' summary present but no parseable '✅ N' — format drift; failing closed" >&2
 		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
@@ -417,7 +500,7 @@ if [ "$REPLIED_COUNT" -gt 0 ]; then
 fi
 echo "Stranded outdated threads: $STRANDED_COUNT (CR missed auto-resolve; run resolveReviewThread)"
 echo "Outside-diff-range findings: $OUTSIDE_DIFF_COUNT (CR can't post inline on untouched lines)"
-echo "CR walkthrough Pre-merge failures: $WALKTHROUGH_FAILURES (warnings: $WALKTHROUGH_WARNINGS)"
+echo "CR walkthrough Pre-merge failures: $WALKTHROUGH_FAILURES (${WALKTHROUGH_NOTE:-warnings: $WALKTHROUGH_WARNINGS})"
 echo "TOTAL needing cleanup: $TOTAL_FINDINGS"
 echo ""
 

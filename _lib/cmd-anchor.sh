@@ -12,11 +12,10 @@
 # shell separator" with slightly different regexes:
 #   - skill-bypass-guard.sh: `(^|[;&|][[:space:]]*)`     ← canonical
 #   - test-sh-scope-nudge.sh: `(^|[;&|])[[:space:]]*`    ← variant
-#   - phase0.5-post-commit-rerun.sh: `(^|[;&|])[[:space:]]*`  ← variant
 #
 # Per CLAUDE.md SSOT-first rule, this lib defines the canonical form. The
-# variants in test-sh-scope-nudge.sh and phase0.5-post-commit-rerun.sh
-# functionally match the same set of inputs (whitespace consumption is
+# variant in test-sh-scope-nudge.sh functionally matches the same set of
+# inputs (whitespace consumption is
 # greedy and `[;&|]` followed by `[[:space:]]*` accepts the same boundary
 # as `[;&|][[:space:]]*` inside a group). Standardizing on the canonical
 # closes a recurring CR class: regex drift between hooks that all need
@@ -39,9 +38,6 @@
 #   match_cmd_at_anchor_hardened <verb_pattern> <cmd>
 #                      — CMD_HARDENED_PREFIX between anchor + verb, with
 #                        the grouped end boundary
-#   match_git_commit_or_wrapper <cmd>
-#                      — #748: bare `git commit` (env-prefix allowed) OR the
-#                        git-commit skill-wrapper path
 #
 # Usage from a hook:
 #   source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
@@ -105,27 +101,4 @@ match_cmd_at_anchor_hardened() {
 	# it must also accept the verb GLUED to the closing token. Not delegated
 	# to match_cmd_at_anchor — that helper appends the strict CMD_SEGMENT_END.
 	printf '%s' "$cmd" | grep -qE "${CMD_SEGMENT_ANCHOR}${CMD_HARDENED_PREFIX}(${pattern})${CMD_SEGMENT_END_GROUPED}"
-}
-
-# v4.28-W4 #748: match either `git commit ...` directly OR
-# `.claude/skills/git-commit/run.sh ...` (the wrapper invocation).
-# Closes the gap where post-commit-* hooks fire on direct git commit
-# but miss commits routed through the skill wrapper. Optional
-# env-var prefix (FOO=bar git commit ...) supported on the bare-git form.
-#
-# Usage:
-#   if match_git_commit_or_wrapper "$CMD"; then ...
-#
-# Returns 0 if cmd starts with (after optional shell separator + whitespace):
-#   - optional env-var prefix(es) followed by `git commit`
-#   - OR the path `.claude/skills/git-commit/run.sh`
-match_git_commit_or_wrapper() {
-	local cmd=$1
-	[ -n "$cmd" ] || return 1
-	# Bare git-commit (with optional env-var prefix) OR skill wrapper path.
-	# `.claude/skills/git-commit/run.sh` is the canonical wrapper invocation;
-	# variants like `bash .claude/skills/git-commit/run.sh` also count
-	# (bash is just an interpreter prefix, equivalent to invoking directly).
-	local pattern='([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+[[:space:]]+)*git[[:space:]]+commit|(bash[[:space:]]+)?\.claude/skills/git-commit/run\.sh'
-	printf '%s' "$cmd" | grep -qE "${CMD_SEGMENT_ANCHOR}(${pattern})${CMD_SEGMENT_END}"
 }

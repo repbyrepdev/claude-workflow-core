@@ -74,6 +74,20 @@ _lint_pending_append() {
 	fi
 }
 
+# Tell Claude what the linter found, in the one shape Claude Code reads:
+# hookSpecificOutput.additionalContext (#2697). The context line used to be a
+# top-level additionalContext, which Claude Code drops, printed after the
+# linter's own text, so stdout was not one JSON object either. Now stdout is
+# that object alone, with the report inside it, and the report also goes to
+# stderr for the terminal. Valid JSON is applied whatever the exit code, so
+# each caller keeps its own.
+# $1 = what to do, $2 = the linter's report.
+_lint_report() {
+	printf '%s\n' "$2" >&2
+	jq -nc --arg advice "$1" --arg report "$2" \
+		'{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: ($advice + "\n\n" + $report)}}'
+}
+
 # ---- Dispatch ----
 # Path order matters: actions workflows are *.yml, so the workflow check
 # must run BEFORE the generic yaml branch.
@@ -86,8 +100,7 @@ case "$FILE" in
 			issues=$(printf '%s\n' "$RESULT" | grep -cE ':[0-9]+:[0-9]+:' || echo "1")
 			lint_log_append "$FILE" "actionlint" "fail" "${issues:-1}" "$(printf '%s' "$RESULT" | head -3 | tr '\n' ' ')"
 			_lint_pending_append "$FILE" "actionlint" "fail-${issues:-1}-issues"
-			echo "$RESULT"
-			echo '{"additionalContext": "actionlint found issues in the workflow you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn."}'
+			_lint_report "actionlint found issues in the workflow you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn." "$RESULT"
 			# v4.26 #627 consolidation: standardize on exit-non-zero across
 			# all linter branches (was advisory-only in the prior split
 			# lint-actions.sh; consolidating raises the bar to match yamllint).
@@ -106,8 +119,7 @@ case "$FILE" in
 			issues=$(printf '%s\n' "$RESULT" | grep -cE '^[[:space:]]+[0-9]+:[0-9]+' || echo "1")
 			lint_log_append "$FILE" "yamllint" "fail" "${issues:-1}" "$(printf '%s' "$RESULT" | head -3 | tr '\n' ' ')"
 			_lint_pending_append "$FILE" "yamllint" "fail-${issues:-1}-issues"
-			echo "$RESULT"
-			echo '{"additionalContext": "yamllint found issues in the file you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn."}'
+			_lint_report "yamllint found issues in the file you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn." "$RESULT"
 			exit "$LINT_EXIT"
 		fi
 	fi
@@ -181,8 +193,7 @@ case "$FILE" in
 		if [ -n "$ISSUES" ]; then
 			# `printf '%b'` interprets escape sequences portably; `echo -e`
 			# is non-portable across bash/sh.
-			printf '%b\n' "$ISSUES"
-			echo '{"additionalContext": "shellcheck/shfmt found issues in the shell script you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn."}'
+			_lint_report "shellcheck/shfmt found issues in the shell script you just edited — lint-gate will block commit/test/push until fixed. Fix now, same-turn." "$(printf '%b' "$ISSUES")"
 			# v4.26 #627 consolidation: standardize on exit-non-zero (was
 			# advisory-only in prior split lint-shell.sh).
 			exit 1

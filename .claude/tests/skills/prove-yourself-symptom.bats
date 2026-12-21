@@ -1010,7 +1010,7 @@ JSON
 }
 
 @test "#2665: a Phase 0.5 SKIP row does not make the stage undeterminable" {
-	# The consumer's v4.33.0 release: the diff carried re-encrypted .enc
+	# The consumer's v4.33.0 release: the diff carried re-encrypted secret
 	# files, the prefilter skipped it as too large, and every
 	# `record-fix --source phase1` was refused with "could not determine
 	# which stage" — the owner approved PROVE_SOURCE_CHECK_SKIP=1 twice.

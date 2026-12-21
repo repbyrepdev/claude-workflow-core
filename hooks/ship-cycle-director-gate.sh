@@ -25,10 +25,11 @@ set -euo pipefail
 #   gh pr merge                  | REFUSE            | OK at stage=merge-gate
 #
 # Other commands (git commit, agent invocations, etc.) are not matched
-# by the case statement below and exit silently rc=0. The decision-matrix
-# stops here — substring match, not word-boundary, so `echo 'git push docs'`
-# would also trigger; the trade-off is acceptable because PreToolUse only
-# fires on actual command invocations, not file contents.
+# by the category check below and exit silently rc=0. A command matches
+# when it STARTS with one of the patterns, after its leading assignments
+# and after the directory changes it makes first: `cd <dir> && git push`
+# and `git -C <dir> push` are pushes, and they are judged in <dir>, the
+# repo they push (#2697; _lib/call-repo.sh reads both).
 #
 # Refusal stderr ALWAYS quotes the literal directive:
 #   Run `.claude/skills/ship-pr-cycle/run.sh next` first.
@@ -119,6 +120,19 @@ fi
 # Bash call. It runs here, before the category check, like the environment
 # form: the category check misses a push behind a quoted value with a space
 # (`X_REASON="a b" git push`), and an approved bypass must still be audited.
+#
+# (#2697) The command as it reads once the directory changes it makes first are
+# taken off: `cd /r && git push` and `git -C /r push` are pushes of /r, which
+# call_repo_enter above has already entered to judge. _lib/call-repo.sh reads
+# those changes; a command whose changes it cannot read for certain (`cd "$X"
+# && git push`) stays as written, and so is no push here, exactly as before.
+# An inline bypass behind them counts too (`cd /r && SHIP_CYCLE_GATE_SKIP=1 git
+# push`): skip-env-approval-gate asks the owner for it, so refusing it here
+# would block a call the owner approved.
+CMD_NORM=$CMD
+if declare -f call_repo_cmd_rest >/dev/null 2>&1; then
+	CMD_NORM=$(call_repo_cmd_rest "$CMD")
+fi
 case "$CMD" in
 *SHIP_CYCLE_GATE_SKIP=*)
 	LIB_SENTINEL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../_lib/hook-inline-sentinel.sh"
@@ -126,6 +140,10 @@ case "$CMD" in
 		# shellcheck source=../_lib/hook-inline-sentinel.sh
 		source "$LIB_SENTINEL"
 		if hook_inline_sentinel_check "SHIP_CYCLE_GATE_SKIP" "$CMD" "ship-cycle-director-gate"; then
+			exit 0
+		fi
+		if [ "$CMD_NORM" != "$CMD" ] &&
+			hook_inline_sentinel_check "SHIP_CYCLE_GATE_SKIP" "$CMD_NORM" "ship-cycle-director-gate"; then
 			exit 0
 		fi
 	else
@@ -167,11 +185,11 @@ _cmd_starts_with() {
 	[[ $cmd =~ $re ]]
 }
 CATEGORY=""
-if _cmd_starts_with "$CMD" "coderabbit review" || _cmd_starts_with "$CMD" "scripts/cr/local-review\.sh" || _cmd_starts_with "$CMD" "\\./scripts/cr/local-review\.sh"; then
+if _cmd_starts_with "$CMD_NORM" "coderabbit review" || _cmd_starts_with "$CMD_NORM" "scripts/cr/local-review\.sh" || _cmd_starts_with "$CMD_NORM" "\\./scripts/cr/local-review\.sh"; then
 	CATEGORY="cr-cli"
-elif _cmd_starts_with "$CMD" "gh pr merge"; then
+elif _cmd_starts_with "$CMD_NORM" "gh pr merge"; then
 	CATEGORY="merge"
-elif _cmd_starts_with "$CMD" "git push"; then
+elif _cmd_starts_with "$CMD_NORM" "git push"; then
 	CATEGORY="push"
 else
 	exit 0

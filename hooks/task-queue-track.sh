@@ -3,8 +3,8 @@ set -uo pipefail
 # event: PostToolUse
 # enforcement: enforce — the task-stale path calls hook_ack_append,
 # which registers a sentinel that stale-state-gate.sh reads to DENY
-# the next tool call. Blocking, not advisory. Same #2638 mislabel as
-# its sibling task-issue-reconcile.sh.
+# the next tool call. Blocking, not advisory. It shipped labelled
+# `inform` (#2638).
 # auto-register: true
 #
 # (#2554) The staleness CLOCK for the task-queue nudges. Every tool call ticks
@@ -75,36 +75,28 @@ _TQ_LIB="$_HOOK_DIR/../_lib/task-queue.sh"
 # shellcheck source=../_lib/task-queue.sh
 source "$_TQ_LIB" 2>/dev/null || exit 0
 
-# Read ONCE, used by both branches. Review flagged this as a dead read on the
-# todo branch, which it was — until that branch started carrying
-# ids_at_last_commit forward rather than rebuilding the object from scratch.
-# It now has a real use on both paths.
-# LOCK BEFORE THE READ. This hook and task-issue-reconcile.sh both match
-# PostToolUse and both fire on the same `git commit` Bash call, in parallel.
-# Each does read → modify → atomic replace on this same file, and they touch
-# DIFFERENT fields — calls_since_update here, ids_at_last_commit there. The mv
-# is atomic so the file never tears, but the loser read before the winner
-# wrote, so it writes back an object built from stale data and silently drops
-# the other hook's field. Losing ids_at_last_commit costs the reconciler its
-# baseline, which is the whole of what that hook does.
+# Read ONCE, used by both branches.
+# LOCK BEFORE THE READ. Two runs of this hook can overlap (tool calls that
+# run at the same time each start one), and each does read → modify →
+# atomic replace on this same file. The mv is atomic so the file never
+# tears, but the loser read before the winner wrote, so it writes back an
+# object built from stale data and the winner's update is lost.
 #
 # Released on EVERY path via the trap, because everything below is `|| exit 0`
 # and an exit while holding it would make every later hook pay the full 2s
 # timeout. (The trap is a no-op for a lock this process never acquired.)
 #
-# NOT ACQUIRED → SKIP THIS UPDATE. Still fail-open for the tool call, but it
-# used to proceed unlocked, and an unlocked read-modify-write is the very race
-# above: it can write back an ids_at_last_commit read before the reconciler's
-# write landed, and the reconciler's baseline is the whole of what that hook
-# does. What a skip costs: one tick; or, on a todo call, that call's change to
-# the snapshot. A skipped TodoWrite is made whole by the next one (each carries
-# the whole list); a skipped TaskUpdate's field stays stale until a later
-# update to that task sets it again; and a skipped TaskCreate's task is
-# missing until an update leaves it open, which task_queue_items_after_call
-# treats as recovering an id the snapshot never saw.
+# NOT ACQUIRED → SKIP THIS UPDATE. Still fail-open for the tool call, but an
+# unlocked read-modify-write is the very race above. What a skip costs: one
+# tick; or, on a todo call, that call's change to the snapshot. A skipped
+# TodoWrite is made whole by the next one (each carries the whole list); a
+# skipped TaskUpdate's field stays stale until a later update to that task
+# sets it again; and a skipped TaskCreate's task is missing until an update
+# leaves it open, which task_queue_items_after_call treats as recovering an
+# id the snapshot never saw.
 trap 'task_queue_state_unlock "$SESSION_ID"' EXIT
 task_queue_state_lock "$SESSION_ID" \
-	"task-queue-track is skipping this update rather than writing unlocked (it could drop task-issue-reconcile's ids_at_last_commit)" ||
+	"task-queue-track is skipping this update rather than writing unlocked (it could undo an overlapping run's update)" ||
 	exit 0
 
 _prev=$(task_queue_state_read "$SESSION_ID")
@@ -127,15 +119,9 @@ if task_queue_is_task_tool "$TOOL_NAME"; then
 	_prev_items=$(task_queue_state_items "$_prev") || exit 0
 	_items=$(task_queue_items_after_call "$_prev_items" "$TOOL_NAME" "$TOOL_INPUT" "$TOOL_RESPONSE") || exit 0
 	_ids=$(task_queue_open_ids "$_items") || _ids=""
-	# CARRIES FORWARD ids_at_last_commit. Rebuilding the object from scratch
-	# dropped it on every todo call — and that field is the entire basis of
-	# task-issue-reconcile.sh's comparison, so a task-list update silently
-	# reset its baseline and cost it a commit. Built from _prev rather than
-	# jq -n for exactly that reason.
 	_state=$(printf '%s' "$_prev" | jq -c --arg ids "$_ids" \
 		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson items "$_items" \
-		'{ids_at_last_commit: (.ids_at_last_commit // ""),
-		  open_ids: $ids, calls_since_update: 0, updated_at: $ts,
+		'{open_ids: $ids, calls_since_update: 0, updated_at: $ts,
 		  items: $items, nudged_for: ""}' 2>/dev/null) || exit 0
 	# WARNs. This is the write whose failure disables the whole mechanism —
 	# no snapshot means every later call finds no queue and exits — while the

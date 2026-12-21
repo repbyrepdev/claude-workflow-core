@@ -60,17 +60,34 @@ fi
 # the tool proceed normally.
 [ -z "$CMD" ] && exit 0
 
+# (#2697) The command as it reads once the directory changes it makes first are
+# taken off: `git -C <dir> commit` is a commit of <dir>, and call_repo_enter
+# above has already entered <dir> to judge it. _lib/call-repo.sh reads those
+# changes; a command whose changes it cannot read for certain stays as written.
+CMD_NORM=$CMD
+if declare -f call_repo_cmd_rest >/dev/null 2>&1; then
+	CMD_NORM=$(call_repo_cmd_rest "$CMD")
+fi
+
 # Inline-sentinel bypass via shared helper — PreToolUse hooks can't see
-# inline env vars (see hook-inline-sentinel.sh for rationale).
+# inline env vars (see hook-inline-sentinel.sh for rationale). (#2697) One
+# behind a leading cd counts too (`cd <dir> && LINT_GATE_SKIP=1 git commit`):
+# skip-env-approval-gate asks the owner for it, so refusing it here would
+# block a call the owner approved.
 if hook_inline_sentinel_check "LINT_GATE_SKIP" "$CMD" "lint-gate (bash)"; then
+	exit 0
+fi
+if [ "$CMD_NORM" != "$CMD" ] && hook_inline_sentinel_check "LINT_GATE_SKIP" "$CMD_NORM" "lint-gate (bash)"; then
 	exit 0
 fi
 
 # Scope: only guard known progression commands. Anchor `bats` to word-start
-# so file paths like `foo.bats ` don't false-match.
-case "$CMD" in
+# so file paths like `foo.bats ` don't false-match. Read as written AND with
+# the leading directory changes taken off, which is what turns `git -C <dir>
+# push` into a `git push` (#2697).
+case "$CMD"$'\n'"$CMD_NORM" in
 *"git commit"* | *"git push"* | *"scripts/test.sh"*) ;;
-"bats "* | *" bats "*) ;;
+"bats "* | *" bats "* | *$'\n'"bats "*) ;;
 *)
 	exit 0
 	;;

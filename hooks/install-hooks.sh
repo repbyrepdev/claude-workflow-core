@@ -7,7 +7,7 @@ set -euo pipefail
 # directives and registers in ~/.claude/settings.json idempotently.
 #
 # Frontmatter format (in the first 30 lines of each hook, AFTER `set -u*`):
-#   # event: PreToolUse | PostToolUse | SessionStart | PreCompact | Stop | UserPromptSubmit
+#   # event: <one of EVENT_FRONTMATTER_VALID_EVENTS in _lib/event-frontmatter.sh>
 #   # matcher: Bash | Edit | Write | "Edit|Write" | (omit for matcherless events)
 #   # auto-register: true | false  (default: true if # event: is present)
 #

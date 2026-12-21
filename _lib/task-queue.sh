@@ -141,8 +141,8 @@ task_queue_from_tool_input() { # $1 = tool_input JSON object
 # TaskCreate and TaskUpdate do not: TaskCreate carries ONE new task ({subject,
 # description}; the id it was given comes back in tool_response.task.id) and
 # TaskUpdate a DELTA ({taskId, status, subject, ...}). Treating either as the
-# list replaced the snapshot with [] on every call, so no item could go stale
-# and task-issue-reconcile.sh never saw anything open.
+# list replaced the snapshot with [] on every call, so no item could go
+# stale.
 #
 # Echoes the item array the snapshot should hold after this call. rc 1 means
 # the call carries nothing that can be applied — no list, no task named, an
@@ -301,7 +301,7 @@ task_queue_next_actionable() { # $1 = items JSON array
 #
 # (#2668) The queue is SESSION state, so its root is the repo the session
 # started in (call_repo_session_root), even when the hook calling this has
-# entered another repo to read a commit there (task-issue-reconcile.sh).
+# entered another repo.
 _task_queue_root() {
 	if declare -f call_repo_session_root >/dev/null 2>&1; then
 		call_repo_session_root
@@ -478,28 +478,12 @@ task_queue_is_task_tool() { # $1 = tool name
 
 # --- state accessors ------------------------------------------------------
 #
-# The reconcile hook read `.open_ids` and `.ids_at_last_commit` with its own
-# ad hoc jq, which put the state SCHEMA in two files — exactly the drift this
-# library exists to prevent, reintroduced one field at a time. Consumers go
-# through these.
+# Consumers read the state through these, never with ad hoc jq of their own:
+# that would put the state SCHEMA in two files, the drift this library
+# exists to prevent. Every field of the state object has exactly one reader.
 task_queue_state_open_ids() { # $1 = state JSON
 	printf '%s' "${1:-}" | jq -r '.open_ids // ""' 2>/dev/null || return 1
 }
-
-task_queue_state_ids_at_last_commit() { # $1 = state JSON
-	printf '%s' "${1:-}" | jq -r '.ids_at_last_commit // ""' 2>/dev/null || return 1
-}
-
-task_queue_state_set_ids_at_last_commit() { # $1 = state JSON, $2 = ids
-	printf '%s' "${1:-}" | jq -c --arg ids "${2:-}" '.ids_at_last_commit = $ids' 2>/dev/null || return 1
-}
-
-# The remaining three fields. These were still being read with inline jq by
-# the two hooks — `.items` in task-issue-reconcile.sh, `.calls_since_update`
-# and `.nudged_for` in task-queue-track.sh — which is the same schema-in-two-
-# files drift the comment above describes, just in the fields that had not
-# been noticed yet. Every field of the state object now has exactly one
-# reader.
 task_queue_state_items() { # $1 = state JSON
 	printf '%s' "${1:-}" | jq -c '.items // []' 2>/dev/null || return 1
 }
@@ -514,15 +498,12 @@ task_queue_state_nudged_for() { # $1 = state JSON
 
 # --- per-session lock -----------------------------------------------------
 #
-# THE RACE: matching PostToolUse hooks run in PARALLEL. task-queue-track.sh
-# and task-issue-reconcile.sh both fire on the same `git commit` Bash call,
-# both do read → modify → atomic-replace on the SAME state file, and they
-# modify DIFFERENT fields — the tracker writes calls_since_update, the
-# reconciler writes ids_at_last_commit. The `mv` is atomic, so the file is
+# THE RACE: two runs of task-queue-track.sh can overlap (tool calls that run
+# at the same time each start one), and each does read → modify →
+# atomic-replace on the SAME state file. The `mv` is atomic, so the file is
 # never torn; but the loser's read happened before the winner's write, so
-# whichever lands second writes back a whole object built from stale data and
-# silently drops the other's field. Losing ids_at_last_commit costs the
-# reconciler a commit's baseline — the exact bookkeeping the hook exists for.
+# whichever lands second writes back an object built from stale data and the
+# winner's update is lost.
 #
 # mkdir is the atomicity primitive, same as _lib/hook-ack.sh (CR PR #790) and
 # the same ~2s budget. It is duplicated in shape rather than sourced because
@@ -531,11 +512,9 @@ task_queue_state_nudged_for() { # $1 = state JSON
 #
 # FAILS OPEN: if the lock cannot be taken, the caller never waits past the
 # budget — a reminder mechanism must not be able to wedge a tool call. What it
-# does INSTEAD is the caller's choice, and the two differ: task-queue-track.sh
-# skips its update (a lost tick is free; an unlocked read-modify-write can put
-# back an ids_at_last_commit it read before the reconciler's write landed),
-# while task-issue-reconcile.sh still proceeds unlocked, which is what every
-# write did before this existed. The timeout warning states that choice, so
+# does INSTEAD is the caller's choice: task-queue-track.sh skips its update
+# (a lost tick is free; an unlocked read-modify-write can undo an overlapping
+# run's update). The timeout warning states that choice, so
 # callers pass it in rather than this file guessing.
 # OWNERSHIP IS TRACKED, and the first cut of this did not track it.
 #
@@ -599,7 +578,7 @@ _task_queue_unlock() { # $1 = lock dir path
 # the write: locking inside task_queue_state_write alone would leave the read
 # outside the critical section, which is where the stale data comes from.
 #
-# Callers must release on EVERY exit path. Both hooks use `trap … EXIT` for
+# Callers must release on EVERY exit path. Callers use `trap … EXIT` for
 # this — they are short-lived scripts with no other EXIT trap — because they
 # are full of `|| exit 0` fail-open branches, and one of those exiting while
 # holding the lock would make every later hook pay the full 2s timeout and

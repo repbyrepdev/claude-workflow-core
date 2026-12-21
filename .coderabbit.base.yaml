@@ -173,7 +173,7 @@ reviews:
         Secret-scan config shared by the local pre-commit hook and the gitleaks
         Action. Allowlist must be CONSERVATIVE — question any new broad `paths`
         entry, any `commits` entry, and any `stopwords` (stopwords risk false
-        negatives; prefer path allowlists). Must cover *.enc files.
+        negatives; prefer path allowlists).
     - path: ".pre-commit-config.yaml"
       instructions: >-
         The `repo:` entry for github.com/repbyrepdev/claude-workflow-core pins a

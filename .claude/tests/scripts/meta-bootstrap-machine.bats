@@ -49,6 +49,26 @@ YAML
 	[[ $output == *"all manifest rules pass"* ]]
 }
 
+@test "an empty keychain_entries list verifies clean (#2701)" {
+	# The real manifest's machine target requires no Keychain entry now: its
+	# only one belonged to a retired secrets tool. The key stays as an empty
+	# list, and an empty list must neither fail nor skip the other rules.
+	_stub_manifest <<'YAML'
+schema_version: 1
+targets:
+  machine:
+    commands: [sh, ls]
+    keychain_entries: []
+YAML
+	run env META_BOOTSTRAP_MANIFEST="$TEST_TMP/manifest.yml" "$SCRIPT" --target machine --verify-only
+	[ "$status" -eq 0 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	[[ $output == *"all manifest rules pass"* ]] || return 1
+	[[ $output != *"Keychain"* ]]
+}
+
 @test "--target machine --verify-only emits a remediation line per failure" {
 	_stub_manifest <<'YAML'
 schema_version: 1

@@ -413,3 +413,19 @@ FIXEOF
 		return 1
 	}
 }
+
+@test "#2697 PostToolUseFailure is a valid event whose hooks must classify" {
+	event_frontmatter_event_valid PostToolUseFailure || {
+		echo "PostToolUseFailure is not in EVENT_FRONTMATTER_VALID_EVENTS"
+		return 1
+	}
+	event_frontmatter_enforcement_required PostToolUseFailure || {
+		echo "PostToolUseFailure hooks are not required to classify"
+		return 1
+	}
+	# A matcher is allowed: it is a tool event.
+	event_frontmatter_matcher_valid PostToolUseFailure Bash || return 1
+	# Still a closed set.
+	run event_frontmatter_event_valid PostToolUseFailed
+	[ "$status" -ne 0 ]
+}

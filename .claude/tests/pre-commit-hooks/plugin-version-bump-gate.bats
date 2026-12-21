@@ -3,6 +3,13 @@
 #
 # Tests for the pre-commit version-bump gate (#87). Verifies that
 # staged hook files require a corresponding plugin.json version bump.
+#
+# (#2697) The baseline is the latest release — the highest vX.Y.Z tag
+# reachable from HEAD — so one bump covers a whole unreleased branch. The
+# tests before the #2697 section run in a repo with no tag, which is the
+# fallback: compare with HEAD, as the gate always did.
+
+load ../assert
 
 setup() {
 	SCRIPT="${BATS_TEST_DIRNAME}/../../../pre-commit-hooks/plugin-version-bump-gate.sh"
@@ -256,4 +263,212 @@ _run_gate() {
 	run _run_gate
 	[ "$status" -eq 2 ]
 	[[ $output == *"malformed JSON"* ]]
+}
+
+# --- #2697: the baseline is the latest release tag reachable from HEAD -----
+
+# Helpers, run inside $TEST_TMP. _ver sets plugin.json's version (unstaged);
+# _hook writes (or appends to) hooks/$1 (unstaged).
+_ver() {
+	jq --arg v "$1" '.version = $v' .claude-plugin/plugin.json >"$TEST_TMP/_pj.json" &&
+		mv "$TEST_TMP/_pj.json" .claude-plugin/plugin.json
+}
+_hook() {
+	[ -f "hooks/$1" ] || printf '#!/bin/bash\n# event: PreToolUse\n' >"hooks/$1"
+	printf 'echo %s\n' "${2:-change}" >>"hooks/$1"
+}
+
+@test "#2697: a branch already past the latest release passes its next hook change without another bump" {
+	# The live case: the branch bumped to an unreleased version with its first
+	# hook change, and was refused again on the second.
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		_ver 0.1.1
+		_hook a.sh first
+		git add -A
+		git commit -q -m "first hook change, bumped"
+		_hook a.sh second
+		git add hooks/a.sh
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 0 ] || {
+		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
+}
+
+@test "#2697: a plugin.json edit that keeps the branch's unreleased version passes" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		_ver 0.1.1
+		git add -A
+		git commit -q -m "bump"
+		jq '.description = "updated"' .claude-plugin/plugin.json >"$TEST_TMP/_pj.json"
+		mv "$TEST_TMP/_pj.json" .claude-plugin/plugin.json
+		_hook b.sh
+		git add -A
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 0 ] || {
+		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
+}
+
+@test "#2697: a hook change while plugin.json is still at the released version is refused, naming the release" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		_hook c.sh
+		git add hooks/c.sh
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "still at 0.1.0, the version v0.1.0 released" || return 1
+	assert_output_contains "0.1.0 → 0.1.1" || return 1
+	assert_output_contains "c.sh"
+}
+
+@test "#2697: the highest release BY VERSION is the baseline (v0.10.0 beats v0.9.0)" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		_ver 0.9.0
+		git add -A
+		git commit -q -m "0.9.0"
+		git tag v0.9.0
+		_ver 0.10.0
+		git add -A
+		git commit -q -m "0.10.0"
+		git tag v0.10.0
+		# Unbumped since v0.10.0. Measured against v0.9.0 it would pass.
+		_hook d.sh
+		git add hooks/d.sh
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "the version v0.10.0 released"
+}
+
+@test "#2697: a version below the latest release tag is refused" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		_ver 0.5.0
+		git add -A
+		git commit -q -m "0.5.0"
+		git tag v0.5.0
+		_ver 0.4.9
+		_hook e.sh
+		git add -A
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "version 0.4.9 is older than the latest release tag v0.5.0"
+}
+
+@test "#2697: a release tag outside this branch's history does not count" {
+	# v0.2.0 was tagged on another line of history. Against it the branch's
+	# 0.1.1 would look like a downgrade; against v0.1.0, its own last
+	# release, the branch is already bumped.
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		git checkout -q -b other
+		_ver 0.2.0
+		git add -A
+		git commit -q -m "0.2.0 elsewhere"
+		git tag v0.2.0
+		git checkout -q -
+		_ver 0.1.1
+		_hook f.sh first
+		git add -A
+		git commit -q -m "bump + hook"
+		_hook f.sh second
+		git add hooks/f.sh
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 0 ] || {
+		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
+}
+
+@test "#2697: a pre-release tag is no release" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		_ver 0.1.1
+		_hook g.sh first
+		git add -A
+		git commit -q -m "bump + hook"
+		# Sorts above every release, but consumers never pin it.
+		git tag v9.9.9-rc1
+		_hook g.sh second
+		git add hooks/g.sh
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 0 ] || {
+		echo "output: $output"
+		return 1
+	}
+	# The release path passes silently: any output is a warning or an error.
+	[ -z "$output" ] || {
+		echo "unexpected output: $output"
+		return 1
+	}
+}
+
+@test "#2697: with no release tag reachable the gate says it compares with HEAD instead" {
+	(
+		set -e
+		cd "$TEST_TMP"
+		_ver 0.1.1
+		_hook h.sh
+		git add -A
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "no vX.Y.Z release tag is reachable from HEAD — comparing with HEAD instead"
+}
+
+@test "#2697: a downgrade from HEAD inside an unreleased branch is still refused" {
+	# Guards the downgrade catch the tag baseline must keep: 0.1.2 is newer
+	# than the release but older than the branch's own 0.1.3.
+	(
+		set -e
+		cd "$TEST_TMP"
+		git tag v0.1.0
+		_ver 0.1.3
+		git add -A
+		git commit -q -m "0.1.3"
+		_ver 0.1.2
+		_hook i.sh
+		git add -A
+	) || return 1
+	run _run_gate
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "downgrades version: 0.1.3 → 0.1.2"
 }

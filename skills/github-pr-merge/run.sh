@@ -433,6 +433,20 @@ if ! git_out=$(git pull --ff-only 2>&1); then
 	echo "  Local main behind or diverged — resolve before deploy." >&2
 	exit 2
 fi
+# (#2699) Drop the remote-tracking refs of branches GitHub deleted, this PR's
+# head among them, so `git branch -r` lists only live branches. The hook that
+# was meant to do this never ran, and this wrapper is how every merge happens.
+# Warn-only: the merge has landed, and a stale ref must not stop the deploy,
+# tag and release steps below.
+if git_out=$(git fetch --prune origin 2>&1); then
+	pruned=$(printf '%s\n' "$git_out" | grep -c '\[deleted\]' || true)
+	if [ "${pruned:-0}" -gt 0 ]; then
+		echo "Pruned $pruned remote-tracking ref(s) of deleted branches."
+	fi
+else
+	echo "⚠ git fetch --prune origin failed: $git_out" >&2
+	echo "  Refs of deleted branches may still show in 'git branch -r'; run it again later." >&2
+fi
 
 # v4.21 wire-in: trivy-post-merge. Script itself decides whether to scan
 # (it diffs the merge range for image-pin changes in stacks/**/compose.yaml

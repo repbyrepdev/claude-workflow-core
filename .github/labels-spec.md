@@ -56,7 +56,7 @@ A label is generic (plugin tier) if:
   workflows that exist only in the consumer.
 
 - **Cross-domain semantic labels with consumer-specific meaning.**
-  `area:security` exists in media-server (Authelia / SOPS / hardening) but
+  `area:security` exists in media-server (Authelia / secrets / hardening) but
   would mean something different in pricing-team-toolkit (data access /
   PII). Better to declare in each overrides with consumer-tuned descriptions
   than promote a vague generic.

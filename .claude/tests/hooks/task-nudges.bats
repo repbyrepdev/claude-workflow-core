@@ -1,15 +1,16 @@
 #!/usr/bin/env bats
-# covers: hooks/next-task-stop-nudge.sh hooks/task-issue-reconcile.sh hooks/task-queue-track.sh
+# covers: hooks/next-task-stop-nudge.sh hooks/task-queue-track.sh
 #
 # (#2555) The three mechanical nudges. Each writes a hook-ack diagnostic and
 # registers a sentinel, so `stale-state-gate.sh` denies the next tool call
 # until it is Read — the difference between documenting an intent and making
 # it happen, which is what epic #2544 is about.
 #
-# `next-step-advisor.sh` already existed and was advisory-only: exit 0, output
-# that scrolls past exactly like the lint failures #2547 fixed. So the
-# property under test is not "did it print something" but "did it register a
-# diagnostic", and the assertions are on the FILE, not on stdout.
+# Printed advice scrolls past exactly like the lint failures #2547 fixed (an
+# advisory-only PostToolUse hook that printed next steps was deleted in #2698;
+# it never delivered one). So the property under test is not "did it print
+# something" but "did it register a diagnostic", and the assertions are on the
+# FILE, not on stdout.
 #
 # The other property that matters is the BOUNDS. A nudge that fires wrongly
 # gets switched off and then protects nothing, so every negative case here —
@@ -95,8 +96,8 @@ _diag_body() { # $1 = hook dir name
 # ---- the Stop nudge: positive case ---------------------------------------
 
 @test "stop-nudge: open work REGISTERS a diagnostic, not just a message" {
-	# The whole point. next-step-advisor.sh already printed advice that
-	# scrolled past; what makes this mechanical is the hook-ack file.
+	# The whole point. Printed advice scrolls past; what makes this
+	# mechanical is the hook-ack file.
 	_run_stop "$(_transcript "write the thing:pending" "done bit:completed")"
 	[ "$status" -eq 0 ]
 	[ "$(_diag_count next-task-stop-nudge)" = "1" ] || {

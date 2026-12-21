@@ -403,3 +403,20 @@ _assert_allowed() {
 		return 1
 	}
 }
+
+@test "git -c k=v commit and git -C <dir> commit are commits too, git's options read as git reads them (#2697)" {
+	# The pattern saw a commit only right after `git `, so any global option in
+	# front let a raw commit past the git-commit skill. _lib/call-repo.sh walks
+	# the options for every gate that matches a git subcommand.
+	local c
+	for c in "git -c a=b commit -m x" "git -C /tmp/x commit -m x" \
+		"git --no-pager -c a=b commit -m x" "true && git -c a=b commit -m x" \
+		"bash -lc 'git -c a=b commit -m x'"; do
+		_assert_denied "$c" || return 1
+	done
+	# No commit runs here: an option that changes the operation, another
+	# subcommand, and a test fixture, which commits freely as before.
+	_assert_allowed "git -c a=b --help commit" || return 1
+	_assert_allowed "git -c a=b log --grep commit" || return 1
+	_assert_allowed 'tmp=$(mktemp -d) && cd "$tmp" && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@t commit --allow-empty -qm x'
+}

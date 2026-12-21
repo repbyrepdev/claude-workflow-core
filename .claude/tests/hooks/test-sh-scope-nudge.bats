@@ -234,3 +234,18 @@ _assert_allowed() {
 		}
 	done
 }
+
+@test "a bare run inside a subshell or a group is refused too; a scoped one is not (CR #2702)" {
+	# The `(` and `)` are the shell's: `(cd x && scripts/test.sh)` runs the
+	# whole suite, and the `)` glued to the name read as an argument.
+	local c
+	for c in "(cd . && scripts/test.sh)" "(scripts/test.sh)" "{ scripts/test.sh; }" "(cd . && scripts/test.sh )"; do
+		_run_hook "$c"
+		_assert_denied || {
+			echo "a bare full-suite run slipped through: $c"
+			return 1
+		}
+	done
+	_run_hook "(cd . && scripts/test.sh .claude/tests/hooks/test-sh-scope-nudge.bats)"
+	_assert_allowed
+}

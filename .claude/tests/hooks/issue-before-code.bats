@@ -392,3 +392,35 @@ _run_hook_in() { # $1 = command, $2 = payload cwd, [$3 = hook]; the hook itself 
 	run jq -r .reason "$repo/.claude/logs/issue-before-code-skip.jsonl"
 	[ "$output" = "two words" ]
 }
+
+# --- a branch created through git -C or behind a cd (#2697) --------------------
+
+@test "a malformed branch created through git -C or behind a cd is denied too (#2697)" {
+	local repo c
+	repo=$(_call_repo)
+	for c in "git -C $repo checkout -b chore/labels/2289-x" \
+		"cd $repo && git switch -c fix/badversion/5-x" \
+		"(cd \"$repo\" && git checkout -B chore/labels/2289-x)"; do
+		_run_hook "$c"
+		[ "$status" -eq 0 ] || return 1
+		[[ $output == *'"permissionDecision":"deny"'* ]] || {
+			echo "not denied: $c"
+			echo "$output"
+			return 1
+		}
+	done
+}
+
+@test "a branch name ends at the subshell's closing paren (#2697)" {
+	# `(cd <dir> && git checkout -b <name>)`: the `)` is the shell's, not the
+	# name's. Read as part of it, a valid name would be denied as malformed.
+	_stub_gh notfound
+	local repo
+	repo=$(_call_repo)
+	_run_hook "(cd $repo && git checkout -b fix/v0.0.2/2-y)"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"branch 'fix/v0.0.2/2-y' references issue #2 but it does not exist"* ]] || {
+		echo "$output"
+		return 1
+	}
+}
