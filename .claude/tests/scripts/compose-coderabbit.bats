@@ -537,6 +537,20 @@ EOF
 			echo "an empty overlay include ($loc location) gave $status: $output"
 			return 1
 		}
+		case "$output" in
+		*'has 1 include pattern(s) in path_filters: [""]'*) ;;
+		*)
+			echo "the refusal ($loc location) does not list the empty include: $output"
+			return 1
+			;;
+		esac
+		case "$output" in
+		*"x-allowlist-intended: true"*) ;;
+		*)
+			echo "the refusal ($loc location) does not name the opt-in: $output"
+			return 1
+			;;
+		esac
 		[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
 	done
 }
