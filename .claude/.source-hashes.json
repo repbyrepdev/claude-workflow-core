@@ -16,7 +16,7 @@
     ".markdownlint-cli2.jsonc": "41f3b00acdc544f0ee00d6354518e42ef9145b099dd7b8fef9f598e7e4d7ec14",
     ".semgrep/phase1.yml": "39f5c54c7853fc55e454acca942b6d60b4f2ec3db6d0cf4cf689b26ebe736aed",
     "_lib/bash-safety-check.sh": "8b02ff4595ef404ea2f33fa9f09ce5439cfb6e59e2df2e51a67334578327ed4a",
-    "_lib/bash4-features-check.sh": "68569fdd876641f427eb8c6f7dc7950ef4213743ffe7bda30c8daec46e114334",
+    "_lib/bash4-features-check.sh": "721f99c37f1d21a36fa0a211f61d273f7cb1bc20ba1da19ec155dd8d11d73244",
     "_lib/bats-assertion-check.sh": "29932eb7cd7aee09134c14719b6248eb2d2e345392c5e046775dccc3037793b5",
     "_lib/bats-baseline.sh": "4d678df037a939169f7c199ed7e193d0f34d7c577ceeadeb9d648285630788e3",
     "_lib/bats-scope.sh": "ed2c40cd384822a77c75be0cc0ff627658b9de98bfca0d0cf3b0aa9606e079ea",

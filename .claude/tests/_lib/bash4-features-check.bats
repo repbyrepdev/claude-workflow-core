@@ -682,6 +682,8 @@ _chk_bounded() { # $1 = content; the check in a fresh set -u bash, killed after 
 source "$x" || true; echo _lib/require-bash4.sh
 . ../_lib/require-bash4.sh.bak
 . ../_lib/require-bash4.sh && echo more
+source ./other.sh _lib/require-bash4.sh
+. "$(dirname "$0")/other.sh" ../_lib/require-bash4.sh
 LINES
 	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$decl" "$_B4_GUARD_LINE # the guard")"
 	[ "$status" -eq 0 ] || {
@@ -712,4 +714,28 @@ LINES
 	}
 	run _chk $'# a sourced helper\nhelper() { echo "$1"; }'
 	[ "$status" -eq 0 ] || return 1
+}
+
+@test "#2709: an env -S shebang with the program attached is still a bash shebang" {
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Sbash -e'
+	[ "$status" -eq 0 ] || {
+		echo "-Sbash was not read as bash"
+		return 1
+	}
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Spython3'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/usr/bin/env -Sbash -e\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "a -Sbash file with declare -A passed: $output"
+		return 1
+	}
+}
+
+@test "#2709: quotes nested in a command substitution cannot hide a feature on that line" {
+	run _chk $'#!/bin/bash\nx="$(echo "a\'")" ; echo ${y^^}'
+	[ "$status" -eq 1 ] || {
+		echo "the case transform after a nested-quote substitution was hidden: $output"
+		return 1
+	}
+	assert_output_contains "case transforms" || return 1
 }

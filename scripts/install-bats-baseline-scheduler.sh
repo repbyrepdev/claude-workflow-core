@@ -265,7 +265,10 @@ _cron_entry() {
 	awk -v tag="$CRON_TAG" 'take { print; exit } $0 == tag { take = 1 }'
 }
 _cron_without_entry() {
-	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" 'skip { skip = 0; next } $0 == tag { skip = 1; next } $0 == line { next } { print }'
+	# The line after the tag goes only when it is the baseline job (it runs
+	# scripts/test.sh): a hand-edited crontab may have put another job there
+	# (CR on #2709).
+	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" 'skip { skip = 0; if (index($0, "scripts/test.sh")) next } $0 == tag { skip = 1; next } $0 == line { next } { print }'
 }
 
 _install() {

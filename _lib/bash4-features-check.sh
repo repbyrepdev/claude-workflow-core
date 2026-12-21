@@ -134,6 +134,12 @@ bash4_features_unsafe_shebang() {
 				[ "$#" -ge 2 ] || return 1
 				shift 2
 				;;
+			-S?*)
+				# The program attached to -S: `-Sbash -e` (CR on #2709).
+				_b4_arg=${1#-S}
+				[ "${_b4_arg##*/}" = bash ] && return 0
+				return 1
+				;;
 			-* | *=*) shift ;;
 			*) break ;;
 			esac
@@ -156,17 +162,28 @@ _b4_declared() {
 # _lib/require-bash4.sh: then bash 3.2 stops there, before it parses any
 # bash-4 code below (#2645).
 _b4_guard_first() {
-	# The command must source a path ending in _lib/require-bash4.sh, with an
-	# optional closing quote, as the whole command: a trailing comment is cut
-	# first, and no `;`, `&` or `|` may follow. A mention elsewhere on the
-	# line, or a `.bak` copy, is not the guard (CR on #2709).
+	# The command must be `.` or `source` with ONE operand, and that operand,
+	# the file bash sources, must be a path ending in _lib/require-bash4.sh
+	# (an optional closing quote allowed). A trailing comment is cut first; no
+	# `;`, `&` or `|` may appear. `$(...)` substitutions in the path (the
+	# usual `$(dirname ...)`) are set aside before the operand is split on
+	# blanks, so a second word means the guard is only an ARGUMENT, as in
+	# `source ./other.sh _lib/require-bash4.sh`. A mention elsewhere, or a
+	# `.bak` copy, is not the guard either (CR on #2709).
 	awk '
 		NR == 1 && /^#!/ { next }
 		/^[ \t]*$/ || /^[ \t]*#/ || /^[ \t]*set[ \t]/ { next }
 		{
 			line = $0
 			sub(/[ \t]+#.*$/, "", line)
-			found = (line ~ /^[ \t]*(\.|source)[ \t]+[^;&|]*_lib\/require-bash4\.sh["\047]?[ \t]*$/)
+			sub(/[ \t]+$/, "", line)
+			found = 0
+			if (line ~ /^[ \t]*(\.|source)[ \t]+/ && line !~ /[;&|]/) {
+				op = line
+				sub(/^[ \t]*(\.|source)[ \t]+/, "", op)
+				gsub(/\$\([^)]*\)/, "", op)
+				found = (op !~ /[ \t]/ && op ~ /_lib\/require-bash4\.sh["\047]?$/)
+			}
 			exit
 		}
 		END { exit !found }
@@ -182,7 +199,12 @@ _b4_unquote() {
 	# An ANSI-C string, $'...', takes backslash escapes, so `\'` inside it does
 	# not end it: treated as a plain single-quoted span it ended early and
 	# blanked the code after it, hiding a feature there (CR on #2709).
-	awk -v blankdq="${1:-0}" '{
+	# A line holding a command substitution, $( or a backquote, is passed
+	# through untouched: quotes nest inside it (`x="$(echo "a'")"`), and a
+	# per-line tracker that misreads them blanks real code after it. Untouched
+	# is the fail-closed choice: such a line can only flag more (CR on #2709).
+	awk -v blankdq="${1:-0}" 'index($0, "$(") || index($0, "`") { print; next }
+	{
 		out = ""; n = length($0); i = 1; sq = 0; dq = 0; ansi = 0
 		while (i <= n) {
 			c = substr($0, i, 1)

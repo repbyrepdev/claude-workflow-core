@@ -766,3 +766,24 @@ STUB
 	fi
 	grep -qx '0 1 \* \* \* other-job' "$CRONTAB_FILE" || return 1
 }
+
+@test "#2709: a job someone put right after the tag line is kept" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	# A tag with no baseline line under it, then an unrelated job.
+	printf '%s\n' '# claude-workflow-core bats baseline (#2642)' '30 2 * * * unrelated-job' >"$CRONTAB_FILE"
+	_sched --uninstall
+	[ "$status" -eq 0 ] || return 1
+	grep -qx '30 2 \* \* \* unrelated-job' "$CRONTAB_FILE" || {
+		echo "--uninstall deleted the job after the tag: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	printf '%s\n' '# claude-workflow-core bats baseline (#2642)' '30 2 * * * unrelated-job' >"$CRONTAB_FILE"
+	_sched --install
+	[ "$status" -eq 0 ] || return 1
+	grep -qx '30 2 \* \* \* unrelated-job' "$CRONTAB_FILE" || {
+		echo "--install deleted the job after the tag: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+}

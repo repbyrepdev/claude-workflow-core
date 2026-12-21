@@ -467,6 +467,15 @@ teardown() {
 	# (CR on #2709), so the missing second shell is visible.
 	case "$seen" in
 	*" "*" "*) ;;
-	*) echo "# only one bash major here ($seen): the other shell's row was not checked" >&3 ;;
+	*)
+		# scripts/test.sh shows TAP notes only for failing suites, so a run
+		# that must prove both shells says so with CI_REQUIRE_DUAL_BASH=1
+		# (CR on #2709).
+		echo "# only one bash major here ($seen): the other shell's row was not checked" >&3
+		if [ "${CI_REQUIRE_DUAL_BASH:-0}" = 1 ]; then
+			echo "CI_REQUIRE_DUAL_BASH=1, but only one bash major was found:$seen"
+			return 1
+		fi
+		;;
 	esac
 }
