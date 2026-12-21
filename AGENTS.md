@@ -253,3 +253,14 @@ exits non-zero with "needs bash 4+ … brew install bash". The gates refuse a
 declaration without that guard, and a guard without the declaration does
 not allow bash 4. The per-feature `# bash4-waiver: <key> <reason>` stays for
 a single guarded use that has a 3.2 fallback.
+
+The weekly baseline proves it by running (#2645 item 4). The scheduler that
+`scripts/install-bats-baseline-scheduler.sh --install` writes runs the whole
+suite twice, through `scripts/test.sh --baseline --shell`: under `/bin/bash`
+(3.2) and under Homebrew's bash. Every row of `.claude/logs/bats-run.jsonl`
+records the bash it ran under (`shell`, `shell_major`), and the push gate's
+7-day baseline arm (`_lib/bats-baseline.sh`) counts a file only when the
+latest bash-3.2 row AND the latest modern-bash row at its content both
+passed: one shell's pass can never mask the other's failure. Bats does not
+run in GitHub Actions (owner decision, #2642), so this local run is the
+backstop.

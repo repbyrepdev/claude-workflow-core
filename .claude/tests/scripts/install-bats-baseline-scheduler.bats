@@ -680,3 +680,55 @@ STUB
 		return 1
 	}
 }
+
+@test "#2645: the scheduled job runs the suite under bash 3.2 AND a modern bash, through --shell" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	_sched --install
+	[ "$status" -eq 0 ] || {
+		echo "--install failed: $output"
+		return 1
+	}
+	grep -qF -- 'scripts/test.sh --baseline --shell /bin/bash;' "$CRONTAB_FILE" || {
+		echo "no bash 3.2 run in the cron entry: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	grep -qF -- 'scripts/test.sh --baseline --shell /opt/example/bin/bash;' "$CRONTAB_FILE" || {
+		echo "no modern-bash run in the cron entry: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	# Both runs, and their output, sit inside the cd and the log redirect.
+	grep -qF -- "&& { TEST_SH_FULL_OK=1" "$CRONTAB_FILE" || {
+		echo "the two runs are not grouped after the cd: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	# --full is not a scripts/test.sh flag; the old job died on it.
+	if grep -qF -- '--full' "$CRONTAB_FILE"; then
+		echo "the job still passes --full: $(cat "$CRONTAB_FILE")"
+		return 1
+	fi
+}
+
+@test "#2645: --install refuses when no bash 4+ can be found" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=""
+	export SCHED_BASH_CANDIDATES=/nonexistent/bash
+	_sched --install
+	[ "$status" -eq 2 ] || {
+		echo "--install with no modern bash returned $status, expected 2: $output"
+		return 1
+	}
+	case "$output" in
+	*"no bash 4+ found"*) ;;
+	*)
+		echo "the refusal does not say why: $output"
+		return 1
+		;;
+	esac
+	[ ! -s "$CRONTAB_FILE" ] || {
+		echo "a one-shell job was installed anyway: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+}

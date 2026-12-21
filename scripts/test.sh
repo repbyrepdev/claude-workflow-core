@@ -306,7 +306,7 @@ if [ "$MODE" = "coverage" ]; then
 		while IFS= read -r sh; do
 			[ -z "$sh" ] && continue
 			# Normalize to relative path matching covers: declarations
-			if printf '%s\n' "$COVERED_PATHS" | grep -qxF "$sh"; then
+			if grep -qxF "$sh" <<<"$COVERED_PATHS"; then
 				covered=$((covered + 1))
 			else
 				uncovered=$((uncovered + 1))
@@ -439,6 +439,19 @@ _tested_files_json() {
 	printf '%s\n' "$entries"
 }
 
+# (#2645 item 4) The bash this run's tests ran under, recorded on every row
+# (shell, shell_major): bats runs under PATH's `bash`, which --shell has
+# pointed at TEST_BASH. The weekly baseline runs twice, under 3.2 and under a
+# modern bash, and _lib/bats-baseline.sh counts it only when both passed.
+RUN_SHELL=$(/usr/bin/env bash -c 'echo "${BASH_VERSION:-}"' 2>/dev/null || echo "")
+if [ -n "$SHELL_SHIM_DIR" ]; then
+	RUN_SHELL=$(PATH="$SHELL_SHIM_DIR:$PATH" /usr/bin/env bash -c 'echo "${BASH_VERSION:-}"' 2>/dev/null || echo "")
+fi
+RUN_SHELL_MAJOR=${RUN_SHELL%%.*}
+case "$RUN_SHELL_MAJOR" in
+"" | *[!0-9]*) RUN_SHELL_MAJOR=null ;;
+esac
+
 log_one() {
 	local file=$1 rc=$2 passed=$3 failed=$4 status
 	if [ "$rc" -eq 0 ] && [ "$passed" -gt 0 ]; then
@@ -463,7 +476,8 @@ log_one() {
 			--argjson passed "$passed" --argjson failed "$failed" \
 			--arg status "$status" --argjson tested_files "$tested_files" \
 			--argjson baseline "$BASELINE" \
-			'{ts: $ts, sha: $sha, file: $file, passed: $passed, failed: $failed, status: $status, tested_files: $tested_files, baseline: ($baseline == 1)}' \
+			--arg shell "$RUN_SHELL" --argjson shell_major "$RUN_SHELL_MAJOR" \
+			'{ts: $ts, sha: $sha, file: $file, passed: $passed, failed: $failed, status: $status, tested_files: $tested_files, baseline: ($baseline == 1), shell: (if $shell == "" then null else $shell end), shell_major: $shell_major}' \
 			>>"$LOG_FILE"
 		# v4.28-W3-C (#671): also record per-covered-file entries in the
 		# unified content-hash cache so other reviewers (Phase 1, CR,
@@ -535,8 +549,10 @@ for f in "${FILES[@]}"; do
 	# keeps ONE verdict feeding the console line, the exit code and the JSONL
 	# entry, so they cannot disagree. (No suite in .claude/tests has zero
 	# @test, so this only ever fires on a broken harness.)
-	if [ "$rc" -eq 0 ] && [ "$passed" -eq 0 ]; then
-		rc=66
+	# Newer bats exits 1 by itself for a file with no tests; the note is
+	# added either way, so the reason reaches the operator.
+	if [ "$passed" -eq 0 ] && [ "$failed" -eq 0 ]; then
+		[ "$rc" -ne 0 ] || rc=66
 		out="${out}
 # no tests executed — refusing to report this file as passing"
 	fi
