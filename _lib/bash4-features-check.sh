@@ -120,6 +120,36 @@ bash4_features_unsafe_shebang() {
 	[ "${1:-}" = "/bin/bash" ]
 }
 
+# _b4_unquote <blank-double-quotes: 0|1> < body — the body with quoted text
+# blanked (quote characters kept, so columns line up) and any `#` comment
+# that starts a word outside quotes cut off (#2645). Single-quoted text is
+# always blanked; double-quoted text only with 1. A backslash escapes the next
+# character outside single quotes. Quote state resets at each line end.
+_b4_unquote() {
+	awk -v blankdq="${1:-0}" '{
+		out = ""; n = length($0); i = 1; sq = 0; dq = 0
+		while (i <= n) {
+			c = substr($0, i, 1)
+			if (sq) {
+				if (c == "\047") { sq = 0; out = out c } else out = out " "
+				i++; continue
+			}
+			if (c == "\\" && i < n) {
+				out = out ((dq && blankdq) ? "  " : substr($0, i, 2)); i += 2; continue
+			}
+			if (dq) {
+				if (c == "\"") { dq = 0; out = out c } else out = out (blankdq ? " " : c)
+				i++; continue
+			}
+			if (c == "\047") { sq = 1; out = out c; i++; continue }
+			if (c == "\"") { dq = 1; out = out c; i++; continue }
+			if (c == "#" && (i == 1 || index(" \t;&|(", substr($0, i - 1, 1)) > 0)) break
+			out = out c; i++
+		}
+		print out
+	}'
+}
+
 # _b4_hit <body> <regex> — grep -Eq wrapper that separates "no match" from
 # "grep itself failed" (rc >= 2: bad regex, missing binary, signal). A tool
 # failure must not read as a clean bill (#2645 r1 silent-failure): it sets
@@ -201,6 +231,18 @@ bash4_features_check_content() {
 		echo "BLOCK: $display — comment-strip failed (sed); failing closed" >&2
 		return 1
 	fi
+	# Quote-aware views of $body (#2645): text inside quotes is not code, and
+	# neither is a TRAILING comment. body_lit blanks single-quoted text, where
+	# nothing expands, for the expansion detectors (${v@Q}, ${a[-1]},
+	# ${v^^}); body_code also blanks double-quoted text, for the ;& / ;;&
+	# terminators, which are never expansions. Both cut a `#` comment that
+	# starts a word outside quotes. Quote state is per line, so an apostrophe
+	# in a heredoc line cannot blank the lines after it.
+	local body_lit body_code
+	if ! body_lit=$(_b4_unquote 0 <<<"$body") || ! body_code=$(_b4_unquote 1 <<<"$body"); then
+		echo "BLOCK: $display — quote-strip failed (awk); failing closed" >&2
+		return 1
+	fi
 	# Builtin-keyword rules share the $_B4_PRE boundary prefix (defined
 	# above) instead of line-start only (#2645): real code writes
 	# `f() { declare -n ref=$1; }`, `x) mapfile -d ...`, and single-line
@@ -234,7 +276,7 @@ bash4_features_check_content() {
 	# Case transforms ${var^^} ${var,,} etc. (bash 4.0). The optional
 	# `(\[[^]]+\])?` catches array-element forms like ${arr[0]^^} or
 	# ${arr[$i],,} (v4.24-Q2 #608 CR finding).
-	if _b4_hit "$body" '\$\{[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]+\])?(\^\^|,,|\^|,)[^}]*\}' && ! _b4_waived "$content" case-transform; then
+	if _b4_hit "$body_lit" '\$\{[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]+\])?(\^\^|,,|\^|,)[^}]*\}' && ! _b4_waived "$content" case-transform; then
 		findings="${findings:+$findings
 }  - \${var^^}/\${var,,} case transforms (bash 4.0)"
 	fi
@@ -260,7 +302,7 @@ bash4_features_check_content() {
 	# were missed by the old leading-space requirement). `[^;&]` before the
 	# alternation keeps the `;&` tail inside `;;&` from double-matching and
 	# keeps `cmd; & sleep` (legal 3.2) and `2>&1` unmatched.
-	if _b4_hit "$body" '(^|[^;&])(;;&|;&)([[:space:]]|$)' && ! _b4_waived "$content" fallthrough; then
+	if _b4_hit "$body_code" '(^|[^;&])(;;&|;&)([[:space:]]|$)' && ! _b4_waived "$content" fallthrough; then
 		findings="${findings:+$findings
 }  - ;& / ;;& case fall-through terminators (bash 4.0 — PARSE error on 3.2)"
 	fi
@@ -284,12 +326,12 @@ bash4_features_check_content() {
 	fi
 	# Negative array subscripts ${arr[-1]} / ${#arr[-1]} (bash 4.3). `:-`
 	# default-expansion never matches — the `[` is required before the `-`.
-	if _b4_hit "$body" '\$\{[#!]?[a-zA-Z_][a-zA-Z0-9_]*\[[[:space:]]*-[0-9]' && ! _b4_waived "$content" neg-subscript; then
+	if _b4_hit "$body_lit" '\$\{[#!]?[a-zA-Z_][a-zA-Z0-9_]*\[[[:space:]]*-[0-9]' && ! _b4_waived "$content" neg-subscript; then
 		findings="${findings:+$findings
 }  - \${arr[-1]} negative array subscripts (bash 4.3)"
 	fi
 	# ${var@Q}-style parameter transformations (bash 4.4; U/u/L are 5.1).
-	if _b4_hit "$body" '\$\{[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]+\])?@[QEPAKakULu]\}' && ! _b4_waived "$content" param-transform; then
+	if _b4_hit "$body_lit" '\$\{[a-zA-Z_][a-zA-Z0-9_]*(\[[^]]+\])?@[QEPAKakULu]\}' && ! _b4_waived "$content" param-transform; then
 		findings="${findings:+$findings
 }  - \${var@Q} parameter transforms (bash 4.4+)"
 	fi

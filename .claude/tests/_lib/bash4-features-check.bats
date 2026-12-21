@@ -418,3 +418,108 @@ _big_body() {
 	[[ $output == *'declare -A'* ]] || return 1
 	[[ $output != *'detector errored'* ]]
 }
+
+# ---- quoted text and trailing comments are not code (#2645) ----------------
+#
+# Each of the six features the issue names flags in code, and none flags when
+# the same text sits in a string, a comment (whole-line or trailing), an email
+# address or a URL. The quoted forms used to flag: `;&` in any quotes, and
+# ${v@Q} / ${a[-1]} in single quotes, where nothing expands.
+
+_b4_feature_code() { # $1 = feature key → one line of code that uses it
+	case "$1" in
+	fallthrough) printf '%s' 'case $x in a) echo a ;& b) echo b ;; esac' ;;
+	fallthrough2) printf '%s' 'case $x in a) echo a ;;& b) echo b ;; esac' ;;
+	coproc) printf '%s' 'coproc cat' ;;
+	nameref) printf '%s' 'f() { local -n ref=$1; }' ;;
+	transform) printf '%s' 'echo "${v@Q}"' ;;
+	negsub) printf '%s' 'echo "${a[-1]}"' ;;
+	esac
+}
+
+@test "#2645: each named feature flags in code" {
+	local k
+	for k in fallthrough fallthrough2 coproc nameref transform negsub; do
+		run _chk "#!/bin/bash"$'\n'"$(_b4_feature_code "$k")"
+		[ "$status" -eq 1 ] || {
+			echo "$k in code did not flag: $output"
+			return 1
+		}
+	done
+}
+
+@test "#2645: none flags inside a string, double- or single-quoted" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "a string false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+echo "a ;& b"
+echo 'a ;;& b'
+echo "run coproc cat"
+msg='coproc x'
+echo "use local -n ref"
+echo 'declare -n x'
+echo 'value ${v@Q}'
+echo 'last ${a[-1]}'
+LINES
+}
+
+@test "#2645: none flags in a comment, whole-line or trailing" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "a comment false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+# use ;& to fall through
+# ;;& tests the next pattern
+# coproc is bash 4
+# local -n is bash 4.3
+# ${v@Q} quotes
+# ${a[-1]} is the last
+echo hi # ;& falls through
+true # ;;& too
+true # coproc cat
+true # local -n ref
+true # ${v@Q} and ${a[-1]}
+LINES
+}
+
+@test "#2645: none flags in an email address or a URL" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "an email or URL false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+echo "mail admin@Qhost.example"
+echo "${user}@Example.com"
+git config user.email t@n.example
+curl "https://h.example/p?a=1;&b=2"
+curl "https://h.example/p?a=1;& b=2"
+curl 'https://h.example/q?x=1;;& y=2'
+curl "https://h.example/x[-1]"
+curl "https://h.example/${v}@Q"
+curl "https://h.example/coproc"
+curl "https://h.example/local -n"
+LINES
+}
+
+@test "#2645: a feature next to a quoted string still flags" {
+	run _chk $'#!/bin/bash\necho "a b" ; case $x in a) echo a ;& b) echo b ;; esac'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/bin/bash\necho \'${v@Q}\' "${a[-1]}"'
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "negative array subscripts" || return 1
+}
