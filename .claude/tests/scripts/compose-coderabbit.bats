@@ -450,7 +450,7 @@ EOF
 		return 1
 	}
 	case "$output" in
-	*"include pattern(s) in path_filters: src/**"*allowlist*) ;;
+	*'include pattern(s) in path_filters: ["src/**"]'*allowlist*) ;;
 	*)
 		echo "the refusal did not name the include and the rule: $output"
 		return 1
@@ -502,4 +502,41 @@ EOF
 		echo "the opt-in key reached CodeRabbit's file: $(cat "$TMP/.coderabbit.yaml")"
 		return 1
 	}
+}
+
+@test "#2709: an empty include pattern in the base is refused" {
+	# "" has no leading "!", so it is an include; joined text hid it.
+	printf 'reviews:\n  path_filters:\n    - "!LICENSE"\n    - ""\n' >"$TMP/inc-base.yaml"
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/inc-base.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 2 ] || {
+		echo "an empty base include gave $status: $output"
+		return 1
+	}
+	case "$output" in
+	*'1 include pattern(s) in path_filters: [""]'*) ;;
+	*)
+		echo "the refusal did not show the empty pattern: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+@test "#2709: an empty include pattern in an overlay is refused without the opt-in, at either location" {
+	mkdir -p "$TMP/emptyhooks"
+	local loc
+	for loc in new old; do
+		if [ "$loc" = new ]; then
+			printf 'reviews:\n  path_filters:\n    - ""\n' >"$TMP/inc-overlay.yaml"
+		else
+			printf 'reviews:\n  auto_review:\n    path_filters:\n      - ""\n' >"$TMP/inc-overlay.yaml"
+		fi
+		run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+		[ "$status" -eq 2 ] || {
+			echo "an empty overlay include ($loc location) gave $status: $output"
+			return 1
+		}
+		[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+	done
 }

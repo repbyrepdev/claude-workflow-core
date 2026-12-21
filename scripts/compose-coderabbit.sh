@@ -111,16 +111,24 @@ yq -e 'tag == "!!map"' "$BASE" >/dev/null 2>&1 || {
 # `x-allowlist-intended: true`, which is stripped from the output, so
 # CodeRabbit never sees it. Both locations are checked: an old-location
 # reviews.auto_review.path_filters is moved to reviews.path_filters below.
-_CR_INCLUDES='[(.reviews.path_filters, .reviews.auto_review.path_filters) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("^!") | not)] | join(" ")'
+_CR_INCLUDES='[(.reviews.path_filters, .reviews.auto_review.path_filters) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("^!") | not)]'
+# _cr_includes <file> — sets _cr_n, how many include patterns it has (an
+# empty string counts: joined text would hide it, CR on #2709), and _cr_list,
+# them as a JSON list. Returns 1 when yq cannot read the file.
+_cr_includes() {
+	_cr_n=$(yq "$_CR_INCLUDES | length" "$1" 2>/dev/null) || return 1
+	case "$_cr_n" in '' | *[!0-9]*) return 1 ;; esac
+	_cr_list=$(yq -o=json -I=0 "$_CR_INCLUDES" "$1" 2>/dev/null) || return 1
+}
 _cr_allowlist_rule() {
 	echo "  CodeRabbit treats any include (an entry without a leading '!') as an allowlist: it then reviews only files that match an include, and exclusions always win (docs.coderabbit.ai/pr-reviews/which-files)." >&2
 }
-if ! _base_inc=$(yq "$_CR_INCLUDES" "$BASE" 2>/dev/null); then
+if ! _cr_includes "$BASE"; then
 	echo "compose-coderabbit: could not read path_filters in base $BASE" >&2
 	exit 2
 fi
-if [ -n "$_base_inc" ]; then
-	echo "compose-coderabbit: base $BASE has include pattern(s) in path_filters: $_base_inc" >&2
+if [ "$_cr_n" -gt 0 ]; then
+	echo "compose-coderabbit: base $BASE has $_cr_n include pattern(s) in path_filters: $_cr_list" >&2
 	_cr_allowlist_rule
 	echo "  The base must hold exclusions only. NOT composing." >&2
 	exit 2
@@ -168,14 +176,13 @@ if _overlay_usable; then
 		exit 2
 	fi
 	# #2708: an overlay include needs the explicit opt-in (see above).
-	if ! _ovl_inc=$(yq "$_CR_INCLUDES" "$OVERLAY" 2>"$yqerr"); then
-		echo "compose-coderabbit: could not read path_filters in overlay $OVERLAY:" >&2
-		cat "$yqerr" >&2
+	if ! _cr_includes "$OVERLAY"; then
+		echo "compose-coderabbit: could not read path_filters in overlay $OVERLAY" >&2
 		rm -f "$yqerr"
 		exit 2
 	fi
-	if [ -n "$_ovl_inc" ] && [ "$(yq '.["x-allowlist-intended"] == true' "$OVERLAY" 2>/dev/null)" != "true" ]; then
-		echo "compose-coderabbit: overlay $OVERLAY has include pattern(s) in path_filters: $_ovl_inc" >&2
+	if [ "$_cr_n" -gt 0 ] && [ "$(yq '.["x-allowlist-intended"] == true' "$OVERLAY" 2>/dev/null)" != "true" ]; then
+		echo "compose-coderabbit: overlay $OVERLAY has $_cr_n include pattern(s) in path_filters: $_cr_list" >&2
 		_cr_allowlist_rule
 		echo "  For an intended allowlist, set 'x-allowlist-intended: true' at the overlay's top level. NOT composing." >&2
 		rm -f "$yqerr"
