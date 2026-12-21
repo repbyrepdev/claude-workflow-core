@@ -78,6 +78,13 @@ set -euo pipefail
 #   scripts/hash-drift.sh --generate         # producer mode
 #   scripts/hash-drift.sh --verify           # consumer mode (default)
 #   scripts/hash-drift.sh --verify --gate    # commit/push gate (see above)
+#   scripts/hash-drift.sh --unchanged-copies < paths
+#       (#2706) Of the consumer paths on stdin, prints each one whose working
+#       copy is byte-identical to the release the consumer PINS, as
+#       "<consumer path><TAB><plugin path><TAB><version>": the lint gate skips
+#       those, since the plugin's own lint judged them. Exits 2, printing
+#       nothing, when that release's manifest cannot be found or read: no
+#       newest-release fallback, a copy is only ever matched against its pin.
 #   scripts/hash-drift.sh --verify --plugin-cache <path>
 #                                            # explicit cache dir
 #
@@ -97,6 +104,10 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--verify)
 		MODE="verify"
+		shift
+		;;
+	--unchanged-copies)
+		MODE="unchanged"
 		shift
 		;;
 	--gate)
@@ -824,6 +835,39 @@ _map_consumer_path() {
 	*) consumer_path="$1" ;;
 	esac
 }
+
+# (#2706) --unchanged-copies: see the usage above. Only the release the
+# consumer pins counts (BASELINE_SYNCED); the rows are checked against the
+# manifest size as the verify loop below checks them.
+if [ "$MODE" = unchanged ]; then
+	[ "$BASELINE_SYNCED" -eq 1 ] || {
+		echo "hash-drift: --unchanged-copies needs the manifest of the release this repo pins, and none was found" >&2
+		exit 2
+	}
+	_wanted=$'\n'$(cat)$'\n'
+	_rows=0
+	_out=""
+	while IFS=$'\t' read -r src_path src_hash; do
+		if [ -z "$src_path" ] || [ -z "$src_hash" ]; then
+			echo "hash-drift: malformed manifest row (empty path or hash)" >&2
+			exit 2
+		fi
+		_rows=$((_rows + 1))
+		_map_consumer_path "$src_path"
+		_in "$_wanted" "$consumer_path" || continue
+		[ -f "$consumer_path" ] || continue
+		local_hash=$(_hash_file "$consumer_path") || exit 2
+		[ "$local_hash" = "$src_hash" ] || continue
+		_out+="$consumer_path"$'\t'"$src_path"$'\t'"$BASELINE_VER"$'\n'
+	done < <(jq -r "$HASHES_QUERY" "$SOURCE_HASHES")
+	_size=$(jq "$HASHES_SIZE_QUERY" "$SOURCE_HASHES" 2>/dev/null) || _size=""
+	if [ -z "$_size" ] || [ "$_rows" -ne "$_size" ]; then
+		echo "hash-drift: read $_rows of ${_size:-?} manifest entries — refusing to name any copy unchanged" >&2
+		exit 2
+	fi
+	printf '%s' "$_out"
+	exit 0
+fi
 
 # (#2664) For the managed paths each source checks, one git call says which
 # exist in that content (*_PRESENT): an absent one is a deletion, not drift.

@@ -116,3 +116,23 @@ lint_log_verdict() {
 	[ -n "$ldetail" ] && echo "  $llinter: $ldetail" >&2
 	return 1
 }
+
+# (#2706) Of the repo-relative paths on stdin, prints the ones that are
+# unchanged copies of the plugin's own files, one "<path><TAB><plugin
+# path><TAB><version>" line each: byte-identical to the release this repo
+# pins, by that release's .claude/.source-hashes.json. The plugin's lint, with
+# the shellcheck it pins, judged them where they are written; a consumer
+# machine's newer shellcheck must not refuse them here. scripts/hash-drift.sh
+# does the matching, with the same path mapping and pin resolution as
+# --verify. Prints nothing in the plugin repo itself, and nothing when the
+# pinned release's manifest cannot be found or read: then every file is
+# linted as before.
+lint_plugin_copies() {
+	local root drift out
+	root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+	[ ! -f "$root/.claude-plugin/plugin.json" ] || return 0
+	drift="$(dirname "${BASH_SOURCE[0]}")/../scripts/hash-drift.sh"
+	[ -f "$drift" ] || return 0
+	out=$(cd "$root" && bash "$drift" --unchanged-copies 2>/dev/null) || return 0
+	[ -z "$out" ] || printf '%s\n' "$out"
+}
