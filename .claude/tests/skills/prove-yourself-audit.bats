@@ -897,3 +897,72 @@ _t1_lockdir() {
 		return 1
 	}
 }
+
+@test "#2677: concurrent record-fix calls on one finding-id consume its baseline exactly once" {
+	cd "$TEST_TMP" || return 1
+	_ensure_timeout_on_path
+	# The fixed retest takes a second, so every caller has read the baseline
+	# before any of them reaches the write: on unlocked code each one paired.
+	printf '#!/bin/bash\nif [ -f fixed ]; then sleep 1; exit 0; fi\necho "FLIPCHECK-FAILING-MARKER"\nexit 1\n' >check.sh
+	run "$SKILL" record-baseline --finding-id t1 --retest-cmd "bash check.sh"
+	[ "$status" -eq 0 ] || {
+		echo "baseline capture failed: $output"
+		return 1
+	}
+	touch fixed
+	local i n=4 paired=0 unpaired=0 refused=0 failed=0
+	for i in $(seq 1 "$n"); do
+		(
+			rc=0
+			"$SKILL" record-fix --finding-id t1 --finding-text "sample finding" \
+				--fix-summary "sample fix" --retest-cmd "bash check.sh" --retest-rc 0 \
+				--source phase1 --confidence 5 >"$TEST_TMP/rf.$i.out" 2>&1 || rc=$?
+			printf '%s\n' "$rc" >"$TEST_TMP/rf.$i.rc"
+		) &
+	done
+	wait
+	for i in $(seq 1 "$n"); do
+		if [ "$(cat "$TEST_TMP/rf.$i.rc")" != "0" ]; then
+			# A lock-contention refusal is not a lost record: count apart.
+			if grep -q 'could not lock finding-id' "$TEST_TMP/rf.$i.out"; then
+				refused=$((refused + 1))
+			else
+				failed=$((failed + 1))
+			fi
+			continue
+		fi
+		if grep -q 'before/after pair CONFIRMED' "$TEST_TMP/rf.$i.out"; then
+			paired=$((paired + 1))
+		elif grep -q 'consumed by a concurrent record-fix' "$TEST_TMP/rf.$i.out"; then
+			unpaired=$((unpaired + 1))
+		fi
+	done
+	[ "$failed" -eq 0 ] && [ "$refused" -eq 0 ] || {
+		echo "calls failed ($failed) or were refused for contention ($refused):"
+		cat "$TEST_TMP"/rf.*.out
+		return 1
+	}
+	[ "$paired" -eq 1 ] || {
+		echo "the one baseline paired $paired times across $n concurrent calls"
+		cat "$TEST_TMP"/rf.*.out
+		return 1
+	}
+	[ "$unpaired" -eq $((n - 1)) ] || {
+		echo "expected $((n - 1)) calls to record without the pair, saw $unpaired"
+		return 1
+	}
+	# Every call's record reached the ledger, and the stores still parse.
+	[ "$(jq -c 'select(.kind == "fix" and .finding_id == "t1")' .claude/audit/prove-yourself.jsonl | wc -l | tr -d ' ')" -eq "$n" ] || {
+		echo "the ledger lost a record: $(cat .claude/audit/prove-yourself.jsonl)"
+		return 1
+	}
+	jq -e . .claude/.session-state/prove-yourself/*.json >/dev/null || return 1
+	[ ! -f .claude/.session-state/prove-yourself-baselines/t1.json ] || {
+		echo "the baseline was not consumed"
+		return 1
+	}
+	[ -z "$(find .claude/.session-state/prove-yourself -name '*.lock' 2>/dev/null)" ] || {
+		echo "a lock was left behind"
+		return 1
+	}
+}
