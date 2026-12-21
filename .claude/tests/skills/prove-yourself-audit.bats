@@ -901,9 +901,21 @@ _t1_lockdir() {
 @test "#2677: concurrent record-fix calls on one finding-id consume its baseline exactly once" {
 	cd "$TEST_TMP" || return 1
 	_ensure_timeout_on_path
-	# The fixed retest takes a second, so every caller has read the baseline
-	# before any of them reaches the write: on unlocked code each one paired.
-	printf '#!/bin/bash\nif [ -f fixed ]; then sleep 1; exit 0; fi\necho "FLIPCHECK-FAILING-MARKER"\nexit 1\n' >check.sh
+	# A barrier in the fixed retest: each caller has read the baseline before
+	# its retest starts, and no retest finishes until all four have started,
+	# so every caller reads the baseline before any of them reaches the
+	# write — on unlocked code each one paired. A sleep could let a late
+	# caller start after the consumption (CR on #2709). Bounded: after 30s
+	# the retest passes anyway and leaves a marker the test reports.
+	printf '%s\n' '#!/bin/bash' 'if [ -f fixed ]; then' \
+		'	mkdir -p ready && : >"ready/$$"' \
+		'	for _ in $(seq 1 300); do' \
+		'		[ "$(ls ready | wc -l | tr -d " ")" -ge 4 ] && exit 0' \
+		'		sleep 0.1' \
+		'	done' \
+		'	: >barrier-timeout' \
+		'	exit 0' \
+		'fi' 'echo "FLIPCHECK-FAILING-MARKER"' 'exit 1' >check.sh
 	run "$SKILL" record-baseline --finding-id t1 --retest-cmd "bash check.sh"
 	[ "$status" -eq 0 ] || {
 		echo "baseline capture failed: $output"
@@ -937,6 +949,10 @@ _t1_lockdir() {
 			unpaired=$((unpaired + 1))
 		fi
 	done
+	[ ! -e barrier-timeout ] || {
+		echo "the barrier timed out: fewer than $n callers reached the retest within 30s"
+		return 1
+	}
 	[ "$failed" -eq 0 ] && [ "$refused" -eq 0 ] || {
 		echo "calls failed ($failed) or were refused for contention ($refused):"
 		cat "$TEST_TMP"/rf.*.out
@@ -965,4 +981,91 @@ _t1_lockdir() {
 		echo "a lock was left behind"
 		return 1
 	}
+}
+
+# ---- (CR on #2709) the lock's reclamation is serialized and bounded --------
+
+@test "#2709: a dead holder's lock is not reclaimed while another waiter holds the reclaim mutex" {
+	cd "$TEST_TMP" || return 1
+	local lockdir dead
+	lockdir=$(_t1_lockdir)
+	sh -c 'exit 0' &
+	dead=$!
+	wait "$dead" || true
+	mkdir -p "$lockdir" "$lockdir.reclaim" || return 1
+	printf '%s\n' "$dead" >"$lockdir/pid"
+	# Another waiter is mid-reclaim: only it may remove the lock.
+	export PROVE_LOCK_TRIES=40
+	_record_fix "true" 0
+	[ "$status" -ne 0 ] || {
+		echo "record-fix removed a lock another waiter was reclaiming: $output"
+		return 1
+	}
+	case "$output" in
+	*"could not lock finding-id t1"*) ;;
+	*)
+		echo "the refusal does not say why: $output"
+		return 1
+		;;
+	esac
+	[ "$(cat "$lockdir/pid")" = "$dead" ] || {
+		echo "the lock under reclamation was touched"
+		return 1
+	}
+}
+
+@test "#2709: a reclaim mutex left by a killed reclaimer is recovered after a minute" {
+	cd "$TEST_TMP" || return 1
+	local lockdir dead
+	lockdir=$(_t1_lockdir)
+	sh -c 'exit 0' &
+	dead=$!
+	wait "$dead" || true
+	mkdir -p "$lockdir" "$lockdir.reclaim" || return 1
+	printf '%s\n' "$dead" >"$lockdir/pid"
+	touch -t 202001010000 "$lockdir.reclaim"
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || {
+		echo "a stale reclaim mutex kept record-fix out: $output"
+		return 1
+	}
+	case "$output" in
+	*"reclaiming the lock of a record-fix that is gone (pid $dead)"*) ;;
+	*)
+		echo "the dead holder's lock was not reclaimed: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$lockdir" ] && [ ! -e "$lockdir.reclaim" ] || {
+		echo "a lock or mutex was left behind"
+		return 1
+	}
+}
+
+@test "#2709: a lock that cannot be removed ends in a refusal, not a spin" {
+	cd "$TEST_TMP" || return 1
+	_ensure_timeout_on_path
+	local lockdir dead
+	lockdir=$(_t1_lockdir)
+	sh -c 'exit 0' &
+	dead=$!
+	wait "$dead" || true
+	mkdir -p "$lockdir" || return 1
+	printf '%s\n' "$dead" >"$lockdir/pid"
+	# Something else in the lockdir: rmdir fails, so reclaiming fails.
+	: >"$lockdir/stray"
+	run timeout 20 env PROVE_LOCK_TRIES=40 "$SKILL" record-fix --finding-id t1 \
+		--finding-text "sample finding" --fix-summary "sample fix" \
+		--retest-cmd "true" --retest-rc 0 --source phase1 --confidence 5
+	[ "$status" -eq 1 ] || {
+		echo "an unremovable lock returned $status, expected a refusal (1); 124 is the spin: $output"
+		return 1
+	}
+	case "$output" in
+	*"could not lock finding-id t1"*) ;;
+	*)
+		echo "the refusal does not say why: $output"
+		return 1
+		;;
+	esac
 }

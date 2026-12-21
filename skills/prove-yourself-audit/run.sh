@@ -306,55 +306,91 @@ _state_file_for_finding() {
 # the caller refuses to write. record-fix must not silently break the
 # single-use baseline contract by writing unlocked.
 _PROVE_LOCK_HELD=""
+_PROVE_LOCK_TOKEN=""
 _prove_lock_dir() { # $1 = finding-id
 	local sf base
 	sf=$(_state_file_for_finding "$1") || return 1
 	base=${sf##*/}
 	printf '%s/.%s.lock\n' "$STATE_DIR" "${base%.json}"
 }
+# Removes lockdir $1 only if its pid file still holds $2, the token a waiter
+# saw for a holder that is gone ("" for no owner written). Every removal of
+# someone else's lock happens here, under the reclaim mutex $1.reclaim, so
+# one waiter at a time removes: a lock is never removed while another
+# reclaimer is between its re-read and its rm, and a lockdir that exists
+# cannot be retaken by anyone, so a token re-read under the mutex is still
+# the one the removal removes (CR on #2709). A mutex left by a reclaimer that
+# was killed is removed once it is a minute old. rc 0 when the lock is gone.
+_prove_reclaim() { # $1 = lockdir, $2 = token observed for the gone holder
+	local lockdir=$1 seen=$2 cur rc=1
+	if ! mkdir "$lockdir.reclaim" 2>/dev/null; then
+		if [ -n "$(find "$lockdir.reclaim" -maxdepth 0 -type d -mmin +1 2>/dev/null)" ]; then
+			echo "record-fix: removing a reclaim mutex older than a minute: $lockdir.reclaim" >&2
+			rmdir "$lockdir.reclaim" 2>/dev/null || true
+		fi
+		return 1
+	fi
+	cur=$(cat "$lockdir/pid" 2>/dev/null || true)
+	if [ ! -d "$lockdir" ]; then
+		rc=0
+	elif [ "$cur" = "$seen" ]; then
+		rm -f "$lockdir/pid"
+		rmdir "$lockdir" 2>/dev/null && rc=0
+	fi
+	rmdir "$lockdir.reclaim" 2>/dev/null || true
+	return "$rc"
+}
 _prove_lock() { # $1 = finding-id
-	local lockdir tries=0 holder cur
+	local lockdir tries=0 budget=${PROVE_LOCK_TRIES:-3000} holder pid
+	[[ $budget =~ ^[1-9][0-9]*$ ]] || budget=3000
 	lockdir=$(_prove_lock_dir "$1") || return 1
 	mkdir -p "$STATE_DIR" || return 1
+	# pid, then a per-acquisition nonce: a reused pid is a new token.
+	_PROVE_LOCK_TOKEN="$$:$(date +%s):$RANDOM"
 	while ! mkdir "$lockdir" 2>/dev/null; do
+		# Every pass counts, a failed reclaim included (CR on #2709): a lock
+		# that cannot be removed ends in the refusal below, never a spin.
 		tries=$((tries + 1))
-		holder=$(cat "$lockdir/pid" 2>/dev/null || true)
-		if [[ $holder =~ ^[0-9]+$ ]] && ! kill -0 "$holder" 2>/dev/null; then
-			# Re-read just before removing: only the dead holder's lock is
-			# reclaimed, never one a faster waiter has just taken.
-			cur=$(cat "$lockdir/pid" 2>/dev/null || true)
-			if [ "$cur" = "$holder" ]; then
-				echo "record-fix: reclaiming the lock of a record-fix that is gone (pid $holder): $lockdir" >&2
-				rm -f "$lockdir/pid"
-				rmdir "$lockdir" 2>/dev/null || true
-			fi
-			continue
-		fi
-		if [ -z "$holder" ] && [ -n "$(find "$lockdir" -maxdepth 0 -type d -mmin +1 2>/dev/null)" ]; then
-			echo "record-fix: reclaiming a lock with no owner for over a minute: $lockdir" >&2
-			rmdir "$lockdir" 2>/dev/null || true
-			continue
-		fi
-		if [ "$tries" -ge 3000 ]; then
-			echo "error: record-fix could not lock finding-id $1 within 30s ($lockdir, held by pid ${holder:-unknown}) — refusing to write unlocked, since a concurrent record-fix could consume one baseline twice (#2656)" >&2
+		if [ "$tries" -gt "$budget" ]; then
+			echo "error: record-fix could not lock finding-id $1 ($lockdir, held by ${holder:-an unknown owner}) — refusing to write unlocked, since a concurrent record-fix could consume one baseline twice (#2656)" >&2
 			return 1
+		fi
+		holder=$(cat "$lockdir/pid" 2>/dev/null || true)
+		pid=${holder%%:*}
+		if [[ $pid =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+			if _prove_reclaim "$lockdir" "$holder"; then
+				echo "record-fix: reclaiming the lock of a record-fix that is gone (pid $pid): $lockdir" >&2
+				continue
+			fi
+		elif [ -z "$holder" ] && [ -n "$(find "$lockdir" -maxdepth 0 -type d -mmin +1 2>/dev/null)" ]; then
+			if _prove_reclaim "$lockdir" ""; then
+				echo "record-fix: reclaiming a lock with no owner for over a minute: $lockdir" >&2
+				continue
+			fi
 		fi
 		sleep 0.01
 	done
-	if ! printf '%s\n' "$$" >"$lockdir/pid"; then
+	if ! printf '%s\n' "$_PROVE_LOCK_TOKEN" >"$lockdir/pid"; then
+		rm -f "$lockdir/pid"
 		rmdir "$lockdir" 2>/dev/null || true
-		echo "error: record-fix could not write its pid into $lockdir — refusing to write unlocked (#2656)" >&2
+		echo "error: record-fix could not write its token into $lockdir — refusing to write unlocked (#2656)" >&2
 		return 1
 	fi
 	_PROVE_LOCK_HELD=$lockdir
 }
-# Idempotent and owner-checked: it releases only the lock this process
-# took, so a second call, or one from a process that never locked, is a
-# no-op.
+# Idempotent and owner-checked: it removes the lock only while the pid file
+# still holds this acquisition's token, so a second call, a process that
+# never locked, or one whose lock was taken over is a no-op.
 _prove_unlock() {
 	[ -n "$_PROVE_LOCK_HELD" ] || return 0
-	rm -f "$_PROVE_LOCK_HELD/pid"
-	rmdir "$_PROVE_LOCK_HELD" 2>/dev/null || true
+	local cur
+	cur=$(cat "$_PROVE_LOCK_HELD/pid" 2>/dev/null || true)
+	if [ "$cur" = "$_PROVE_LOCK_TOKEN" ]; then
+		rm -f "$_PROVE_LOCK_HELD/pid"
+		rmdir "$_PROVE_LOCK_HELD" 2>/dev/null || true
+	else
+		echo "record-fix: WARN: $_PROVE_LOCK_HELD no longer holds this process's token — left to its holder" >&2
+	fi
 	_PROVE_LOCK_HELD=""
 }
 
