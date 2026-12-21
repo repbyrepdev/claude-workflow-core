@@ -251,11 +251,14 @@ git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/**' 'config/**' 'sc
 
 If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. a reverse proxy must come up AFTER the auth service it fronts is healthy, or it serves 502s). The canonical order is the consumer's own restore order, for example a `STACKS=(auth proxy app-a app-b monitoring dashboards)` list in its restore script — iterate THAT list and skip anything not in `TOUCHED`.
 
-**v4.7.D (#411) — the consumer's post-merge hooks.** The merge then runs the consumer's own post-merge hooks, such as an image scan when a compose image changed. Each consumer decides what its hooks check and how they report; this skill only runs them, against the pre-merge SHA, and surfaces a non-zero exit.
+**v4.7.D (#411) — the consumer's post-merge hooks.** The merge then runs the consumer's own post-merge hooks: every executable `.claude/hooks/*-post-merge.sh`, such as an image scan when a compose image changed. Each consumer decides what its hooks check and how they report; this skill runs each one, in name order, against the pre-merge SHA, and reports any non-zero exit without blocking the merge. `run.sh` does the same.
 
 ```bash
-# A consumer's post-merge hook, if it ships one, given the pre-merge SHA:
-[ ! -x .claude/hooks/trivy-post-merge.sh ] || .claude/hooks/trivy-post-merge.sh "${MERGE_SHA}^"
+# Every consumer post-merge hook, given the pre-merge SHA:
+for h in .claude/hooks/*-post-merge.sh; do
+  [ -x "$h" ] || continue
+  "$h" "${MERGE_SHA}^" || echo "⚠ ${h##*/} exited $? — not blocking the merge" >&2
+done
 ```
 
 ```bash
