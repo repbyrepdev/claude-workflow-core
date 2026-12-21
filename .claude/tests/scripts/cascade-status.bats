@@ -236,3 +236,28 @@ YAML
 		;;
 	esac
 }
+
+@test "#2709: an unknown pin is not counted behind and starts no issue query" {
+	cd "$TEST_TMP/plugin" || return 1
+	run bash -c 'GH_STUB_PIN_org_alpha=missing GH_STUB_PIN_org_beta=2.0.0 scripts/cascade-status.sh --json 2>/dev/null'
+	[ "$status" -eq 0 ] || return 1
+	[ "$(jq -r '.[] | select(.name == "alpha") | .is_behind' <<<"$output")" = "false" ] || {
+		echo "an unknown pin was counted behind: $output"
+		return 1
+	}
+	run bash -c 'GH_STUB_PIN_org_alpha=missing GH_STUB_PIN_org_beta=2.0.0 scripts/cascade-status.sh 2>/dev/null'
+	case "$output" in
+	*"? (pin unknown)"*) ;;
+	*)
+		echo "the text output does not show the unknown pin as unknown: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"0 consumer(s) behind."*) ;;
+	*)
+		echo "the unknown pin was counted behind: $output"
+		return 1
+		;;
+	esac
+}

@@ -178,7 +178,9 @@ if [ -n "$BEHIND_VERSION" ]; then
 	filtered='[]'
 	while IFS=$'\t' read -r name pin; do
 		[ -n "$name" ] || continue
-		if [ "$pin" = "?" ]; then
+		# Unknown ("?") or not a version (a commit pin): whether it is behind
+		# cannot be told, so it is kept (CR on #2709).
+		if ! [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 			filtered=$(jq --arg n "$name" '. + [$n]' <<<"$filtered")
 			continue
 		fi

@@ -445,12 +445,14 @@ for ((i = 0; i < n; i++)); do
 			skipped_current=$((skipped_current + 1))
 			continue
 		fi
-		title="feat: refresh from plugin v$NEW_VER (was $was)"
 	else
 		was="unknown — $PLUGIN_PIN_REMOTE_WHY"
 		echo "[PIN-UNKNOWN] $name ($repo) — $PLUGIN_PIN_REMOTE_WHY"
-		title="feat: refresh from plugin v$NEW_VER (current pin unknown)"
 	fi
+	# A stable title, without the pin (CR on #2709): the open-issue match is
+	# on the title, so a pin in it opened a second issue whenever the pin moved
+	# or could not be read. The body says which pin the consumer had.
+	title="feat: refresh from plugin v$NEW_VER"
 
 	# Idempotency MUST be label-based to survive future title-format drift.
 	# Ensure the auto:plugin-release-cascade label exists in the consumer

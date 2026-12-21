@@ -146,7 +146,7 @@ case "$1" in
         # idempotency check doesn't false-match them.
         entries=""
         if [ -n "$existing_num" ]; then
-          entries="{\"number\":$existing_num,\"title\":\"${existing_title:-feat: refresh from plugin v1.2.3 (was v1.0.0)}\"}"
+          entries="{\"number\":$existing_num,\"title\":\"${existing_title:-feat: refresh from plugin v1.2.3}\"}"
         fi
         if [ -n "$prior_list" ]; then
           IFS=, read -ra arr <<<"$prior_list"
@@ -288,7 +288,7 @@ teardown() {
 	cd "$TEST_TMP/plugin" || return 1
 	# Stub: org/alpha already has open cascade issue #555 with matching title.
 	GH_STUB_EXISTING_org_alpha=555 \
-		GH_STUB_EXISTING_TITLE_org_alpha="feat: refresh from plugin v1.2.3 (was v1.0.0)" \
+		GH_STUB_EXISTING_TITLE_org_alpha="feat: refresh from plugin v1.2.3" \
 		run scripts/cascade-to-consumers.sh --consumer alpha
 	[ "$status" -eq 0 ]
 	[[ $output == *"[EXISTS] alpha"* ]] || return 1
@@ -434,7 +434,7 @@ YAML
 	# EXISTS path: title-match returns the existing issue. Dedup loop
 	# should NOT fire (we're already on the latest).
 	GH_STUB_EXISTING_org_alpha=555 \
-		GH_STUB_EXISTING_TITLE_org_alpha="feat: refresh from plugin v1.2.3 (was v1.0.0)" \
+		GH_STUB_EXISTING_TITLE_org_alpha="feat: refresh from plugin v1.2.3" \
 		GH_STUB_PRIOR_org_alpha="100" \
 		run scripts/cascade-to-consumers.sh --consumer alpha
 	[ "$status" -eq 0 ]
@@ -598,7 +598,7 @@ EOF
 	# consumers.yml carries no pin at all; alpha's default branch pins v1.1.0.
 	run env GH_STUB_PIN_org_alpha=1.1.0 scripts/cascade-to-consumers.sh --dry-run --version 1.2.3
 	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "[DRY-RUN] alpha (org/alpha) — would create: feat: refresh from plugin v1.2.3 (was v1.1.0)" || return 1
+	assert_output_contains "[DRY-RUN] alpha (org/alpha) — would create: feat: refresh from plugin v1.2.3" || return 1
 	assert_output_contains "[CURRENT] beta (org/beta) — pinned v1.2.3 matches v1.2.3" || return 1
 	run env GH_STUB_PIN_org_alpha=1.1.0 scripts/cascade-to-consumers.sh --consumer alpha --version 1.2.3
 	[ "$status" -eq 0 ] || return 1
@@ -615,7 +615,7 @@ EOF
 		run env "GH_STUB_PIN_org_alpha=$state" scripts/cascade-to-consumers.sh --dry-run --consumer alpha --version 1.2.3
 		[ "$status" -eq 0 ] || return 1
 		assert_output_contains "[PIN-UNKNOWN] alpha (org/alpha)" || return 1
-		assert_output_contains "would create: feat: refresh from plugin v1.2.3 (current pin unknown)" || return 1
+		assert_output_contains "would create: feat: refresh from plugin v1.2.3" || return 1
 		assert_output_lacks "(was v" || return 1
 	done
 	run env GH_STUB_PIN_org_alpha=missing scripts/cascade-to-consumers.sh --consumer alpha --version 1.2.3
@@ -624,4 +624,19 @@ EOF
 		echo "the issue body does not say the pin is unknown: $(cat "$GH_STUB_BODY_LOG")"
 		return 1
 	}
+}
+
+@test "#2709: a moved pin finds the open issue: the title carries no pin" {
+	cd "$TEST_TMP/plugin" || return 1
+	# alpha's open cascade issue was filed when its pin was 1.0.0; the pin is
+	# 1.1.0 now. The title is the same, so no second issue is opened.
+	run env GH_STUB_PIN_org_alpha=1.1.0 GH_STUB_EXISTING_org_alpha=42 \
+		GH_STUB_EXISTING_TITLE_org_alpha="feat: refresh from plugin v1.2.3" \
+		scripts/cascade-to-consumers.sh --consumer alpha --version 1.2.3
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "[EXISTS] alpha (org/alpha) — issue #42 already open" || return 1
+	if grep -q 'issue create' "$GH_STUB_LOG"; then
+		echo "a second issue was opened: $(cat "$GH_STUB_LOG")"
+		return 1
+	fi
 }

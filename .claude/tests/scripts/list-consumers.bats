@@ -254,3 +254,16 @@ YAML
 		;;
 	esac
 }
+
+@test "#2709: --behind keeps a consumer pinned to a commit: its age cannot be told" {
+	cd "$TEST_TMP" || return 1
+	run bash -c 'GH_STUB_PIN_org_alpha=2.0.0 GH_STUB_PIN_org_beta=fedcba9876543210fedcba9876543210fedcba98 scripts/list-consumers.sh --behind 1.0.0 2>/dev/null'
+	[ "$status" -eq 0 ] || return 1
+	case "$output" in
+	*"beta "*"fedcba9876543210fedcba9876543210fedcba98"*) ;;
+	*)
+		echo "--behind dropped the commit-pinned consumer: $output"
+		return 1
+		;;
+	esac
+}

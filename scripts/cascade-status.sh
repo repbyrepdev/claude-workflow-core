@@ -199,7 +199,9 @@ for ((i = 0; i < n; i++)); do
 	# filter + take first open — cascade-to-consumers.sh creates ONE
 	# per version per consumer so "any open" is the right semantic.
 	issue_num=""
-	if [ "$pinned" != "$current_ver" ]; then
+	# An unknown pin ("?") is neither behind nor current: no issue query, and
+	# it is not counted behind (CR on #2709); its detection failure stands.
+	if [ "$pinned" != "?" ] && [ "$pinned" != "$current_ver" ]; then
 		if ! issue_num=$(gh issue list --repo "$repo" \
 			--state open \
 			--label auto:plugin-release-cascade \
@@ -214,7 +216,7 @@ for ((i = 0; i < n; i++)); do
 
 	if ! status_json=$(jq --arg n "$name" --arg r "$repo" --arg p "$pinned" \
 		--arg c "$current_ver" --arg i "$issue_num" \
-		'. + [{name:$n, repo:$r, pinned:$p, current:$c, is_behind:($p != $c), open_cascade_issue:$i}]' \
+		'. + [{name:$n, repo:$r, pinned:$p, current:$c, is_behind:($p != "?" and $p != $c), open_cascade_issue:$i}]' \
 		<<<"$status_json" 2>"$yq_err"); then
 		echo "cascade-status: jq failed appending status for consumer[$i]:" >&2
 		cat "$yq_err" >&2
@@ -255,7 +257,7 @@ text)
 	echo
 	printf '%-28s %-12s %-44s %s\n' "name" "pinned" "repo" "open-cascade"
 	printf '%-28s %-12s %-44s %s\n' "----" "------" "----" "------------"
-	jq -r '.[] | [.name, .pinned, .repo, (if .is_behind then (if .open_cascade_issue == "" then "(no open issue — run cascade)" elif .open_cascade_issue == "?" then "?" else "#" + .open_cascade_issue end) else "current" end)] | @tsv' <<<"$status_json" |
+	jq -r '.[] | [.name, .pinned, .repo, (if .pinned == "?" then "? (pin unknown)" elif .is_behind then (if .open_cascade_issue == "" then "(no open issue — run cascade)" elif .open_cascade_issue == "?" then "?" else "#" + .open_cascade_issue end) else "current" end)] | @tsv' <<<"$status_json" |
 		while IFS=$'\t' read -r name pinned repo state; do
 			printf '%-28s %-12s %-44s %s\n' "$name" "$pinned" "$repo" "$state"
 		done
