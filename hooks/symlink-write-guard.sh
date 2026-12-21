@@ -62,8 +62,10 @@ set -uo pipefail
 #      counts, and so does `<repo>/link/../bin/x` with the link's target in
 #      a directory next to such a bin/. A glob (`*`, `?`, `[...]`) is
 #      expanded as the shell expands it and every match is judged: with
-#      links/tool -> /usr/bin/tool, `> links/*` counts. Installing a tool is
-#      a job for a package manager, not a redirect.
+#      links/tool -> /usr/bin/tool, `> links/*` counts. An empty or relative
+#      PATH entry names a PATH directory in every directory the command may
+#      be in: where the call starts, and each directory it cd's to. Installing
+#      a tool is a job for a package manager, not a redirect.
 #   A file-tool path containing a newline is refused outright: it cannot be
 #   checked as one path. So is a command target that holds a QUOTED wildcard
 #   character next to an unquoted one or an expansion (`'links[ab]'/*`):
@@ -83,7 +85,9 @@ set -uo pipefail
 # write would leave the guard unusable, so Rule B judges that target by its
 # literal directory alone (`> links/$name`, with links/tool -> /usr/bin/tool,
 # passes); Rule B does not expand a brace either, and takes a recursive `**`
-# one level deep. cp/mv/install/ln/`sed -i` and writes inside scripts are not
+# one level deep. An empty or relative PATH entry is resolved against the
+# start directory and every cd target the hook can follow, not against a cd
+# it cannot resolve (`cd "$X"`). cp/mv/install/ln/`sed -i` and writes inside scripts are not
 # parsed (see the lib). A command that leaves a quote, substitution or
 # heredoc unterminated is checked through every word that names a protected
 # dir.
@@ -569,37 +573,71 @@ _leaf_dest() { # $1 = a path that is a symlink
 	printf '%s' "$p"
 }
 
-# The physical PATH dirs, newline-framed, resolved once per run as Rule B
-# always resolved them: each check used to fork once per entry, and a glob
-# can call for a check per directory it matches.
+# The physical PATH dirs, newline-framed, for Rule B. An ABSOLUTE entry is
+# resolved once per run. An EMPTY entry (`::`, or a leading or trailing `:`)
+# is the current directory and a RELATIVE one is searched from it, so they
+# are resolved against EVERY directory in BASES: the call's start directory
+# and each one the command may cd to. A write into any of them plants a
+# binary the shell can run before the command ends. Resolving them against
+# the start directory alone let `cd /elsewhere && printf x > bin/tool` with
+# `bin` on PATH through (#2705). Each base is resolved once, the first time a
+# check needs it, and kept: a glob that checks many directories still forks
+# once per entry and base, not once per check.
 _PATH_REAL=""
-_PATH_REAL_DONE=0
+_PATH_REL=""   # the empty and relative entries as written, one per line ("." for an empty one)
+_PATH_SPLIT=0  # 1 once PATH is split and its absolute entries resolved
+_PATH_NBASES=0 # how many of BASES the relative entries are resolved against
 _path_real() {
-	local d d_real rest
-	[ "$_PATH_REAL_DONE" = "0" ] || return 0
-	# Split PATH by hand, not with `for d in $PATH`: that drops a trailing empty
-	# entry and glob-expands the rest (and the old loop skipped every other
-	# empty entry itself). An EMPTY entry (`::`, or a leading or trailing `:`)
-	# is the current directory, and a relative one is searched from it, so both
-	# resolve against the tool's cwd; skipping them let a write into a directory
-	# the shell searches through (CR on consumer PR #1249).
-	rest="$PATH:"
-	while [ -n "$rest" ]; do
-		d=${rest%%:*}
-		rest=${rest#*:}
-		case "$d" in
-		/*) ;;
-		"") d=$CWD ;;
-		*) d="$CWD/$d" ;;
-		esac
-		# cd -P: a `..` in an entry is taken after its symlinks, as the shell
-		# searches it — `jump/../bin` with jump -> /opt/x/lib is /opt/x/bin, and
-		# a logical cd recorded <cwd>/bin instead (CR on #2679).
-		d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
-		_PATH_REAL="$_PATH_REAL$_nl$d_real"
-	done
-	_PATH_REAL="$_PATH_REAL$_nl"
-	_PATH_REAL_DONE=1
+	local d d_real rest b i=0
+	if [ "$_PATH_SPLIT" = "0" ]; then
+		# Split PATH by hand, not with `for d in $PATH`: that drops a trailing
+		# empty entry and glob-expands the rest (and the old loop skipped every
+		# other empty entry itself); skipping them let a write into a directory
+		# the shell searches through (CR on consumer PR #1249).
+		rest="$PATH:"
+		while [ -n "$rest" ]; do
+			d=${rest%%:*}
+			rest=${rest#*:}
+			case "$d" in
+			/*)
+				# cd -P: a `..` in an entry is taken after its symlinks, as the
+				# shell searches it — `jump/../bin` with jump -> /opt/x/lib is
+				# /opt/x/bin, and a logical cd recorded <cwd>/bin instead (CR on
+				# #2679).
+				d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
+				_PATH_REAL="$_PATH_REAL$_nl$d_real"
+				;;
+			"") _PATH_REL="$_PATH_REL$_nl." ;;
+			*) _PATH_REL="$_PATH_REL$_nl$d" ;;
+			esac
+		done
+		_PATH_SPLIT=1
+	fi
+	# BASES only grows, by appending: resolve the bases added since last time.
+	[ "$_PATH_NBASES" -lt "$_NBASES" ] || return 0
+	if [ -n "$_PATH_REL" ]; then
+		while IFS= read -r b; do
+			[ -n "$b" ] || continue
+			i=$((i + 1))
+			[ "$i" -gt "$_PATH_NBASES" ] || continue
+			while IFS= read -r d; do
+				[ -n "$d" ] || continue
+				# Joined without doubling a `/` base: `//` may name a different
+				# root, and `pwd -P` keeps it.
+				case "$d" in
+				.) d=$b ;;
+				*) d="${b%/}/$d" ;;
+				esac
+				d_real=$(cd -P "$d" 2>/dev/null && pwd -P) || continue
+				_PATH_REAL="$_PATH_REAL$_nl$d_real"
+			done <<R_EOF
+$_PATH_REL
+R_EOF
+		done <<B_EOF
+$BASES
+B_EOF
+	fi
+	_PATH_NBASES=$_NBASES
 }
 
 _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
@@ -630,7 +668,7 @@ _check_rule_b() { # $1 = path as written, $2 = absolute normalised candidate
 	/tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) return 0 ;;
 	esac
 	_path_real
-	case "$_PATH_REAL" in
+	case "$_PATH_REAL$_nl" in
 	*"$_nl$t_real$_nl"*) _deny_path_dir "$1" "$t_real" "$via" ;;
 	esac
 }

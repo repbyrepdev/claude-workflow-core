@@ -146,7 +146,7 @@
     "hooks/skip-env-approval-spend.sh": "9ea8d0ce62ad62e5c0fc1058c879a3338887434204f21a1ddb16059d89791283",
     "hooks/stale-state-gate.sh": "28ba5ba31cf8dd57d8d3f11387da86f315516db5ae0bdcce4523db3b8a8f1183",
     "hooks/stop-uncommitted-changes.sh": "3a783d444afa6e7a8531f142df0fc6783c524a841213df6cb81cd4a62cdc0fcd",
-    "hooks/symlink-write-guard.sh": "4cef93bf6f131ee16d7bb4587ba4c5b1b7dc4fd2b17858c89bfcfe3b88984861",
+    "hooks/symlink-write-guard.sh": "a126287dc658bb23feb7b7f0484f4600a05ae5176ed37c575bfd215360f54136",
     "hooks/task-queue-track.sh": "377cb739a4d9beb106eea26d914618124921cb44f2092ed098957c2c885cbaca",
     "hooks/teleport-stop-advisory.sh": "fab60eb08c5c1dc33747ca1576c4263f799a71c75f156d2afdae13318e0975b0",
     "hooks/test-sh-scope-nudge.sh": "dc7200486efb094b61a34394bc520017b5f4db1f6234ae4dc29132fbabf36fc7",
