@@ -249,7 +249,7 @@ TOUCHED=$(git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/*/compose
 git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/**' 'config/**' 'scripts/maintain.sh' 'scripts/restore.sh'
 ```
 
-If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. SWAG must come up AFTER authelia is healthy, or it serves 502s). The canonical order is restore.sh Step 5's `STACKS=(authelia swag aiostreams stremthru prowlarr nzbhydra2 byparr dispatcharr loki prometheus prometheus-exporters grafana homepage uptime-kuma dozzle docker-event-monitor logporter)` — iterate THAT list and skip anything not in `TOUCHED`.
+If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. a reverse proxy must come up AFTER the auth service it fronts is healthy, or it serves 502s). The canonical order is the consumer's own restore order, for example a `STACKS=(auth proxy app-a app-b monitoring dashboards)` list in its restore script — iterate THAT list and skip anything not in `TOUCHED`.
 
 **v4.7.D (#411) — the consumer's post-merge hooks.** The merge then runs the consumer's own post-merge hooks, such as an image scan when a compose image changed. Each consumer decides what its hooks check and how they report; this skill only runs them, against the pre-merge SHA, and surfaces a non-zero exit.
 
@@ -263,8 +263,8 @@ If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't
 docker ps --format '{{.Names}} {{.Image}} {{.Status}}' | sort > /tmp/pre-deploy-ps.txt
 docker stats --no-stream --format "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" | sort > /tmp/pre-deploy-stats.txt
 
-# Dependency-ordered recreate — authoritative order from restore.sh Step 5
-DEPLOY_ORDER=(authelia swag aiostreams stremthru prowlarr nzbhydra2 byparr dispatcharr loki prometheus prometheus-exporters grafana homepage uptime-kuma dozzle docker-event-monitor logporter)
+# Dependency-ordered recreate — the consumer's own restore order (an example)
+DEPLOY_ORDER=(auth proxy app-a app-b monitoring dashboards)
 for s in "${DEPLOY_ORDER[@]}"; do
   # Skip stacks not touched by this merge
   grep -qx "$s" <<<"$TOUCHED" || continue

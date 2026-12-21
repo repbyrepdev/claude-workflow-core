@@ -36,13 +36,13 @@ _write_valid_consumers() {
 	cat >"$TEST_TMP/.github/consumers.yml" <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
-    notes: "Homelab consumer"
+    contact: "@maintainer"
+    notes: "Example consumer"
 YAML
 }
 
@@ -53,12 +53,12 @@ _write_valid_consumers_block_scalar() {
 	cat >"$TEST_TMP/.github/consumers.yml" <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
+    contact: "@maintainer"
     notes: |
       Multi-line block-scalar notes
       with several lines of context.
@@ -265,13 +265,13 @@ YAML
 	cat >.github/consumers-other.yml <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
-    notes: "Homelab consumer"
+    contact: "@maintainer"
+    notes: "Example consumer"
 YAML
 	git add .github/consumers-other.yml
 	git commit -q -m "add other"
