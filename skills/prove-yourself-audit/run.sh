@@ -293,6 +293,58 @@ _state_file_for_finding() {
 	printf '%s/%s-%s.json\n' "$STATE_DIR" "$slug" "$hash"
 }
 
+# (#2675) A per-finding-id exclusive lock, held by the kernel on a file
+# descriptor (_lib/fd-lock.sh): flock(1), else macOS/BSD lockf(1). The OS
+# releases it the moment its holder exits or is killed, even by SIGKILL, so
+# there is no stale lock to judge, and nothing to reclaim. The mkdir lock it
+# replaces judged staleness by pid and age, and that check-then-act left a
+# window in which two callers could both enter (CR on #2709). One finding-id
+# maps to one lock file, keyed like its state file:
+# $STATE_DIR/.<slug>-<hash>.lock (dot-named, so cmd_audit's *.json glob never
+# sees it). The file only carries the lock: it is never written or deleted.
+#
+# FAIL CLOSED: when the lock stays busy past PROVE_LOCK_TIMEOUT seconds
+# (default 30), or no lock tool exists, the caller refuses to write. record-fix
+# must not silently break the single-use baseline contract by writing
+# unlocked. While the lock is held, fd 9 is open: start nothing long-lived
+# in that window without 9>&-, or it keeps the lock after record-fix exits.
+_PROVE_LOCK_HELD=0
+_prove_lock_file() { # $1 = finding-id
+	local sf base
+	sf=$(_state_file_for_finding "$1") || return 1
+	base=${sf##*/}
+	printf '%s/.%s.lock\n' "$STATE_DIR" "${base%.json}"
+}
+_prove_lock() { # $1 = finding-id
+	local lockfile lib timeout=${PROVE_LOCK_TIMEOUT:-30} rc=0
+	[[ $timeout =~ ^[0-9]+$ ]] || timeout=30
+	if ! lib=$(_resolve_lib fd-lock.sh); then
+		echo "error: _lib/fd-lock.sh not found — record-fix cannot lock finding-id $1, so it refuses to write unlocked (#2656)" >&2
+		return 1
+	fi
+	# shellcheck source=../../_lib/fd-lock.sh
+	. "$lib"
+	lockfile=$(_prove_lock_file "$1") || return 1
+	mkdir -p "$STATE_DIR" || return 1
+	fd_lock "$lockfile" "$timeout" || rc=$?
+	case "$rc" in
+	0)
+		_PROVE_LOCK_HELD=1
+		return 0
+		;;
+	75) echo "error: record-fix could not lock finding-id $1 within ${timeout}s — another record-fix holds it; refusing to write unlocked, since a concurrent record-fix could consume one baseline twice (#2656)" >&2 ;;
+	*) echo "error: record-fix could not lock finding-id $1 ($lockfile) — refusing to write unlocked (#2656)" >&2 ;;
+	esac
+	return 1
+}
+# Closing fd 9 releases the lock. Idempotent: a second call, or one from a
+# process that never locked, is a no-op.
+_prove_unlock() {
+	[ "$_PROVE_LOCK_HELD" = 1 ] || return 0
+	fd_unlock
+	_PROVE_LOCK_HELD=0
+}
+
 # ----- help -----
 
 # CR review #656: previous --help dumped every `^#` line via grep+sed,
@@ -720,12 +772,12 @@ cmd_record_rejection() {
 				# the 404 branch — DNS / resolver / network errors share
 				# that wording and would false-match as "issue missing".
 				# Generic network errors now fall through to the catch-all.
-				if echo "$gh_msg" | grep -qiE 'not found|HTTP 404|GraphQL: Could not resolve to an Issue'; then
+				if grep -qiE 'not found|HTTP 404|GraphQL: Could not resolve to an Issue' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue does not exist on the current repo's GitHub" >&2
-				elif echo "$gh_msg" | grep -qiE 'rate.limit|API rate|secondary rate'; then
+				elif grep -qiE 'rate.limit|API rate|secondary rate' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue verification hit gh API RATE LIMIT — retry after reset, or PROVE_YOURSELF_VERIFY_OFFLINE=1 (audit-logged)" >&2
 					echo "  $gh_msg" >&2
-				elif echo "$gh_msg" | grep -qiE 'authentication|not logged in|gh auth login|401|unauthorized|HTTP 403|Forbidden|Resource not accessible|Bad credentials|requires authentication'; then
+				elif grep -qiE 'authentication|not logged in|gh auth login|401|unauthorized|HTTP 403|Forbidden|Resource not accessible|Bad credentials|requires authentication' <<<"$gh_msg"; then
 					echo "error: --follow-up-issue #$follow_up_issue verification failed — gh AUTHENTICATION/AUTHORIZATION required. Run: gh auth login (or check repo scope)" >&2
 					echo "  $gh_msg" >&2
 				else
@@ -2296,6 +2348,23 @@ cmd_record_fix() {
 	fix_branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
 	fix_csha="${_cov_sha:-$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo "")}"
 
+	# (#2676) From the state write to the baseline's consumption, one
+	# record-fix at a time per finding-id. The long evidence steps above run
+	# unlocked; only this short window is serialized. Released on every exit
+	# path: the trap covers each `exit 1` below, a failed write under set -e
+	# included, and the success path releases explicitly.
+	_prove_lock "$finding_id" || exit 1
+	trap '_prove_unlock' EXIT
+	trap '_prove_unlock; exit 130' INT TERM HUP
+	# The baseline was read before the lock: a concurrent record-fix may have
+	# consumed it since. Then this record is the second one, exactly as if
+	# it had run after the other: it does not pair (#2656).
+	if [ "$_bl_present" = true ] && [ ! -f "$_bl_file" ]; then
+		echo "record-fix: the baseline for $finding_id was consumed by a concurrent record-fix — recording this fix without the pair (#2656)" >&2
+		_bl_present=false
+		_bl_rc="" _bl_ts="" _bl_sha="" _bl_tail="" _bl_note=""
+	fi
+
 	# v4.28-W4 #723: confidence may be empty when source=cr (uses
 	# severity instead); the `${confidence:-null}` inline default
 	# coerces to literal "null" for jq while keeping a numeric value
@@ -2377,6 +2446,8 @@ cmd_record_fix() {
 		rm -f "$_bl_file" ||
 			echo "WARN: could not remove consumed baseline $_bl_file — a future record-fix for this finding-id will trip over it" >&2
 	fi
+	_prove_unlock
+	trap - EXIT INT TERM HUP
 
 	echo "✓ Recorded fix: $finding_id"
 	echo "  $state_file"

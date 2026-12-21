@@ -168,7 +168,7 @@ _all_files_match() {
 # risk is high enough that floor=3 regardless of LOC.
 _touches_sensitive_path() {
 	local base=$1 sha=$2
-	_diff_files "$base" "$sha" | grep -qE '^(\.github/workflows/|\.pre-commit-config\.yaml$|scripts/(maintain|restore)\.sh$|\.claude/hooks/skill-bypass-guard\.sh$|\.claude/hooks/.*-pipeline-gate\.sh$)'
+	grep -qE '^(\.github/workflows/|\.pre-commit-config\.yaml$|scripts/(maintain|restore)\.sh$|\.claude/hooks/skill-bypass-guard\.sh$|\.claude/hooks/.*-pipeline-gate\.sh$)' < <(_diff_files "$base" "$sha")
 }
 
 # Detects generated files. Lockfiles + compiled artifacts + minified bundles.
@@ -286,6 +286,16 @@ fi
 # shellcheck source=../_lib/bats-scope.sh
 [ -n "$_scope_self" ] && [ -r "$_scope_self/.claude/_lib/bats-scope.sh" ] &&
 	! [ "$(type -t bats_in_scope 2>/dev/null)" = "function" ] && . "$_scope_self/.claude/_lib/bats-scope.sh"
+
+# (#2645 item 4) The weekly baseline vouches for a file only when both its
+# bash 3.2 run and its modern-bash run passed (_lib/bats-baseline.sh).
+# Without the lib the baseline arm vouches for nothing: fail closed to the
+# fresh-pass arm.
+# shellcheck source=../_lib/bats-baseline.sh
+[ -n "$_scope_self" ] && [ -r "$_scope_self/_lib/bats-baseline.sh" ] && . "$_scope_self/_lib/bats-baseline.sh"
+# shellcheck source=../_lib/bats-baseline.sh
+[ -n "$_scope_self" ] && [ -r "$_scope_self/.claude/_lib/bats-baseline.sh" ] &&
+	! [ "$(type -t bats_baseline_blesses 2>/dev/null)" = "function" ] && . "$_scope_self/.claude/_lib/bats-baseline.sh"
 
 _ppg_cov_lib="$PPG_DIR/../_lib/cr-phase2-coverage.sh"
 if [ -r "$_ppg_cov_lib" ]; then
@@ -802,7 +812,8 @@ while read -r local_ref local_sha _remote_ref remote_sha; do
 	# Accepts either:
 	#   (a) fresh pass (<1h) — normal case, just ran tests
 	#   (b) baseline-blessed pass (<7d + baseline:true) — weekly cron covers
-	#       scripts you didn't touch locally
+	#       scripts you didn't touch locally; only when the baseline passed
+	#       under bash 3.2 AND a modern bash (#2645, _lib/bats-baseline.sh)
 	BATS_LOG="$REPO_ROOT/.claude/logs/bats-run.jsonl"
 	base_ref=$(_base_ref "$local_sha") || {
 		echo "pre-push-pipeline-gate: v4.23-J check 5 — cannot determine base ref, failing closed" >&2
@@ -862,7 +873,7 @@ $sh"
 				continue
 			fi
 			# Skip files with bats-required:0 (check the blob at local_sha, not working tree)
-			if git show "${local_sha}:${sh}" 2>/dev/null | head -5 | grep -qE '^#[[:space:]]*bats-required:[[:space:]]*0\b'; then
+			if grep -qE '^#[[:space:]]*bats-required:[[:space:]]*0\b' < <(git show "${local_sha}:${sh}" 2>/dev/null | head -5); then
 				continue
 			fi
 			# Compute current content hash from the blob at local_sha
@@ -873,20 +884,23 @@ $sh"
 				SH_HASH=$(git show "${local_sha}:${sh}" 2>/dev/null | shasum -a 256 | awk '{print $1}')
 			fi
 			[ -n "$SH_HASH" ] || continue
-			# Look for matching pass: fresh OR baseline-blessed
+			# Look for a matching pass: fresh, OR blessed by the weekly
+			# baseline — which (#2645 item 4) counts only when its bash 3.2
+			# run AND its modern-bash run both passed at this content.
 			found=$(jq -r --arg p "$sh" --arg h "$SH_HASH" \
-				--argjson fresh "$CUTOFF_1H" --argjson baseline_cutoff "$CUTOFF_7D" '
+				--argjson fresh "$CUTOFF_1H" '
 				select(
 					.status == "pass" and
 					((.tested_files // []) | any(.path == $p and .hash == $h))
 				) |
 				(.ts | fromdateiso8601? // 0) as $ts |
-				select(
-					$ts > $fresh or
-					((.baseline // false) and $ts > $baseline_cutoff)
-				) |
+				select($ts > $fresh) |
 				.ts
 			' "$BATS_LOG" 2>/dev/null | tail -1)
+			if [ -z "$found" ] && [ "$(type -t bats_baseline_blesses 2>/dev/null)" = "function" ] &&
+				bats_baseline_blesses "$BATS_LOG" "$sh" "$SH_HASH" "$CUTOFF_7D"; then
+				found=baseline
+			fi
 			if [ -z "$found" ]; then
 				UNVERIFIED="${UNVERIFIED}
     $sh"

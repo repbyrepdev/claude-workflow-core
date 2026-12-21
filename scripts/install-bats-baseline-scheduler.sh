@@ -32,7 +32,15 @@ set -euo pipefail
 #
 # WHAT IT SCHEDULES
 #
-#   TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full
+#   TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell /bin/bash
+#   TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell <Homebrew bash>
+#
+# (#2645 item 4) The whole suite twice: under bash 3.2, which stock macOS
+# runs, and under a modern bash. The two runs prove different things
+# (AGENTS.md), so the push gate's baseline arm counts only when both passed
+# (_lib/bats-baseline.sh); each row records the bash it ran under. The old
+# command passed `--full`, a flag scripts/test.sh does not have: it would have
+# failed at once, every week, had the job ever been installed.
 #
 # `--baseline` stamps every JSONL row with `baseline: true`, which is what
 # the push gate's 7-day window reads. `TEST_SH_FULL_OK=1` is required
@@ -103,7 +111,19 @@ RUN_LOG="$LOG_DIR/bats-run.jsonl"
 SCHED_WEEKDAY=0 # 0 = Sunday, in both cron's and launchd's numbering
 SCHED_HOUR=3
 SCHED_MINUTE=0
-SCHED_CMD="TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full"
+# The two shells (#2645 item 4). The modern one is Homebrew's, found once
+# here; SCHED_NEW_BASH overrides it (testing, or a bash elsewhere).
+SCHED_OLD_BASH=${SCHED_OLD_BASH:-/bin/bash}
+if [ -z "${SCHED_NEW_BASH:-}" ]; then
+	for _b in ${SCHED_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}; do
+		if [ -x "$_b" ]; then
+			SCHED_NEW_BASH=$_b
+			break
+		fi
+	done
+fi
+SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
+SCHED_CMD="{ TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; }"
 CRON_LINE="$SCHED_MINUTE $SCHED_HOUR * * $SCHED_WEEKDAY cd $REPO_ROOT && $SCHED_CMD >>$BASELINE_LOG 2>&1"
 CRON_TAG="# claude-workflow-core bats baseline (#2642)"
 
@@ -225,7 +245,7 @@ _install_state() {
 		out=$(crontab -l 2>/dev/null) || crc=$?
 		if [ "$crc" -gt 1 ]; then
 			printf 'unknown\n'
-		elif printf '%s\n' "$out" | grep -qF "$CRON_TAG"; then
+		elif grep -qF "$CRON_TAG" <<<"$out"; then
 			printf 'loaded\n'
 		else
 			printf 'absent\n'
@@ -238,7 +258,35 @@ _is_installed() {
 	[ "$(_install_state)" = "loaded" ]
 }
 
+# This repository's cron entry is the tag line and, right after it, a job
+# that cds into $REPO_ROOT and runs scripts/test.sh --baseline: the line any
+# version of this script wrote. A tag over any other job, another
+# repository's included, is not this entry, and neither line is touched
+# (CR on #2709). _cron_entry prints this entry's job line; _cron_without_entry
+# prints the crontab without the entry, and without any untagged copy of the
+# current line.
+_CRON_OURS_AWK='function ours(s) { return index(s, own) > 0 && index(s, "scripts/test.sh --baseline") > 0 }'
+_cron_entry() {
+	awk -v tag="$CRON_TAG" -v own="cd $REPO_ROOT && " "$_CRON_OURS_AWK"'
+		take { if (ours($0)) { print; exit } take = 0 }
+		$0 == tag { take = 1 }'
+}
+_cron_without_entry() {
+	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" -v own="cd $REPO_ROOT && " "$_CRON_OURS_AWK"'
+		pending { pending = 0; if (ours($0)) next; print tag }
+		$0 == tag { pending = 1; next }
+		$0 == line { next }
+		{ print }
+		END { if (pending) print tag }'
+}
+
 _install() {
+	# (#2645 item 4) A baseline with one shell can never count: refuse to
+	# install a job that would run weekly and vouch for nothing.
+	if [ -z "$SCHED_NEW_BASH" ]; then
+		echo "install-bats-baseline-scheduler: no bash 4+ found (tried ${SCHED_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}) — the baseline must run under bash 3.2 AND a modern bash to count. brew install bash, or set SCHED_NEW_BASH." >&2
+		exit 2
+	fi
 	mkdir -p "$LOG_DIR" || {
 		echo "install-bats-baseline-scheduler: cannot create $LOG_DIR" >&2
 		exit 2
@@ -289,9 +337,20 @@ _install() {
 			echo "install-bats-baseline-scheduler: cannot read the current crontab (rc=$crc) — REFUSING to write one, which would replace any other scheduled jobs" >&2
 			exit 2
 		fi
-		if printf '%s\n' "$current" | grep -qF "$CRON_TAG"; then
-			echo "✓ already installed (cron)"
-			return 0
+		if grep -qF "$CRON_TAG" <<<"$current"; then
+			if [ "$(_cron_entry <<<"$current")" = "$CRON_LINE" ]; then
+				echo "✓ already installed (cron)"
+				return 0
+			fi
+			# An entry from an older version of this script: replace it, so a
+			# re-install never leaves the old command behind.
+			local kept
+			kept=$(_cron_without_entry <<<"$current") || {
+				echo "install-bats-baseline-scheduler: could not filter the old entry out of the crontab — NOT writing it" >&2
+				exit 2
+			}
+			[ "$kept" = "$current" ] || echo "  replacing the older cron entry"
+			current=$kept
 		fi
 		printf '%s\n%s\n%s\n' "$current" "$CRON_TAG" "$CRON_LINE" | crontab - || {
 			echo "install-bats-baseline-scheduler: crontab write failed" >&2
@@ -340,7 +399,9 @@ _uninstall() {
 		# crontab is written over the operator's jobs. A single grep -v
 		# with two patterns has one status to read.
 		local grc=0
-		filtered=$(printf '%s\n' "$current" | grep -vF -e "$CRON_TAG" -e "$CRON_LINE") || grc=$?
+		# By the tag, whatever command line follows it (CR on #2709): an entry
+		# an older version wrote goes too.
+		filtered=$(_cron_without_entry <<<"$current") || grc=$?
 		if [ "$grc" -gt 1 ]; then
 			echo "install-bats-baseline-scheduler: grep failed (rc=$grc) filtering the crontab — NOT writing it back" >&2
 			exit 2

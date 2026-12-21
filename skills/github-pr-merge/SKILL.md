@@ -41,8 +41,8 @@ FAILED checks are surfaced as a warning (the ruleset blocks only REQUIRED
 checks — a red non-required check will not stop the merge). gh's
 clean-status fallback merges an already-green PR IMMEDIATELY instead of
 arming; the wrapper verifies the outcome post-call and reports which
-happened. Post-merge steps (checkout main, tag, trivy, auto-close-parent)
-run in neither case. `--delete-branch` only takes effect on an immediate
+happened. Post-merge steps (checkout main, tag, the consumer's post-merge
+hooks, auto-close-parent) run in neither case. `--delete-branch` only takes effect on an immediate
 (fallback) merge; for a genuinely armed merge, branch deletion is governed
 by the repo's delete-branch-on-merge setting (the wrapper reports which
 applies). Arm-to-merge drift window: a push after arming re-verifies
@@ -233,7 +233,7 @@ This mirrors `auto-close-parent.yml`'s behavior — epic auto-closes when its la
 
 ### 8. Post-merge DEPLOY — merging is NOT deploying
 
-**v4.0 lesson (2026-04-19):** I shipped v4.0 by merging + tagging + running the release workflow and declared it "done" while the running containers were still on pre-v4.0 compose pins (mem_limit=0, ports on `0.0.0.0`, byparr `:main`, alert rules missing). Code on main ≠ changes on the box. Running system stays at the PRE-merge compose state until explicit recreate. Do not skip this step ever.
+**v4.0 lesson (2026-04-19):** I shipped v4.0 by merging + tagging + running the release workflow and declared it "done" while the running containers were still on pre-v4.0 compose pins (mem_limit=0, ports on `0.0.0.0`, an image on a moving `:main` tag, alert rules missing). Code on main ≠ changes on the box. Running system stays at the PRE-merge compose state until explicit recreate. Do not skip this step ever.
 
 Classify the PR's diff to decide what to recreate:
 
@@ -249,15 +249,16 @@ TOUCHED=$(git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/*/compose
 git diff "${MERGE_SHA}^" "$MERGE_SHA" --name-only -- 'stacks/**' 'config/**' 'scripts/maintain.sh' 'scripts/restore.sh'
 ```
 
-If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. SWAG must come up AFTER authelia is healthy, or it serves 502s). The canonical order is restore.sh Step 5's `STACKS=(authelia swag aiostreams stremthru prowlarr nzbhydra2 byparr dispatcharr loki prometheus prometheus-exporters grafana homepage uptime-kuma dozzle docker-event-monitor logporter)` — iterate THAT list and skip anything not in `TOUCHED`.
+If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't just `for s in $TOUCHED` — that's alphabetical and breaks cross-stack deps (e.g. a reverse proxy must come up AFTER the auth service it fronts is healthy, or it serves 502s). The canonical order is the consumer's own restore order, for example a `STACKS=(auth proxy app-a app-b monitoring dashboards)` list in its restore script — iterate THAT list and skip anything not in `TOUCHED`.
 
-**v4.7.D (#411) — trivy post-merge CVE scan.** If any compose image changed (new pin OR digest bump), run the local Trivy replica to scan the newly-introduced image(s). Matches `trivy-post-merge.yml` semantics; opens a `priority:p1 auto:trivy-post-merge` issue on HIGH/CRITICAL. No-ops when `ACTIONS_MODE=remote` (workflow handles it).
+**v4.7.D (#411) — the consumer's post-merge hooks.** The merge then runs the consumer's own post-merge hooks: every executable `.claude/hooks/*-post-merge.sh`, such as an image scan when a compose image changed. Each consumer decides what its hooks check and how they report; this skill runs each one, in name order, against the pre-merge SHA, and reports any non-zero exit without blocking the merge. `run.sh` does the same.
 
 ```bash
-# Diff against the pre-merge SHA; script picks up new image pins automatically.
-.claude/hooks/trivy-post-merge.sh "${MERGE_SHA}^"
-# Exit 0 = clean or no-new-images; exit 1 = issue filed for CVEs; exit 2 = scan
-# tooling error (rare — check docker daemon / trivy image pull).
+# Every consumer post-merge hook, given the pre-merge SHA:
+for h in .claude/hooks/*-post-merge.sh; do
+  [ -x "$h" ] || continue
+  "$h" "${MERGE_SHA}^" || echo "⚠ ${h##*/} exited $? — not blocking the merge" >&2
+done
 ```
 
 ```bash
@@ -265,8 +266,8 @@ If `TOUCHED` is non-empty (compose changed), recreate in dependency order. Don't
 docker ps --format '{{.Names}} {{.Image}} {{.Status}}' | sort > /tmp/pre-deploy-ps.txt
 docker stats --no-stream --format "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" | sort > /tmp/pre-deploy-stats.txt
 
-# Dependency-ordered recreate — authoritative order from restore.sh Step 5
-DEPLOY_ORDER=(authelia swag aiostreams stremthru prowlarr nzbhydra2 byparr dispatcharr loki prometheus prometheus-exporters grafana homepage uptime-kuma dozzle docker-event-monitor logporter)
+# Dependency-ordered recreate — the consumer's own restore order (an example)
+DEPLOY_ORDER=(auth proxy app-a app-b monitoring dashboards)
 for s in "${DEPLOY_ORDER[@]}"; do
   # Skip stacks not touched by this merge
   grep -qx "$s" <<<"$TOUCHED" || continue
@@ -276,15 +277,15 @@ done
 # Wait for health to settle (60-90s typical)
 # Verify the SPECIFIC changes that shipped actually took effect — not just "healthy"
 # Examples, adjust per PR scope:
-#   * v4.0.A resource limits → `docker inspect <c> --format '{{.HostConfig.Memory}}'` must be >0 for every container
-#   * v4.0.C 127.0.0.1 bindings → `lsof -iTCP:9090 -sTCP:LISTEN` should show `localhost:` not `*:`
-#   * v4.0.C byparr digest pin  → `docker inspect byparr --format '{{.Config.Image}}'` should contain `@sha256:`
-#   * v4.0.E new scrape targets → `curl /api/v1/targets | jq '.data.activeTargets | length'` matches expected
-#   * v4.0.E new alert rules   → `curl /api/v1/rules` includes expected alert names
-#   * v4.0.G node_exporter textfile → `curl node_exporter:9100/metrics | grep homelab_maintain_` should appear after first nightly
+#   * resource limits    → `docker inspect <c> --format '{{.HostConfig.Memory}}'` must be >0 for every container
+#   * loopback bindings  → `lsof -iTCP:<port> -sTCP:LISTEN` should show `localhost:` not `*:`
+#   * a digest pin       → `docker inspect <c> --format '{{.Config.Image}}'` should contain `@sha256:`
+#   * new scrape targets → `curl /api/v1/targets | jq '.data.activeTargets | length'` matches expected
+#   * new alert rules    → `curl /api/v1/rules` includes expected alert names
+#   * a textfile metric  → `curl <node-exporter>/metrics | grep <metric_prefix>` appears after the job's first run
 ```
 
-**v4.11 #452/#453 — run the drift detector AFTER recreates as the canonical "deploy matches main" assertion.** Per-change checks above prove individual features landed; the detector proves no stack was missed. Anchor case: Renovate auto-merge of stremthru #421 left the container on the old pin for 8h until manual recreate — the detector would have surfaced that at session start.
+**v4.11 #452/#453 — run the drift detector AFTER recreates as the canonical "deploy matches main" assertion.** Per-change checks above prove individual features landed; the detector proves no stack was missed. Anchor case: a Renovate auto-merge once left a container on its old pin for 8 hours, until a manual recreate; the detector would have surfaced that at session start.
 
 ```bash
 .claude/hooks/check-deploy-drift.sh
@@ -303,33 +304,29 @@ If the change is config-only (a Prometheus or Alertmanager rules file, say), fir
 # `-m 3` timeout so an unhealthy endpoint can't hang the runbook.
 curl -fsS -m 3 -X POST http://127.0.0.1:9090/-/reload   # Prometheus
 curl -fsS -m 3 -X POST http://127.0.0.1:9093/-/reload   # Alertmanager
-# Authelia has no /-/reload — requires `docker compose up -d --force-recreate authelia`.
+# A service with no reload endpoint needs a recreate, through the consumer's own deploy tooling.
 # Loki accepts SIGHUP — `docker kill --signal SIGHUP loki` if its config changed.
 ```
 
-### 9. Post-deploy end-to-end verify — Fusion is the real test
+### 9. Post-deploy end-to-end verify — the consumer's real user path
 
-Containers "healthy" per healthcheck ≠ the stack is doing its job. This repo's whole purpose is feeding Fusion (Stremio-fork). After any deploy that touches aiostreams / stremthru / prowlarr / byparr / swag / authelia:
+Containers "healthy" per healthcheck ≠ the stack is doing its job. After any deploy that touches the consumer's user-facing path, run the consumer's own end-to-end check, which its CLAUDE.md names: a client probe, a scripted request, a smoke test. Prefer a scripted check to asking the user to try it by hand.
 
-1. **Ask the user to do a search in Fusion** (any title). Wait for them to confirm.
-2. Tail the recent logs across the chain in a short window (last 3-5 min):
+1. **Run the consumer's end-to-end check** and wait for its verdict.
+2. Tail the recent logs of the services on that path, in a short window (the last 3-5 minutes):
 
 ```bash
-for c in swag authelia aiostreams stremthru prowlarr byparr; do
+# The services on the user-facing path, in request order (an example)
+for c in proxy auth app-a app-b; do
   echo "=== $c ==="
   docker logs "$c" --since 3m 2>&1 | tail -15
 done
 ```
 
-1. Verify the expected shape:
-   - aiostreams: identified title via IMDb ID, N addons fetched, streams returned (non-zero)
-   - stremthru: pulled torrents for `sid=tt...`, realdebrid hash-check duration reasonable (<2s per call)
-   - prowlarr: `Searching indexer(s)` line for the search term
-   - byparr: `200` / `301` on `/docs` or similar (serving CF-bypass requests from prowlarr's IP)
-   - swag: nothing alarming (no 502/504)
-1. Some addon timeouts are normal upstream noise (13% error rate on 37 aggregator addons is typical). Flag only systemic failures (all addons fail, zero streams returned, DB reconnects, OOMKills).
+1. Verify the expected shape: each service did its part of the request, and nothing alarming shows (5xx from the proxy, reconnect loops, OOM kills).
+1. Some upstream noise is normal, such as a few timeouts from third-party sources. Flag only systemic failures: every source failing, an empty result, database reconnects, OOM kills.
 
-Gate "deploy done" on a successful end-to-end search. Do NOT declare the PR shipped until this passes.
+Gate "deploy done" on a passing end-to-end check. Do NOT declare the PR shipped until this passes.
 
 ### 10. Tag + release (only after Step 9 passes)
 
@@ -357,7 +354,7 @@ If the milestone is now fully closed, prompt the user about tagging. Tagging bef
   ```
 
   (v4.22 will add a `.last-run/check-deploy-drift.ts` marker so session-start can surface staleness; until then the live invocation above is the source of truth.)
-- Step 9 Fusion e2e passed (user confirmation — still honor-system today; `.last-run/fusion-e2e.ts` marker tracked as v4.22 follow-up)
+- Step 9's end-to-end check passed
 
 **10b. Tag + push** (requires user confirmation at each step):
 

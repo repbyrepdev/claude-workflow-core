@@ -45,7 +45,19 @@ setup() {
 	}
 }
 
+# _reap_holder — kill and wait for the lock holder _hold_t1_lock started, if
+# any. The holder loops until killed, so teardown reaps it too: a test that
+# fails, or a readiness poll that expires, never leaves it running (CR on
+# #2709).
+_reap_holder() {
+	[ -n "${HOLDER:-}" ] || return 0
+	kill -9 "$HOLDER" 2>/dev/null || true
+	wait "$HOLDER" 2>/dev/null || true
+	HOLDER=""
+}
+
 teardown() {
+	_reap_holder
 	[ -n "${TEST_TMP:-}" ] && rm -rf "$TEST_TMP"
 }
 
@@ -855,4 +867,196 @@ _baseline_t1() {
 	local f
 	f=$(ls .claude/.session-state/prove-yourself/*.json)
 	[ "$(jq -r '.decision_data.baseline_verified' "$f")" = "false" ]
+}
+
+# ---- (#2656) one record-fix at a time per finding-id ------------------------
+
+# The lock file record-fix takes for finding-id t1: keyed like its state file.
+_t1_lockfile() {
+	local h
+	if command -v sha256sum >/dev/null 2>&1; then
+		h=$(printf '%s' t1 | sha256sum | cut -c1-16)
+	else
+		h=$(printf '%s' t1 | shasum -a 256 | cut -c1-16)
+	fi
+	printf '%s\n' "$TEST_TMP/.claude/.session-state/prove-yourself/.t1-$h.lock"
+}
+
+# Holds t1's lock from a background process, the way a record-fix inside its
+# write window does, until the test kills it. Sets HOLDER.
+_hold_t1_lock() {
+	local lib lockfile
+	lib="${BATS_TEST_DIRNAME}/../../../_lib/fd-lock.sh"
+	lockfile=$(_t1_lockfile)
+	mkdir -p "$(dirname "$lockfile")" || return 1
+	rm -f "$TEST_TMP/holding"
+	bash -c '. "$1"; fd_lock "$2" 5 || exit 9; : >"$3"; while :; do sleep 1; done' _ "$lib" "$lockfile" "$TEST_TMP/holding" &
+	HOLDER=$!
+	local _
+	for _ in $(seq 1 50); do
+		[ -f "$TEST_TMP/holding" ] && return 0
+		sleep 0.1
+	done
+	echo "the holder never took the lock"
+	_reap_holder
+	return 1
+}
+
+@test "#2709: a lock holder left running is reaped" {
+	# Its output is closed, so even a holder never reaped cannot hold the
+	# test run open; it ends by itself in 30 seconds.
+	sleep 30 >/dev/null 2>&1 3>&- &
+	HOLDER=$!
+	local pid=$HOLDER
+	_reap_holder || return 1
+	[ -z "$HOLDER" ] || return 1
+	if kill -0 "$pid" 2>/dev/null; then
+		echo "the holder $pid is still running"
+		return 1
+	fi
+	# With no holder it is a no-op.
+	run _reap_holder
+	[ "$status" -eq 0 ] || return 1
+}
+
+@test "#2709: a record-fix whose lock holder is STOPPED times out instead of entering" {
+	# CodeRabbit's case: a holder that is paused is still the holder. A
+	# lock judged by pid or age could be taken from it; the kernel's cannot.
+	cd "$TEST_TMP" || return 1
+	_hold_t1_lock || return 1
+	kill -STOP "$HOLDER"
+	export PROVE_LOCK_TIMEOUT=2
+	_record_fix "true" 0
+	kill -9 "$HOLDER" 2>/dev/null || true
+	[ "$status" -ne 0 ] || {
+		echo "record-fix entered while the stopped holder had the lock: $output"
+		return 1
+	}
+	case "$output" in
+	*"could not lock finding-id t1 within 2s"*) ;;
+	*)
+		echo "the refusal does not say why: $output"
+		return 1
+		;;
+	esac
+	# Refused before the write window: no record, and the lock is a plain
+	# file the kernel locks, not a directory anyone could remove.
+	[ -z "$(ls .claude/.session-state/prove-yourself/*.json 2>/dev/null)" ] || {
+		echo "a record was written while another caller held the lock"
+		return 1
+	}
+	[ -f "$(_t1_lockfile)" ] || return 1
+}
+
+@test "#2709: a holder killed with SIGKILL frees the lock at once" {
+	cd "$TEST_TMP" || return 1
+	_hold_t1_lock || return 1
+	kill -9 "$HOLDER"
+	wait "$HOLDER" 2>/dev/null || true
+	export PROVE_LOCK_TIMEOUT=2
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || {
+		echo "the killed holder's lock outlived it: $output"
+		return 1
+	}
+	case "$output" in
+	*"Recorded fix: t1"*) ;;
+	*)
+		echo "record-fix did not record after the holder died: $output"
+		return 1
+		;;
+	esac
+	[ -s .claude/audit/prove-yourself.jsonl ] || return 1
+	[ "$(jq -c 'select(.kind == "fix" and .finding_id == "t1")' .claude/audit/prove-yourself.jsonl | wc -l | tr -d ' ')" -eq 1 ] || {
+		echo "the ledger does not hold exactly one fix row for t1"
+		return 1
+	}
+	[ -f "$(_t1_lockfile)" ] || return 1
+}
+
+@test "#2677: concurrent record-fix calls on one finding-id consume its baseline exactly once" {
+	cd "$TEST_TMP" || return 1
+	_ensure_timeout_on_path
+	# A barrier in the fixed retest: each caller has read the baseline before
+	# its retest starts, and no retest finishes until all four have started,
+	# so every caller reads the baseline before any of them reaches the
+	# write — on unlocked code each one paired. A sleep could let a late
+	# caller start after the consumption (CR on #2709). Bounded: after 30s
+	# the retest passes anyway and leaves a marker the test reports.
+	printf '%s\n' '#!/bin/bash' 'if [ -f fixed ]; then' \
+		'	mkdir -p ready && : >"ready/$$"' \
+		'	for _ in $(seq 1 300); do' \
+		'		[ "$(ls ready | wc -l | tr -d " ")" -ge 4 ] && exit 0' \
+		'		sleep 0.1' \
+		'	done' \
+		'	: >barrier-timeout' \
+		'	exit 0' \
+		'fi' 'echo "FLIPCHECK-FAILING-MARKER"' 'exit 1' >check.sh
+	run "$SKILL" record-baseline --finding-id t1 --retest-cmd "bash check.sh"
+	[ "$status" -eq 0 ] || {
+		echo "baseline capture failed: $output"
+		return 1
+	}
+	touch fixed
+	local i n=4 paired=0 unpaired=0 refused=0 failed=0
+	for i in $(seq 1 "$n"); do
+		(
+			rc=0
+			"$SKILL" record-fix --finding-id t1 --finding-text "sample finding" \
+				--fix-summary "sample fix" --retest-cmd "bash check.sh" --retest-rc 0 \
+				--source phase1 --confidence 5 >"$TEST_TMP/rf.$i.out" 2>&1 || rc=$?
+			printf '%s\n' "$rc" >"$TEST_TMP/rf.$i.rc"
+		) &
+	done
+	wait
+	for i in $(seq 1 "$n"); do
+		if [ "$(cat "$TEST_TMP/rf.$i.rc")" != "0" ]; then
+			# A lock-contention refusal is not a lost record: count apart.
+			if grep -q 'could not lock finding-id' "$TEST_TMP/rf.$i.out"; then
+				refused=$((refused + 1))
+			else
+				failed=$((failed + 1))
+			fi
+			continue
+		fi
+		if grep -q 'before/after pair CONFIRMED' "$TEST_TMP/rf.$i.out"; then
+			paired=$((paired + 1))
+		elif grep -q 'consumed by a concurrent record-fix' "$TEST_TMP/rf.$i.out"; then
+			unpaired=$((unpaired + 1))
+		fi
+	done
+	[ ! -e barrier-timeout ] || {
+		echo "the barrier timed out: fewer than $n callers reached the retest within 30s"
+		return 1
+	}
+	[ "$failed" -eq 0 ] && [ "$refused" -eq 0 ] || {
+		echo "calls failed ($failed) or were refused for contention ($refused):"
+		cat "$TEST_TMP"/rf.*.out
+		return 1
+	}
+	[ "$paired" -eq 1 ] || {
+		echo "the one baseline paired $paired times across $n concurrent calls"
+		cat "$TEST_TMP"/rf.*.out
+		return 1
+	}
+	[ "$unpaired" -eq $((n - 1)) ] || {
+		echo "expected $((n - 1)) calls to record without the pair, saw $unpaired"
+		return 1
+	}
+	# Every call's record reached the ledger, and the stores still parse.
+	[ "$(jq -c 'select(.kind == "fix" and .finding_id == "t1")' .claude/audit/prove-yourself.jsonl | wc -l | tr -d ' ')" -eq "$n" ] || {
+		echo "the ledger lost a record: $(cat .claude/audit/prove-yourself.jsonl)"
+		return 1
+	}
+	jq -e . .claude/.session-state/prove-yourself/*.json >/dev/null || return 1
+	[ ! -f .claude/.session-state/prove-yourself-baselines/t1.json ] || {
+		echo "the baseline was not consumed"
+		return 1
+	}
+	# The lock file stays (it only carries the lock); the lock must be free.
+	run bash -c '. "$1"; fd_lock "$2" 1' _ "${BATS_TEST_DIRNAME}/../../../_lib/fd-lock.sh" "$(_t1_lockfile)"
+	[ "$status" -eq 0 ] || {
+		echo "the lock was still held after every caller finished: $output"
+		return 1
+	}
 }

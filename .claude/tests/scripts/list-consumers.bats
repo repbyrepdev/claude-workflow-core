@@ -14,13 +14,36 @@ setup() {
 		mkdir -p .github scripts
 		cp "$SCRIPT" scripts/list-consumers.sh
 		chmod +x scripts/list-consumers.sh
+		# (#2708) the one reader of a consumer's pin, and a gh that serves
+		# each consumer's .pre-commit-config.yaml from its default branch
+		# (GH_STUB_PIN_<repo>=<X.Y.Z>|missing).
+		mkdir -p _lib bin
+		cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" _lib/resolve-plugin-pin.sh
+		cat >bin/gh <<'GHSCRIPT'
+#!/usr/bin/env bash
+[ "$1" = api ] || exit 0
+target=""
+for a in "$@"; do
+	case "$a" in repos/*) target=$a ;; esac
+done
+r=${target#repos/}
+r=${r%/contents/*}
+pin=$(printenv "GH_STUB_PIN_$(printf '%s' "$r" | tr '/-' '__')" 2>/dev/null || echo "")
+case "$pin" in
+"" | missing)
+	echo "gh: Not Found (HTTP 404)" >&2
+	exit 1
+	;;
+*) printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v%s\n' "$pin" ;;
+esac
+GHSCRIPT
+		chmod +x bin/gh
 		cat >.github/consumers.yml <<'YAML'
 schema_version: 1
 consumers:
   - name: alpha
     repo: org/alpha
     local_path: ~/alpha
-    pinned_version: "0.8.5"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-15
     contact: "@dev"
@@ -28,7 +51,6 @@ consumers:
   - name: beta
     repo: org/beta
     local_path: ~/beta
-    pinned_version: "0.18.1"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-02-20
     contact: "@dev"
@@ -38,7 +60,12 @@ YAML
 		echo "FATAL: fixture init failed" >&2
 		return 1
 	}
+	export PATH="$TEST_TMP/bin:$PATH"
 }
+
+# (#2708) Each consumer's real pin, as its default branch has it.
+export GH_STUB_PIN_org_alpha=0.8.5
+export GH_STUB_PIN_org_beta=0.18.1
 
 teardown() {
 	# shellcheck disable=SC2164
@@ -194,4 +221,49 @@ YAML
 	run "$SCRIPT" --bogus
 	[ "$status" -eq 2 ]
 	[[ $output == *"unknown arg"* ]]
+}
+
+# ---- the consumer's real pin (#2708) -------------------------------------------
+
+@test "#2708: the pin column is the consumer's own pin; an unreadable one is '?' and kept by --behind" {
+	cd "$TEST_TMP" || return 1
+	# stdout only: the unknown pin is reported on stderr.
+	run bash -c 'GH_STUB_PIN_org_alpha=0.9.0 GH_STUB_PIN_org_beta=missing scripts/list-consumers.sh --json 2>/dev/null'
+	[ "$status" -eq 0 ] || return 1
+	[ "$(jq -r '.[] | select(.name == "alpha") | .pin' <<<"$output")" = "0.9.0" ] || {
+		echo "alpha's pin is not the one on its default branch: $output"
+		return 1
+	}
+	[ "$(jq -r '.[] | select(.name == "beta") | .pin' <<<"$output")" = "?" ] || {
+		echo "beta's unreadable pin is not '?': $output"
+		return 1
+	}
+	run env GH_STUB_PIN_org_alpha=2.0.0 GH_STUB_PIN_org_beta=missing scripts/list-consumers.sh --behind 1.0.0
+	[ "$status" -eq 0 ] || return 1
+	case "$output" in
+	*"beta "*"?"*) ;;
+	*)
+		echo "--behind dropped a consumer whose pin is unknown: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"alpha "*)
+		echo "--behind kept alpha, pinned at 2.0.0: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2709: --behind keeps a consumer pinned to a commit: its age cannot be told" {
+	cd "$TEST_TMP" || return 1
+	run bash -c 'GH_STUB_PIN_org_alpha=2.0.0 GH_STUB_PIN_org_beta=fedcba9876543210fedcba9876543210fedcba98 scripts/list-consumers.sh --behind 1.0.0 2>/dev/null'
+	[ "$status" -eq 0 ] || return 1
+	case "$output" in
+	*"beta "*"fedcba9876543210fedcba9876543210fedcba98"*) ;;
+	*)
+		echo "--behind dropped the commit-pinned consumer: $output"
+		return 1
+		;;
+	esac
 }

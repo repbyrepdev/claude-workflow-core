@@ -169,3 +169,30 @@ assert_branch_live() {
 	echo "origin/$LIVE (still on the origin) was pruned: $(_remote_branches | tr '\n' ' ')"
 	return 1
 }
+
+@test "#2709: every executable consumer post-merge hook runs with the pre-merge SHA, and a failure is reported" {
+	# It used to run one fixed hook name; a consumer hook under any other
+	# name never ran.
+	local h
+	for h in a-post-merge b-post-merge; do
+		printf '%s\n' '#!/bin/bash' 'printf "%s %s\n" "${0##*/}" "$1" >>"$PM_LOG"' >"$WORK/.claude/hooks/$h.sh"
+		chmod +x "$WORK/.claude/hooks/$h.sh"
+	done
+	printf '%s\n' 'exit 3' >>"$WORK/.claude/hooks/b-post-merge.sh"
+	# Not executable: not a hook to run.
+	printf '%s\n' '#!/bin/bash' 'printf "c\n" >>"$PM_LOG"' >"$WORK/.claude/hooks/c-post-merge.sh"
+	run bash -c "cd '$WORK' && APPROVE=1 AC_LOG='$AC_LOG' PM_LOG='$TEST_TMP/pm.log' bash '$SCRIPT' --pr 7 --squash --yes </dev/null"
+	[ "$status" -eq 0 ] || {
+		echo "a failing post-merge hook blocked the merge (status $status): $output"
+		return 1
+	}
+	[ "$(cat "$TEST_TMP/pm.log" 2>/dev/null)" = "a-post-merge.sh $MERGE_SHA~1
+b-post-merge.sh $MERGE_SHA~1" ] || {
+		echo "the hooks that ran, with their argument: $(cat "$TEST_TMP/pm.log" 2>/dev/null)"
+		return 1
+	}
+	[[ $output == *"⚠ b-post-merge.sh exited 3"* ]] || {
+		echo "the failing hook's exit was not reported: $output"
+		return 1
+	}
+}

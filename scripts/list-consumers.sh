@@ -82,7 +82,7 @@ if [ ! -f "$REGISTRY" ]; then
 	exit 2
 fi
 
-for cmd in yq jq; do
+for cmd in yq jq gh; do
 	command -v "$cmd" >/dev/null 2>&1 || {
 		echo "list-consumers: $cmd required" >&2
 		exit 2
@@ -145,12 +145,45 @@ if ! jq -e 'type == "array"' >/dev/null <<<"$consumers_json"; then
 	exit 2
 fi
 
-# --behind filter — keep entries whose pinned_version sorts strictly less
-# than the requested version (semver-aware via sort -V).
+# (#2708) Each consumer's pin: the rev: its own .pre-commit-config.yaml gives
+# this plugin on its default branch, read by the one reader
+# (plugin_pin_remote) into a `pin` field; "?" when it cannot be read.
+# consumers.yml no longer carries a pinned_version, which went stale.
+PIN_LIB="$(cd "$(dirname "$0")/.." && pwd)/_lib/resolve-plugin-pin.sh"
+[ -f "$PIN_LIB" ] || {
+	echo "list-consumers: $PIN_LIB missing" >&2
+	exit 2
+}
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
+n=$(jq 'length' <<<"$consumers_json")
+for ((i = 0; i < n; i++)); do
+	c_name=$(jq -r ".[$i].name // empty" <<<"$consumers_json")
+	c_repo=$(jq -r ".[$i].repo // empty" <<<"$consumers_json")
+	pin_rc=0
+	plugin_pin_remote "$c_repo" || pin_rc=$?
+	if [ "$pin_rc" -eq 0 ] && [ -n "$PLUGIN_PIN_REMOTE" ]; then
+		c_pin=$PLUGIN_PIN_REMOTE
+	else
+		c_pin="?"
+		echo "list-consumers: ${c_name:-consumer[$i]} — pin unknown: $PLUGIN_PIN_REMOTE_WHY" >&2
+	fi
+	consumers_json=$(jq --argjson i "$i" --arg p "$c_pin" '.[$i].pin = $p' <<<"$consumers_json")
+done
+
+# --behind filter — keep entries whose pin sorts strictly less than the
+# requested version (semver-aware via sort -V). An unknown pin ("?") is
+# kept: whether it is behind cannot be told.
 if [ -n "$BEHIND_VERSION" ]; then
 	filtered='[]'
 	while IFS=$'\t' read -r name pin; do
 		[ -n "$name" ] || continue
+		# Unknown ("?") or not a version (a commit pin): whether it is behind
+		# cannot be told, so it is kept (CR on #2709).
+		if ! [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			filtered=$(jq --arg n "$name" '. + [$n]' <<<"$filtered")
+			continue
+		fi
 		# Skip when pinned == BEHIND_VERSION (not "behind")
 		[ "$pin" = "$BEHIND_VERSION" ] && continue
 		# Sort the pair; if pin sorts first AND isn't equal, pin is older.
@@ -158,7 +191,7 @@ if [ -n "$BEHIND_VERSION" ]; then
 		if [ "$first" = "$pin" ]; then
 			filtered=$(jq --arg n "$name" '. + [$n]' <<<"$filtered")
 		fi
-	done < <(jq -r '.[] | "\(.name)\t\(.pinned_version)"' <<<"$consumers_json")
+	done < <(jq -r '.[] | "\(.name)\t\(.pin)"' <<<"$consumers_json")
 	# Restrict the consumers_json to only the filtered names.
 	consumers_json=$(jq --argjson keep "$filtered" '[.[] | select(.name as $n | $keep | index($n))]' <<<"$consumers_json")
 fi
@@ -177,7 +210,7 @@ text)
 	echo
 	printf '%-28s %-12s %-44s %s\n' "name" "pin" "repo" "path"
 	printf '%-28s %-12s %-44s %s\n' "----" "---" "----" "----"
-	jq -r '.[] | [.name, .pinned_version, .repo, .local_path] | @tsv' <<<"$consumers_json" |
+	jq -r '.[] | [.name, .pin, .repo, .local_path] | @tsv' <<<"$consumers_json" |
 		while IFS=$'\t' read -r name pin repo path; do
 			printf '%-28s %-12s %-44s %s\n' "$name" "$pin" "$repo" "$path"
 		done

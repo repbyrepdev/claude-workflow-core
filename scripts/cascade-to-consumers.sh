@@ -10,11 +10,18 @@ set -euo pipefail
 # automatically into scripts/release.sh after the gh release create
 # step succeeds; can also be invoked manually.
 #
-# Idempotent: skips consumers whose pinned_version == NEW; skips
+# Idempotent: skips consumers already pinned at NEW; skips
 # consumers that already have an open auto:plugin-release-cascade
 # issue with this exact (NEW, OLD) pair (search via gh issue list).
 # Skips consumers whose repo GitHub reports as archived, or that no
 # longer resolve (deleted, renamed, not visible) — read live per run.
+#
+# (#2708) A consumer's pin is read live too: the rev: its own
+# .pre-commit-config.yaml gives this plugin on its default branch, through
+# the GitHub API and _lib/resolve-plugin-pin.sh (plugin_pin_remote). The
+# pinned_version consumers.yml used to carry was written at bootstrap and
+# never moved, so every cascade issue named a months-old version. When the
+# pin cannot be read, the issue says so instead of naming one.
 #
 # Usage:
 #   scripts/cascade-to-consumers.sh                # cascade all consumers, version from plugin.json
@@ -253,8 +260,18 @@ fi
 # shellcheck source=../_lib/resolve-plugin-identity.sh
 . "$_CASCADE_IDENTITY_LIB"
 require_plugin_identity
+# (#2708) The one reader of a consumer's pin. Sourced after the identity lib,
+# so it matches this plugin's own repository.
+_CASCADE_PIN_LIB="$_CASCADE_LIB_DIR/../_lib/resolve-plugin-pin.sh"
+if [ ! -f "$_CASCADE_PIN_LIB" ]; then
+	echo "cascade-to-consumers: pin lib missing at $_CASCADE_PIN_LIB" >&2
+	exit 2
+fi
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$_CASCADE_PIN_LIB"
 
-# Render the issue body for a consumer. Args: consumer_name old_ver.
+# Render the issue body for a consumer. Args: consumer_name, the pin it had
+# ("v0.34.1", a commit, or "unknown — <why>").
 # Heredoc indirection via printf so callers can pipe directly into
 # `gh issue create --body-file -` without intermediate tmp files
 # leaking under signals.
@@ -263,7 +280,7 @@ _render_body() {
 	cat <<EOF
 **Area:** Infrastructure
 
-$PLUGIN_NAME has released **v$NEW_VER** (previously pinned: v$old).
+$PLUGIN_NAME has released **v$NEW_VER** (previously pinned: $old).
 
 Run on this machine to refresh:
 
@@ -326,8 +343,7 @@ for ((i = 0; i < n; i++)); do
 	# r3 silent-failure-hunter LOW: explicit 2>"$yq_err" guard per the r2
 	# mandate (previously bare jq -r). Catches set -e abort with diagnostic.
 	if ! name=$(jq -r '.name // empty' <<<"$entry" 2>"$yq_err") ||
-		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err") ||
-		! old_ver=$(jq -r '.pinned_version // empty' <<<"$entry" 2>>"$yq_err"); then
+		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err"); then
 		echo "cascade-to-consumers: jq -r failed extracting fields for consumer[$i]:" >&2
 		cat "$yq_err" >&2
 		_log "consumer[$i]" "<unknown>" "<unknown>" "fail-jq-extract" "" "$(cat "$yq_err")"
@@ -338,19 +354,14 @@ for ((i = 0; i < n; i++)); do
 
 	# Reject malformed entries explicitly rather than letting `--repo ''`
 	# leak into the gh call + audit log.
-	if [ -z "$name" ] || [ -z "$repo" ] || [ -z "$old_ver" ]; then
-		echo "[FAIL] consumer[$i] missing required field (name='$name' repo='$repo' pinned_version='$old_ver')" >&2
-		_log "${name:-<missing>}" "${repo:-<missing>}" "${old_ver:-<missing>}" "fail-malformed-entry" "" "consumer[$i] missing required field"
+	# The pin is not known until it is read below, after the repository is
+	# known to exist.
+	old_ver="unknown"
+	if [ -z "$name" ] || [ -z "$repo" ]; then
+		echo "[FAIL] consumer[$i] missing required field (name='$name' repo='$repo')" >&2
+		_log "${name:-<missing>}" "${repo:-<missing>}" "$old_ver" "fail-malformed-entry" "" "consumer[$i] missing required field"
 		failed=$((failed + 1))
 		worst_rc=3
-		continue
-	fi
-
-	# Skip consumers already on the new version.
-	if [ "$old_ver" = "$NEW_VER" ]; then
-		echo "[CURRENT] $name ($repo) — pinned $old_ver matches v$NEW_VER"
-		_log "$name" "$repo" "$old_ver" "skip-current"
-		skipped_current=$((skipped_current + 1))
 		continue
 	fi
 
@@ -412,7 +423,36 @@ for ((i = 0; i < n; i++)); do
 		;;
 	esac
 
-	title="feat: refresh from plugin v$NEW_VER (was v$old_ver)"
+	# (#2708) The consumer's own pin, read from its default branch. Read-only,
+	# so --dry-run reads it too. A pin that cannot be read is said to be
+	# unknown, in the title and the body, never guessed.
+	pin_rc=0
+	plugin_pin_remote "$repo" || pin_rc=$?
+	pin=$PLUGIN_PIN_REMOTE
+	if [ "$pin_rc" -eq 0 ] && [ -n "$pin" ]; then
+		if [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			old_ver=$pin
+			was="v$pin"
+		else
+			# A frozen commit pin: shown as written.
+			old_ver=$pin
+			was=$pin
+		fi
+		# Skip consumers already on the new version.
+		if [ "$old_ver" = "$NEW_VER" ]; then
+			echo "[CURRENT] $name ($repo) — pinned v$old_ver matches v$NEW_VER"
+			_log "$name" "$repo" "$old_ver" "skip-current"
+			skipped_current=$((skipped_current + 1))
+			continue
+		fi
+	else
+		was="unknown — $PLUGIN_PIN_REMOTE_WHY"
+		echo "[PIN-UNKNOWN] $name ($repo) — $PLUGIN_PIN_REMOTE_WHY"
+	fi
+	# A stable title, without the pin (CR on #2709): the open-issue match is
+	# on the title, so a pin in it opened a second issue whenever the pin moved
+	# or could not be read. The body says which pin the consumer had.
+	title="feat: refresh from plugin v$NEW_VER"
 
 	# Idempotency MUST be label-based to survive future title-format drift.
 	# Ensure the auto:plugin-release-cascade label exists in the consumer
@@ -480,7 +520,7 @@ for ((i = 0; i < n; i++)); do
 		# Render body to a variable so we can `printf '%s\n'` it (preserves
 		# the trailing newline a heredoc produces — r3 silent-failure-hunter
 		# LOW: bare `printf '%s' "$body"` would byte-mismatch heredoc-pipe).
-		body=$(_render_body "$name" "$old_ver")
+		body=$(_render_body "$name" "$was")
 		# Create the issue with --label so future idempotency checks can find
 		# it (label is now guaranteed to exist in the consumer repo).
 		if ! issue_url=$(printf '%s\n' "$body" |

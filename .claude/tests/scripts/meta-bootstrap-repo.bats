@@ -52,7 +52,7 @@ teardown() {
 	# #234/#2379: the byte-SSOT CodeRabbit base is written, AND the live
 	# .coderabbit.yaml is composed from it. Since #2254/#2257,
 	# compose-coderabbit.sh appends per-file canonical-mirror-hook
-	# `!.claude/hooks/<name>` excludes to .reviews.auto_review.path_filters — and
+	# `!.claude/hooks/<name>` excludes to .reviews.path_filters — and
 	# that yq pass reflows base's folded block scalars + drops blank lines — so
 	# the composed config is NOT byte-identical to base (the prior
 	# `diff base composed` was stale, predating #2254, + brittle to yq's reflow).
@@ -86,7 +86,7 @@ teardown() {
 	# via yq on the parsed path_filters (NOT grep: the injected head_comment also
 	# quotes the `!.claude/hooks/<name>` pattern, so a raw grep over-counts by 1).
 	n_canonical=$(find "$REPO_ROOT/hooks" -maxdepth 1 -name '*.sh' | wc -l | tr -d ' ')
-	n_excluded=$(yq '[.reviews.auto_review.path_filters[] | select(test("^!\.claude/hooks/"))] | length' "$TEST_TMP/target/.coderabbit.yaml")
+	n_excluded=$(yq '[.reviews.path_filters[] | select(test("^!\.claude/hooks/"))] | length' "$TEST_TMP/target/.coderabbit.yaml")
 	[ "$n_excluded" -gt 0 ]
 	[ "$n_excluded" -eq "$n_canonical" ]
 	# Base content survives compose (not just determinism): a known base key.

@@ -37,7 +37,6 @@ consumers:
   - name: alpha
     repo: org/alpha
     local_path: $TEST_TMP/consumer
-    pinned_version: "9.9.9"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-05-28
     contact: "@t"

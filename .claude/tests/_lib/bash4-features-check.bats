@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/bash4-features-check.sh
+# covers: _lib/bash4-features-check.sh _lib/require-bash4.sh
 #
 # #2645 — first behavioral coverage for the bash-3.2 portability SSOT (it was
 # pattern-matched, never executed, and had zero tests). Locks three contracts:
@@ -28,10 +28,26 @@ _chk() {
 # (#2631 — a bare [[ ]] cannot fail on bash 3.2).
 load ../assert
 
-@test "safe shebang (#!/usr/bin/env bash) exempts even declare -A" {
-	run _chk $'#!/usr/bin/env bash\ndeclare -A m=()'
+@test "#2645: no bash shebang exempts a bash-4 feature: env bash and Homebrew's bash are refused" {
+	# On stock macOS `env bash` finds /bin/bash 3.2: the shebang promises
+	# nothing, so it no longer buys an exemption.
+	local sb
+	for sb in '#!/usr/bin/env bash' '#!/opt/homebrew/bin/bash' '#!/usr/bin/env -S bash -e'; do
+		run _chk "$sb"$'\ndeclare -A m=()'
+		[ "$status" -eq 1 ] || {
+			echo "$sb with declare -A was not refused: $output"
+			return 1
+		}
+		assert_output_contains "declare -A" || return 1
+		assert_output_contains "whatever the shebang says" || return 1
+	done
+}
+
+@test "#2645: a non-bash interpreter is out of scope" {
+	run _chk $'#!/bin/sh\ndeclare -A m=()'
 	[ "$status" -eq 0 ] || return 1
-	[ -z "$output" ]
+	run _chk $'#!/usr/bin/env bats\ndeclare -A m=()'
+	[ "$status" -eq 0 ] || return 1
 }
 
 @test "#!/bin/bash with clean 3.2 code passes" {
@@ -59,10 +75,12 @@ load ../assert
 	run _chk $'#!/bin/bash \t\ndeclare -A m'
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"declare -A"* ]] || return 1
+	# (#2645) Every bash interpreter is held to 3.2 now; others never match.
 	run bash4_features_unsafe_shebang '#!/opt/homebrew/bin/bash'
-	[ "$status" -eq 1 ] || return 1
-	[ -z "$output" ] || return 1
+	[ "$status" -eq 0 ] || return 1
 	run bash4_features_unsafe_shebang '#!/usr/bin/env bash'
+	[ "$status" -eq 0 ] || return 1
+	run bash4_features_unsafe_shebang '#!/usr/bin/env python3'
 	[ "$status" -eq 1 ] || return 1
 	[ -z "$output" ]
 }
@@ -417,4 +435,350 @@ _big_body() {
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *'declare -A'* ]] || return 1
 	[[ $output != *'detector errored'* ]]
+}
+
+# ---- quoted text and trailing comments are not code (#2645) ----------------
+#
+# Each of the six features the issue names flags in code, and none flags when
+# the same text sits in a string, a comment (whole-line or trailing), an email
+# address or a URL. The quoted forms used to flag: `;&` in any quotes, and
+# ${v@Q} / ${a[-1]} in single quotes, where nothing expands.
+
+_b4_feature_code() { # $1 = feature key → one line of code that uses it
+	case "$1" in
+	fallthrough) printf '%s' 'case $x in a) echo a ;& b) echo b ;; esac' ;;
+	fallthrough2) printf '%s' 'case $x in a) echo a ;;& b) echo b ;; esac' ;;
+	coproc) printf '%s' 'coproc cat' ;;
+	nameref) printf '%s' 'f() { local -n ref=$1; }' ;;
+	transform) printf '%s' 'echo "${v@Q}"' ;;
+	negsub) printf '%s' 'echo "${a[-1]}"' ;;
+	esac
+}
+
+@test "#2645: each named feature flags in code" {
+	local k
+	for k in fallthrough fallthrough2 coproc nameref transform negsub; do
+		run _chk "#!/bin/bash"$'\n'"$(_b4_feature_code "$k")"
+		[ "$status" -eq 1 ] || {
+			echo "$k in code did not flag: $output"
+			return 1
+		}
+	done
+}
+
+@test "#2645: none flags inside a string, double- or single-quoted" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "a string false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+echo "a ;& b"
+echo 'a ;;& b'
+echo "run coproc cat"
+msg='coproc x'
+echo "use local -n ref"
+echo 'declare -n x'
+echo 'value ${v@Q}'
+echo 'last ${a[-1]}'
+LINES
+}
+
+@test "#2645: none flags in a comment, whole-line or trailing" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "a comment false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+# use ;& to fall through
+# ;;& tests the next pattern
+# coproc is bash 4
+# local -n is bash 4.3
+# ${v@Q} quotes
+# ${a[-1]} is the last
+echo hi # ;& falls through
+true # ;;& too
+true # coproc cat
+true # local -n ref
+true # ${v@Q} and ${a[-1]}
+LINES
+}
+
+@test "#2645: none flags in an email address or a URL" {
+	local line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "#!/bin/bash"$'\n'"$line"
+		[ "$status" -eq 0 ] || {
+			echo "an email or URL false-positived: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+echo "mail admin@Qhost.example"
+echo "${user}@Example.com"
+git config user.email t@n.example
+curl "https://h.example/p?a=1;&b=2"
+curl "https://h.example/p?a=1;& b=2"
+curl 'https://h.example/q?x=1;;& y=2'
+curl "https://h.example/x[-1]"
+curl "https://h.example/${v}@Q"
+curl "https://h.example/coproc"
+curl "https://h.example/local -n"
+LINES
+}
+
+@test "#2645: a feature next to a quoted string still flags" {
+	run _chk $'#!/bin/bash\necho "a b" ; case $x in a) echo a ;& b) echo b ;; esac'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/bin/bash\necho \'${v@Q}\' "${a[-1]}"'
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "negative array subscripts" || return 1
+}
+
+# ---- the shebang contract: declared and guarded bash 4 (#2645 item 3) ---------
+
+_b4_guarded() { # $1 = shebang, $2 = declaration line ("" for none), $3 = the line(s) before the code
+	printf '%s\n' "$1"
+	[ -z "$2" ] || printf '%s\n' "$2"
+	printf '%s\n' 'set -euo pipefail'
+	[ -z "$3" ] || printf '%s\n' "$3"
+	printf '%s\n' 'declare -A m=()' 'echo "${#m[@]}"'
+}
+_B4_GUARD_LINE='. "$(dirname "${BASH_SOURCE[0]}")/../_lib/require-bash4.sh"'
+_B4_DECL='# bash4-required: associative arrays index the cache by key'
+
+@test "#2645: a bash4-required declaration with the guard as its first command is accepted" {
+	local sb
+	for sb in '#!/usr/bin/env bash' '#!/bin/bash'; do
+		run _chk "$(_b4_guarded "$sb" "$_B4_DECL" "$_B4_GUARD_LINE")"
+		[ "$status" -eq 0 ] || {
+			echo "a declared, guarded file ($sb) was refused: $output"
+			return 1
+		}
+	done
+}
+
+@test "#2645: a declaration without the guard is refused" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" '')"
+	[ "$status" -eq 1 ] || {
+		echo "a declaration with no guard was accepted: $output"
+		return 1
+	}
+	assert_output_contains "does not source _lib/require-bash4.sh" || return 1
+}
+
+@test "#2645: the guard must come first: a command before it is refused" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" "echo starting"$'\n'"$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || {
+		echo "a guard after another command was accepted: $output"
+		return 1
+	}
+	assert_output_contains "does not source _lib/require-bash4.sh" || return 1
+}
+
+@test "#2645: the guard without a declaration does not allow bash 4" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' '' "$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || {
+		echo "a guard without the declaration allowed bash 4: $output"
+		return 1
+	}
+	assert_output_contains "declare -A" || return 1
+	# A reasonless declaration is no declaration.
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' '# bash4-required:' "$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || return 1
+}
+
+@test "#2645: require-bash4.sh stops a too-old bash with a clear message and lets a new enough one through" {
+	# Always run, on any machine (CR on #2709): BASH_VERSINFO is read-only, so
+	# copies of the guard with the threshold moved make the running bash
+	# "too old" and "new enough" in turn, whatever version it is.
+	local guard sh v
+	guard="${BATS_TEST_DIRNAME}/../../../_lib/require-bash4.sh"
+	grep -q -- '-lt 4 ]' "$guard" || {
+		echo "the guard's threshold is not where this test moves it"
+		return 1
+	}
+	sed 's/-lt 4 ]/-lt 99 ]/' "$guard" >"$BATS_TEST_TMPDIR/too-old.sh"
+	sed 's/-lt 4 ]/-lt 0 ]/' "$guard" >"$BATS_TEST_TMPDIR/new-enough.sh"
+	run bash -c '. "$1"; echo REACHED' _ "$BATS_TEST_TMPDIR/too-old.sh"
+	[ "$status" -ne 0 ] || {
+		echo "the too-old branch let the script go on: $output"
+		return 1
+	}
+	assert_output_contains "needs bash 4+" || return 1
+	assert_output_contains "brew install bash" || return 1
+	assert_output_lacks "REACHED" || return 1
+	run bash -c '. "$1"; echo REACHED' _ "$BATS_TEST_TMPDIR/new-enough.sh"
+	[ "$status" -eq 0 ] || {
+		echo "the new-enough branch stopped the script: $output"
+		return 1
+	}
+	assert_output_contains "REACHED" || return 1
+	# And the real guard against each real bash this machine has.
+	for sh in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash; do
+		[ -x "$sh" ] || continue
+		v=$("$sh" -c 'echo "${BASH_VERSINFO[0]}"') || continue
+		run "$sh" -c '. "$1"; echo REACHED' _ "$guard"
+		if [ "$v" -lt 4 ]; then
+			[ "$status" -ne 0 ] || return 1
+			assert_output_contains "needs bash 4+" || return 1
+		else
+			[ "$status" -eq 0 ] || return 1
+			assert_output_contains "REACHED" || return 1
+		fi
+	done
+}
+
+# ---- (CR on #2709) the shebang parser, the guard check, ANSI-C strings -------
+
+_chk_bounded() { # $1 = content; the check in a fresh set -u bash, killed after 10s
+	run bash -c '
+		set -u
+		. "$1"
+		( bash4_features_check_content fixture.sh "$2" ) &
+		p=$!
+		for _ in $(seq 1 100); do
+			kill -0 "$p" 2>/dev/null || break
+			sleep 0.1
+		done
+		if kill -0 "$p" 2>/dev/null; then
+			kill "$p"
+			echo HUNG
+			exit 124
+		fi
+		wait "$p"
+	' _ "$LIB" "$1"
+}
+
+@test "#2709: a malformed env shebang neither hangs nor aborts under set -u" {
+	local sb
+	for sb in '#!/usr/bin/env -u' '#!/usr/bin/env -C' '#!' '#!/usr/bin/env'; do
+		_chk_bounded "$sb"$'\ndeclare -A m'
+		[ "$status" -eq 0 ] || {
+			echo "'$sb' gave $status (124 = hung): $output"
+			return 1
+		}
+	done
+}
+
+@test "#2709: only a real source of _lib/require-bash4.sh counts as the guard" {
+	local decl='# bash4-required: associative arrays index the cache by key' line
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$decl" "$line")"
+		[ "$status" -eq 1 ] || {
+			echo "a mention passed as the guard: $line → $output"
+			return 1
+		}
+	done <<'LINES'
+. ./other.sh # require-bash4.sh
+source "$x" || true; echo _lib/require-bash4.sh
+. ../_lib/require-bash4.sh.bak
+. ../_lib/require-bash4.sh && echo more
+source ./other.sh _lib/require-bash4.sh
+. "$(dirname "$0")/other.sh" ../_lib/require-bash4.sh
+LINES
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$decl" "$_B4_GUARD_LINE # the guard")"
+	[ "$status" -eq 0 ] || {
+		echo "the real guard with a trailing comment was refused: $output"
+		return 1
+	}
+}
+
+@test "#2709: an escaped quote in an ANSI-C string does not hide a feature after it" {
+	run _chk $'#!/bin/bash\nx=$\'\\\'\'; case $y in a) echo a ;& b) :;; esac'
+	[ "$status" -eq 1 ] || {
+		echo "the ;& after an ANSI-C string was hidden: $output"
+		return 1
+	}
+	assert_output_contains ";& / ;;&" || return 1
+	run _chk $'#!/bin/bash\nmsg=$\'it\\\'s ;& here\''
+	[ "$status" -eq 0 ] || {
+		echo "a ;& inside an ANSI-C string flagged: $output"
+		return 1
+	}
+}
+
+@test "#2709: a .sh file with no shebang, a sourced helper, is held to bash 3.2 too" {
+	run _chk $'# a sourced helper\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "a shebang-less helper with declare -A passed: $output"
+		return 1
+	}
+	run _chk $'# a sourced helper\nhelper() { echo "$1"; }'
+	[ "$status" -eq 0 ] || return 1
+}
+
+@test "#2709: an env -S shebang with the program attached is still a bash shebang" {
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Sbash -e'
+	[ "$status" -eq 0 ] || {
+		echo "-Sbash was not read as bash"
+		return 1
+	}
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Spython3'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/usr/bin/env -Sbash -e\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "a -Sbash file with declare -A passed: $output"
+		return 1
+	}
+}
+
+@test "#2709: quotes nested in a command substitution cannot hide a feature on that line" {
+	run _chk $'#!/bin/bash\nx="$(echo "a\'")" ; echo ${y^^}'
+	[ "$status" -eq 1 ] || {
+		echo "the case transform after a nested-quote substitution was hidden: $output"
+		return 1
+	}
+	assert_output_contains "case transforms" || return 1
+}
+
+@test "#2709: options inside an attached -S string keep parsing: env -S-i bash is bash" {
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -S-i bash'
+	[ "$status" -eq 0 ] || {
+		echo "-S-i bash was not read as bash"
+		return 1
+	}
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Sbash -e'
+	[ "$status" -eq 0 ] || return 1
+	run bash4_features_unsafe_shebang '#!/usr/bin/env -Spython3'
+	[ "$status" -eq 1 ] || return 1
+	run _chk $'#!/usr/bin/env -S-i bash\ndeclare -A m=()'
+	[ "$status" -eq 1 ] || {
+		echo "an env -S-i bash file with declare -A passed: $output"
+		return 1
+	}
+}
+
+@test "#2709: a quoted guard path holding a space is one operand" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" '. "/tmp/work tree/_lib/require-bash4.sh"')"
+	[ "$status" -eq 0 ] || {
+		echo "a quoted guard path with a space was refused: $output"
+		return 1
+	}
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" 'source ./other.sh _lib/require-bash4.sh')"
+	[ "$status" -eq 1 ] || return 1
+}
+
+@test "#2709: a substitution in a comment or a single-quoted string is not active shell text" {
+	run _chk $'#!/bin/bash\necho ok # avoid `${v^^}` on bash 3.2'
+	[ "$status" -eq 0 ] || {
+		echo "a backquote in a comment made the comment text scan as code: $output"
+		return 1
+	}
+	run _chk $'#!/bin/bash\necho \'$(not run) `nor this` ${v^^}\' ; echo ok'
+	[ "$status" -eq 0 ] || {
+		echo "a substitution in single quotes made the string scan as code: $output"
+		return 1
+	}
+	# A real one still leaves the line untouched: fail closed.
+	run _chk $'#!/bin/bash\nx=`date`; echo ${y^^}'
+	[ "$status" -eq 1 ] || return 1
 }

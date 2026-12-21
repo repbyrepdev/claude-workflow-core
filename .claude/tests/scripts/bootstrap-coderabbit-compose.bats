@@ -149,7 +149,7 @@ _run_compose_fixture() {
 	cp "$TMP/canon/beta.sh" "$TMP/consumer/beta.sh"
 	_run_compose_fixture
 	[ "$status" -eq 0 ]
-	run yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml"
+	run yq -r '.reviews.path_filters[]' "$TMP/composed.yaml"
 	[[ $output == *'!.claude/hooks/alpha.sh'* ]] || return 1
 	[[ $output == *'!.claude/hooks/beta.sh'* ]]
 }
@@ -160,7 +160,7 @@ _run_compose_fixture() {
 	printf '#!/bin/bash\necho DIFFERENT\n' >"$TMP/consumer/beta.sh"
 	_run_compose_fixture
 	[ "$status" -eq 0 ]
-	run yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml"
+	run yq -r '.reviews.path_filters[]' "$TMP/composed.yaml"
 	[[ $output == *'!.claude/hooks/alpha.sh'* ]] || return 1
 	[[ $output != *'!.claude/hooks/beta.sh'* ]]
 }
@@ -170,7 +170,7 @@ _run_compose_fixture() {
 	# consumer dir exists but has neither hook
 	_run_compose_fixture
 	[ "$status" -eq 0 ]
-	run yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml"
+	run yq -r '.reviews.path_filters[]' "$TMP/composed.yaml"
 	[[ $output == *'!.claude/hooks/alpha.sh'* ]] || return 1
 	[[ $output == *'!.claude/hooks/beta.sh'* ]]
 }
@@ -191,7 +191,7 @@ _run_compose_fixture() {
 	[[ $output == *"WARNING: cmp failed"* ]] || return 1
 	[[ $output == *"beta.sh"* ]] || return 1
 	chmod 644 "$TMP/consumer/beta.sh"
-	run yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml"
+	run yq -r '.reviews.path_filters[]' "$TMP/composed.yaml"
 	[[ $output == *'!.claude/hooks/alpha.sh'* ]] || return 1
 	[[ $output != *'!.claude/hooks/beta.sh'* ]]
 }
@@ -209,7 +209,7 @@ _run_compose_fixture() {
 	# grep: the base's own '!.claude/_lib/**' DIR-glob is expected (and a
 	# whole-string [[ glob ]] would false-match it against a later hooks .sh
 	# line), so require a per-FILE '.sh' entry on ONE line to count.
-	yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml" >"$TMP/filters.txt"
+	yq -r '.reviews.path_filters[]' "$TMP/composed.yaml" >"$TMP/filters.txt"
 	run grep -E '^!\.claude/_lib/.+\.sh$' "$TMP/filters.txt"
 	[ "$status" -eq 1 ]
 }
@@ -223,6 +223,6 @@ _run_compose_fixture() {
 	cp "$TMP/libcanon/z.sh" "$TMP/libconsumer/z.sh"
 	_run_compose_fixture
 	[ "$status" -eq 0 ]
-	run yq -r '.reviews.auto_review.path_filters[]' "$TMP/composed.yaml"
+	run yq -r '.reviews.path_filters[]' "$TMP/composed.yaml"
 	[[ $output == *'!.claude/_lib/z.sh'* ]]
 }

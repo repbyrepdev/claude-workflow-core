@@ -80,6 +80,17 @@ for cmd in yq jq gh; do
 	}
 done
 
+# (#2708) A consumer's pin is the rev: its own .pre-commit-config.yaml gives
+# this plugin on its default branch, read by the one reader
+# (plugin_pin_remote); consumers.yml no longer carries a stale copy.
+PIN_LIB="$REPO_ROOT/_lib/resolve-plugin-pin.sh"
+[ -f "$PIN_LIB" ] || {
+	echo "cascade-status: $PIN_LIB missing" >&2
+	exit 2
+}
+# shellcheck source=../_lib/resolve-plugin-pin.sh
+. "$PIN_LIB"
+
 yq_err=""
 # shellcheck disable=SC2329,SC2317
 _cleanup() { [ -n "$yq_err" ] && rm -f "$yq_err"; }
@@ -157,17 +168,27 @@ for ((i = 0; i < n; i++)); do
 	fi
 	# r3 silent-failure-hunter LOW: guard every jq -r per the r2 mandate.
 	if ! name=$(jq -r '.name // empty' <<<"$entry" 2>"$yq_err") ||
-		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err") ||
-		! pinned=$(jq -r '.pinned_version // empty' <<<"$entry" 2>>"$yq_err"); then
+		! repo=$(jq -r '.repo // empty' <<<"$entry" 2>>"$yq_err"); then
 		echo "cascade-status: jq failed extracting fields for consumer[$i]:" >&2
 		cat "$yq_err" >&2
 		detection_failures=$((detection_failures + 1))
 		continue
 	fi
-	if [ -z "$name" ] || [ -z "$repo" ] || [ -z "$pinned" ]; then
+	if [ -z "$name" ] || [ -z "$repo" ]; then
 		echo "cascade-status: consumer[$i] missing required field — skipping" >&2
 		detection_failures=$((detection_failures + 1))
 		continue
+	fi
+	# An unreadable pin is "?", counted as a detection failure: never a
+	# guessed version.
+	pin_rc=0
+	plugin_pin_remote "$repo" || pin_rc=$?
+	if [ "$pin_rc" -eq 0 ] && [ -n "$PLUGIN_PIN_REMOTE" ]; then
+		pinned=$PLUGIN_PIN_REMOTE
+	else
+		pinned="?"
+		echo "cascade-status: $name ($repo) — pin unknown: $PLUGIN_PIN_REMOTE_WHY" >&2
+		detection_failures=$((detection_failures + 1))
 	fi
 
 	# is_behind is computed inside the jq builder below (avoids a bash
@@ -178,7 +199,9 @@ for ((i = 0; i < n; i++)); do
 	# filter + take first open — cascade-to-consumers.sh creates ONE
 	# per version per consumer so "any open" is the right semantic.
 	issue_num=""
-	if [ "$pinned" != "$current_ver" ]; then
+	# An unknown pin ("?") is neither behind nor current: no issue query, and
+	# it is not counted behind (CR on #2709); its detection failure stands.
+	if [ "$pinned" != "?" ] && [ "$pinned" != "$current_ver" ]; then
 		if ! issue_num=$(gh issue list --repo "$repo" \
 			--state open \
 			--label auto:plugin-release-cascade \
@@ -193,7 +216,7 @@ for ((i = 0; i < n; i++)); do
 
 	if ! status_json=$(jq --arg n "$name" --arg r "$repo" --arg p "$pinned" \
 		--arg c "$current_ver" --arg i "$issue_num" \
-		'. + [{name:$n, repo:$r, pinned:$p, current:$c, is_behind:($p != $c), open_cascade_issue:$i}]' \
+		'. + [{name:$n, repo:$r, pinned:$p, current:$c, is_behind:($p != "?" and $p != $c), open_cascade_issue:$i}]' \
 		<<<"$status_json" 2>"$yq_err"); then
 		echo "cascade-status: jq failed appending status for consumer[$i]:" >&2
 		cat "$yq_err" >&2
@@ -234,7 +257,7 @@ text)
 	echo
 	printf '%-28s %-12s %-44s %s\n' "name" "pinned" "repo" "open-cascade"
 	printf '%-28s %-12s %-44s %s\n' "----" "------" "----" "------------"
-	jq -r '.[] | [.name, .pinned, .repo, (if .is_behind then (if .open_cascade_issue == "" then "(no open issue — run cascade)" elif .open_cascade_issue == "?" then "?" else "#" + .open_cascade_issue end) else "current" end)] | @tsv' <<<"$status_json" |
+	jq -r '.[] | [.name, .pinned, .repo, (if .pinned == "?" then "? (pin unknown)" elif .is_behind then (if .open_cascade_issue == "" then "(no open issue — run cascade)" elif .open_cascade_issue == "?" then "?" else "#" + .open_cascade_issue end) else "current" end)] | @tsv' <<<"$status_json" |
 		while IFS=$'\t' read -r name pinned repo state; do
 			printf '%-28s %-12s %-44s %s\n' "$name" "$pinned" "$repo" "$state"
 		done

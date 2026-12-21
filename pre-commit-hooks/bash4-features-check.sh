@@ -1,8 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 # v4.24-P (#603) — commit-time gate: refuse staged .sh files that use
-# bash 4.0+ features with `#!/bin/bash` shebang. macOS bash 3.2 would
-# silently fail on those features at runtime.
+# bash 4.0+ features, whatever the shebang (#2645: on stock macOS
+# `#!/usr/bin/env bash` is 3.2 too), unless the file declares bash 4 and
+# runs _lib/require-bash4.sh first. macOS bash 3.2 would fail on those
+# features at runtime, or refuse to parse the file at all.
 #
 # Rule lives in .claude/_lib/bash4-features-check.sh — same lib consumed
 # by .claude/hooks/bash4-features-write-guard.sh (PreToolUse Write/Edit/MultiEdit gate).

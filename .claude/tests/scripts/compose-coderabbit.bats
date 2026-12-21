@@ -193,12 +193,12 @@ EOF
 	printf '#!/bin/bash\n' >"$TMP/hooks/beta.sh"
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/hooks" "$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/beta.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/beta.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/beta.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/beta.sh" ]
 	# Exactly the canonical set is excluded — $BASE had no path_filters, so a
 	# count of 2 proves no extra/leaked entries (a consumer-authored hook not in
 	# COMPOSE_CR_HOOKS_DIR is never enumerated, hence never excluded).
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 2 ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 2 ]
 	# base content survives the injection.
 	[ "$(yq -r '.reviews.auto_review.base_branches[0]' "$TMP/.coderabbit.yaml")" = "main" ]
 }
@@ -208,10 +208,10 @@ EOF
 	printf '#!/bin/bash\n' >"$TMP/hooks/alpha.sh"
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/hooks" "$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
-	n1=$(yq -r '[.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")] | length' "$TMP/.coderabbit.yaml")
+	n1=$(yq -r '[.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")] | length' "$TMP/.coderabbit.yaml")
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/hooks" "$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
-	n2=$(yq -r '[.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")] | length' "$TMP/.coderabbit.yaml")
+	n2=$(yq -r '[.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")] | length' "$TMP/.coderabbit.yaml")
 	# Exactly one occurrence each run (not doubled) — result recomputed from base.
 	[ "$n1" -eq 1 ]
 	[ "$n2" -eq 1 ]
@@ -223,21 +223,20 @@ EOF
 	# `= new` would silently wipe them and pass the empty-base tests).
 	cat >"$TMP/pf-base.yaml" <<'EOF'
 reviews:
-  auto_review:
-    path_filters:
-      - "!**/*.md"
-      - "!LICENSE"
+  path_filters:
+    - "!**/*.md"
+    - "!LICENSE"
 EOF
 	mkdir -p "$TMP/hooks"
 	printf '#!/bin/bash\n' >"$TMP/hooks/alpha.sh"
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/hooks" "$SCRIPT" --base "$TMP/pf-base.yaml" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
 	# Pre-existing filters SURVIVE (appended-to, not replaced).
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!**/*.md")' "$TMP/.coderabbit.yaml")" = "!**/*.md" ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!LICENSE")' "$TMP/.coderabbit.yaml")" = "!LICENSE" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!**/*.md")' "$TMP/.coderabbit.yaml")" = "!**/*.md" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!LICENSE")' "$TMP/.coderabbit.yaml")" = "!LICENSE" ]
 	# New hook exclusion appended after them; total = 2 existing + 1 hook.
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 3 ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 3 ]
 }
 
 @test "#2254: existing-but-empty hooks dir → no exclusions appended" {
@@ -260,9 +259,9 @@ EOF
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/consumer-hooks" \
 		"$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
-	[ -z "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/beta.sh")' "$TMP/.coderabbit.yaml")" ]
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
+	[ -z "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/beta.sh")' "$TMP/.coderabbit.yaml")" ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
 	# part 2: the appended exclusions are annotated. The comment renders directly
 	# under `path_filters:` (above the entries); grep is robust (yq head_comment
 	# read-back is finicky). Matches the reworded annotation.
@@ -279,9 +278,9 @@ EOF
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/consumer-hooks" \
 		"$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
 	# exactly one exclusion — pin the count so a stray/duplicate entry can't slip.
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
 }
 
 @test "#2257: cmp ERROR (consumer mirror unreadable) → kept REVIEWED + WARNING, not silently excluded" {
@@ -295,7 +294,7 @@ EOF
 		"$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
 	# kept REVIEWED (NOT excluded)
-	[ -z "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" ]
+	[ -z "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" ]
 	# WARNING emitted (not silent). #2427: the message now carries the full
 	# canonical path (dir-disambiguated for hooks vs _lib), so match loosely.
 	[[ $output == *"cmp failed comparing canonical"* ]] || return 1
@@ -315,11 +314,11 @@ EOF
 		"$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
 	# byte-identical mirror → excluded per-file.
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/_lib/gamma.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/_lib/gamma.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/_lib/gamma.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/_lib/gamma.sh" ]
 	# consumer-overridden → NOT excluded (stays reviewed).
-	[ -z "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/_lib/delta.sh")' "$TMP/.coderabbit.yaml")" ]
+	[ -z "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/_lib/delta.sh")' "$TMP/.coderabbit.yaml")" ]
 	# exactly the one byte-identical _lib mirror excluded ($BASE had no path_filters).
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 1 ]
 }
 
 @test "#2427: BOTH canonical hooks AND _lib populated → exclusions from both, joined (the _all_excl accumulation path)" {
@@ -339,10 +338,10 @@ EOF
 		"$SCRIPT" --base "$BASE" --out "$TMP/.coderabbit.yaml"
 	[ "$status" -eq 0 ]
 	# BOTH the hook AND the _lib mirror exclusions are present.
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
-	[ "$(yq -r '.reviews.auto_review.path_filters[] | select(. == "!.claude/_lib/gamma.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/_lib/gamma.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/hooks/alpha.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/hooks/alpha.sh" ]
+	[ "$(yq -r '.reviews.path_filters[] | select(. == "!.claude/_lib/gamma.sh")' "$TMP/.coderabbit.yaml")" = "!.claude/_lib/gamma.sh" ]
 	# exactly two exclusions, no dropped/merged/duplicated entry ($BASE had none).
-	[ "$(yq -r '.reviews.auto_review.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 2 ]
+	[ "$(yq -r '.reviews.path_filters | length' "$TMP/.coderabbit.yaml")" -eq 2 ]
 }
 
 @test "#2449: declared canonical HOOKS dir that is MISSING aborts (exit 2) — fail-closed, no silent skip" {
@@ -361,4 +360,197 @@ EOF
 	run env COMPOSE_CR_HOOKS_DIR="$TMP/empty-hooks" COMPOSE_CR_LIB_DIR="$TMP/genuinely-absent-lib" "$SCRIPT" --base "$BASE"
 	[ "$status" -eq 2 ]
 	[[ $output == *"canonical _lib dir is missing"* ]]
+}
+
+@test "#2708: an overlay's path_filters under auto_review are emitted at reviews.path_filters" {
+	# CodeRabbit reads reviews.path_filters only; under reviews.auto_review
+	# the key is unrecognized and the filters are ignored. An overlay written
+	# for the old location must keep its filters, after the base's.
+	cat >"$TMP/pf-base.yaml" <<'EOF'
+reviews:
+  path_filters:
+    - "!**/*.md"
+  auto_review:
+    enabled: true
+EOF
+	cat >"$TMP/pf-overlay.yaml" <<'EOF'
+reviews:
+  auto_review:
+    path_filters:
+      - "!vendor/**"
+      - "!dist/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/pf-base.yaml" --overlay "$TMP/pf-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 0 ] || {
+		echo "compose failed: $output"
+		return 1
+	}
+	case "$output" in
+	*"reviews.auto_review.path_filters is not a CodeRabbit key"*) ;;
+	*)
+		echo "the move was not reported: $output"
+		return 1
+		;;
+	esac
+	[ "$(yq -r '.reviews.path_filters | join(",")' "$TMP/.coderabbit.yaml")" = '!**/*.md,!vendor/**,!dist/**' ] || {
+		echo "path_filters: $(yq -r '.reviews.path_filters' "$TMP/.coderabbit.yaml")"
+		return 1
+	}
+	[ "$(yq -r '.reviews.auto_review | has("path_filters")' "$TMP/.coderabbit.yaml")" = false ] || return 1
+	[ "$(yq -r '.reviews.auto_review.enabled' "$TMP/.coderabbit.yaml")" = true ] || return 1
+}
+
+@test "#2708: path_filters under auto_review that are not a list of strings fail the compose closed" {
+	cat >"$TMP/pf-overlay.yaml" <<'EOF'
+reviews:
+  auto_review:
+    path_filters: "src/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/pf-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 2 ] || {
+		echo "a non-list old-location path_filters gave $status: $output"
+		return 1
+	}
+	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+# _includes <file> — the include patterns (no leading "!") in its path_filters.
+_includes() {
+	yq -r '[(.reviews.path_filters, .reviews.auto_review.path_filters) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("^!") | not)] | join(" ")' "$1"
+}
+
+@test "#2708: the repo's base and composed config hold no include pattern" {
+	# Any include turns path_filters into an allowlist; beside !**/*.md, four
+	# of them turned CodeRabbit's review off for this repository.
+	local root="${BATS_TEST_DIRNAME}/../../.."
+	local f inc
+	for f in .coderabbit.base.yaml .coderabbit.yaml; do
+		inc=$(_includes "$root/$f") || return 1
+		[ -z "$inc" ] || {
+			echo "$f has include pattern(s): $inc"
+			return 1
+		}
+	done
+	[ "$(yq -r '.reviews.path_filters | length' "$root/.coderabbit.yaml")" -gt 0 ] || return 1
+}
+
+@test "#2708: compose refuses an include pattern in the base" {
+	cat >"$TMP/inc-base.yaml" <<'EOF'
+reviews:
+  path_filters:
+    - "!LICENSE"
+    - "src/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/inc-base.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 2 ] || {
+		echo "a base include gave $status: $output"
+		return 1
+	}
+	case "$output" in
+	*'include pattern(s) in path_filters: ["src/**"]'*allowlist*) ;;
+	*)
+		echo "the refusal did not name the include and the rule: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+@test "#2708: compose refuses an overlay include without the opt-in, at either location" {
+	mkdir -p "$TMP/emptyhooks"
+	local loc
+	for loc in new old; do
+		if [ "$loc" = new ]; then
+			printf 'reviews:\n  path_filters:\n    - "src/**"\n' >"$TMP/inc-overlay.yaml"
+		else
+			printf 'reviews:\n  auto_review:\n    path_filters:\n      - "src/**"\n' >"$TMP/inc-overlay.yaml"
+		fi
+		run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+		[ "$status" -eq 2 ] || {
+			echo "an overlay include ($loc location) gave $status: $output"
+			return 1
+		}
+		case "$output" in
+		*"x-allowlist-intended: true"*) ;;
+		*)
+			echo "the refusal did not name the opt-in: $output"
+			return 1
+			;;
+		esac
+		[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+	done
+}
+
+@test "#2708: x-allowlist-intended lets an overlay add an include, and is dropped" {
+	cat >"$TMP/inc-overlay.yaml" <<'EOF'
+x-allowlist-intended: true
+reviews:
+  path_filters:
+    - "src/**"
+EOF
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 0 ] || {
+		echo "an opted-in overlay include gave $status: $output"
+		return 1
+	}
+	[ "$(_includes "$TMP/.coderabbit.yaml")" = "src/**" ] || return 1
+	[ "$(yq -r 'has("x-allowlist-intended")' "$TMP/.coderabbit.yaml")" = false ] || {
+		echo "the opt-in key reached CodeRabbit's file: $(cat "$TMP/.coderabbit.yaml")"
+		return 1
+	}
+}
+
+@test "#2709: an empty include pattern in the base is refused" {
+	# "" has no leading "!", so it is an include; joined text hid it.
+	printf 'reviews:\n  path_filters:\n    - "!LICENSE"\n    - ""\n' >"$TMP/inc-base.yaml"
+	mkdir -p "$TMP/emptyhooks"
+	run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$TMP/inc-base.yaml" --out "$TMP/.coderabbit.yaml"
+	[ "$status" -eq 2 ] || {
+		echo "an empty base include gave $status: $output"
+		return 1
+	}
+	case "$output" in
+	*'1 include pattern(s) in path_filters: [""]'*) ;;
+	*)
+		echo "the refusal did not show the empty pattern: $output"
+		return 1
+		;;
+	esac
+	[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+}
+
+@test "#2709: an empty include pattern in an overlay is refused without the opt-in, at either location" {
+	mkdir -p "$TMP/emptyhooks"
+	local loc
+	for loc in new old; do
+		if [ "$loc" = new ]; then
+			printf 'reviews:\n  path_filters:\n    - ""\n' >"$TMP/inc-overlay.yaml"
+		else
+			printf 'reviews:\n  auto_review:\n    path_filters:\n      - ""\n' >"$TMP/inc-overlay.yaml"
+		fi
+		run env COMPOSE_CR_HOOKS_DIR="$TMP/emptyhooks" "$SCRIPT" --base "$BASE" --overlay "$TMP/inc-overlay.yaml" --out "$TMP/.coderabbit.yaml"
+		[ "$status" -eq 2 ] || {
+			echo "an empty overlay include ($loc location) gave $status: $output"
+			return 1
+		}
+		case "$output" in
+		*'has 1 include pattern(s) in path_filters: [""]'*) ;;
+		*)
+			echo "the refusal ($loc location) does not list the empty include: $output"
+			return 1
+			;;
+		esac
+		case "$output" in
+		*"x-allowlist-intended: true"*) ;;
+		*)
+			echo "the refusal ($loc location) does not name the opt-in: $output"
+			return 1
+			;;
+		esac
+		[ ! -e "$TMP/.coderabbit.yaml" ] || return 1
+	done
 }

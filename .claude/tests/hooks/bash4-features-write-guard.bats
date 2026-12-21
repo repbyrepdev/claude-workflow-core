@@ -96,12 +96,12 @@ load ../assert
 	[[ $output == *'"permissionDecision":"deny"'* ]]
 }
 
-@test "same edit against an env-bash file is allowed (post-edit shebang is safe)" {
-	local target="$TEST_TMP/safe.sh"
+@test "#2645: the same edit against an env-bash file is denied too: no shebang exempts" {
+	local target="$TEST_TMP/envbash.sh"
 	printf '#!/usr/bin/env bash\nset -u\necho existing\n' >"$target"
 	_run_edit "$target" 'echo existing' 'mapfile -d "" arr <input'
 	[ "$status" -eq 0 ] || return 1
-	[[ $output != *'"permissionDecision":"deny"'* ]]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
 }
 
 @test "shebang-DOWNGRADE edit is denied: post-edit file is scanned, not pre-edit (#2645 r2)" {
@@ -153,10 +153,16 @@ _run_multiedit() {
 	[[ $output == *'"permissionDecision":"deny"'* ]]
 }
 
-@test "MultiEdit creating a NEW env-bash file with a bash-4 feature stays allowed" {
-	_run_multiedit "$TEST_TMP/brandnew-safe.sh" $'#!/usr/bin/env bash\nset -u\ndeclare -A m\n'
+@test "#2645: a NEW env-bash file with a bash-4 feature is denied unless declared and guarded" {
+	_run_multiedit "$TEST_TMP/brandnew-envbash.sh" $'#!/usr/bin/env bash\nset -u\ndeclare -A m\n'
 	[ "$status" -eq 0 ] || return 1
-	[[ $output != *'"permissionDecision":"deny"'* ]]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	# Declared, and the guard runs first: allowed.
+	_run_multiedit "$TEST_TMP/brandnew-guarded.sh" "$(printf '%s\n' '#!/usr/bin/env bash' \
+		'# bash4-required: associative arrays index the cache by key' 'set -u' \
+		'. "$(dirname "${BASH_SOURCE[0]}")/../_lib/require-bash4.sh"' 'declare -A m')"
+	[ "$status" -eq 0 ] || return 1
+	[[ $output != *'"permissionDecision":"deny"'* ]] || return 1
 }
 
 @test "unreadable EXEMPT file is allowed: exemptions precede reconstruction (backup r2)" {

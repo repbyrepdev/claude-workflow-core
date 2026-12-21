@@ -434,3 +434,48 @@ teardown() {
 		return 1
 	}
 }
+
+@test "#2645: each logged row records the bash its tests ran under" {
+	# The weekly baseline runs under bash 3.2 and a modern bash; the push gate
+	# counts it only when both passed, which it can tell only from the rows.
+	local cand maj seen=""
+	mkdir -p "$TEST_TMP/.claude/tests"
+	printf '%s\n' '#!/usr/bin/env bats' '@test "ok" { true; }' >"$TEST_TMP/.claude/tests/ok.bats"
+	for cand in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash; do
+		[ -x "$cand" ] || continue
+		maj=$("$cand" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null) || continue
+		case " $seen " in *" $maj "*) continue ;; esac
+		seen="$seen $maj"
+		: >"$TEST_TMP/rows.jsonl"
+		BATS_LOG="$TEST_TMP/rows.jsonl" run "$SCRIPT" --baseline --shell "$cand" "$TEST_TMP/.claude/tests/ok.bats"
+		[ "$status" -eq 0 ] || {
+			echo "the run under $cand failed: $output"
+			return 1
+		}
+		[ "$(jq -r '.shell_major' "$TEST_TMP/rows.jsonl")" = "$maj" ] || {
+			echo "the row under $cand ($maj) records: $(cat "$TEST_TMP/rows.jsonl")"
+			return 1
+		}
+		[ "$(jq -r '.shell | startswith("'"$maj"'.")' "$TEST_TMP/rows.jsonl")" = "true" ] || {
+			echo "the row does not record the bash version: $(cat "$TEST_TMP/rows.jsonl")"
+			return 1
+		}
+		[ "$(jq -r '.baseline' "$TEST_TMP/rows.jsonl")" = "true" ] || return 1
+	done
+	[ -n "$seen" ] || skip "no bash found at the usual paths (#2645)"
+	# A machine with one bash major checks one row: say so in the TAP output
+	# (CR on #2709), so the missing second shell is visible.
+	case "$seen" in
+	*" "*" "*) ;;
+	*)
+		# scripts/test.sh shows TAP notes only for failing suites, so a run
+		# that must prove both shells says so with CI_REQUIRE_DUAL_BASH=1
+		# (CR on #2709).
+		echo "# only one bash major here ($seen): the other shell's row was not checked" >&3
+		if [ "${CI_REQUIRE_DUAL_BASH:-0}" = 1 ]; then
+			echo "CI_REQUIRE_DUAL_BASH=1, but only one bash major was found:$seen"
+			return 1
+		fi
+		;;
+	esac
+}

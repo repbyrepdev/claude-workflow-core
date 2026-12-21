@@ -36,14 +36,13 @@ _write_valid_consumers() {
 	cat >"$TEST_TMP/.github/consumers.yml" <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
-    pinned_version: "0.8.5"
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
-    notes: "Homelab consumer"
+    contact: "@maintainer"
+    notes: "Example consumer"
 YAML
 }
 
@@ -54,13 +53,12 @@ _write_valid_consumers_block_scalar() {
 	cat >"$TEST_TMP/.github/consumers.yml" <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
-    pinned_version: "0.8.5"
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
+    contact: "@maintainer"
     notes: |
       Multi-line block-scalar notes
       with several lines of context.
@@ -99,7 +97,6 @@ consumers:
   - name: x
     repo: a/b
     local_path: ~/x
-    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-01
     contact: "@x"
@@ -118,7 +115,6 @@ schema_version: 1
 consumers:
   - name: x
     repo: a/b
-    pinned_version: "0.1.0"
 YAML
 	git add .github/consumers.yml
 	run pre-commit-hooks/consumers-schema-check.sh
@@ -134,7 +130,6 @@ consumers:
   - name: foo
     repo: a/b
     local_path: ~/x
-    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-01
     contact: "@x"
@@ -142,7 +137,6 @@ consumers:
   - name: foo
     repo: a/c
     local_path: ~/y
-    pinned_version: "0.2.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-02
     contact: "@x"
@@ -162,7 +156,6 @@ consumers:
   - name: x
     repo: "not-a-coordinate"
     local_path: ~/x
-    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-01
     contact: "@x"
@@ -174,7 +167,7 @@ YAML
 	[[ $output == *"must be owner/name format"* ]]
 }
 
-@test "fails on non-semver pinned_version" {
+@test "#2708: a retired pinned_version key is refused, naming where the pin lives" {
 	cd "$TEST_TMP" || return 1
 	cat >.github/consumers.yml <<'YAML'
 schema_version: 1
@@ -182,7 +175,7 @@ consumers:
   - name: x
     repo: a/b
     local_path: ~/x
-    pinned_version: "latest"
+    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-01-01
     contact: "@x"
@@ -190,8 +183,30 @@ consumers:
 YAML
 	git add .github/consumers.yml
 	run pre-commit-hooks/consumers-schema-check.sh
-	[ "$status" -eq 1 ]
-	[[ $output == *"must be X.Y.Z semver"* ]]
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"consumers[0].pinned_version is retired (#2708)"* ]] || return 1
+	[[ $output == *".pre-commit-config.yaml"* ]] || return 1
+}
+
+@test "#2708: an entry without pinned_version passes" {
+	cd "$TEST_TMP" || return 1
+	cat >.github/consumers.yml <<'YAML'
+schema_version: 1
+consumers:
+  - name: x
+    repo: a/b
+    local_path: ~/x
+    overrides_file: .claude/local-overrides.yml
+    bootstrap_date: 2026-01-01
+    contact: "@x"
+    notes: "x"
+YAML
+	git add .github/consumers.yml
+	run pre-commit-hooks/consumers-schema-check.sh
+	[ "$status" -eq 0 ] || {
+		echo "an entry without the retired key was refused: $output"
+		return 1
+	}
 }
 
 @test "fails on malformed bootstrap_date" {
@@ -202,7 +217,6 @@ consumers:
   - name: x
     repo: a/b
     local_path: ~/x
-    pinned_version: "0.1.0"
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: "April 2026"
     contact: "@x"
@@ -251,14 +265,13 @@ YAML
 	cat >.github/consumers-other.yml <<'YAML'
 schema_version: 1
 consumers:
-  - name: media-server
-    repo: repbyrepdev/plex_arr_media_stack
-    local_path: ~/media-server
-    pinned_version: "0.8.5"
+  - name: example-consumer
+    repo: acme/example-consumer
+    local_path: ~/example-consumer
     overrides_file: .claude/local-overrides.yml
     bootstrap_date: 2026-04-21
-    contact: "@damien"
-    notes: "Homelab consumer"
+    contact: "@maintainer"
+    notes: "Example consumer"
 YAML
 	git add .github/consumers-other.yml
 	git commit -q -m "add other"

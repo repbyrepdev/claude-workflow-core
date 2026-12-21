@@ -9,7 +9,7 @@ set -euo pipefail
 # base arrays (so a repo's domain area:* labels / path rules EXTEND the base,
 # never silently drop it); base-only keys are preserved. The composed config is
 # then post-processed (#2254): a per-file `!.claude/hooks/<name>` exclusion is
-# appended to reviews.auto_review.path_filters for every CANONICAL hook (the
+# appended to reviews.path_filters for every CANONICAL hook (the
 # sibling hooks/ set) so CR-in-CI skips the byte-identical mirror hooks a
 # consumer carries. With NO overlay AND no resolvable sibling hooks/ dir, the
 # base is emitted verbatim (comments preserved) — the new-repo starter case.
@@ -102,6 +102,38 @@ yq -e 'tag == "!!map"' "$BASE" >/dev/null 2>&1 || {
 	exit 2
 }
 
+# #2708: path_filters hold exclusions only. CodeRabbit treats any include
+# pattern (an entry without a leading "!") as an allowlist: it then reviews
+# only files that match an include, and an exclusion always wins over one
+# (docs.coderabbit.ai/pr-reviews/which-files). Four includes beside a
+# `!**/*.md` turned review off for a whole repository. So the base may never
+# hold one, and an overlay may only when it opts in with a top-level
+# `x-allowlist-intended: true`, which is stripped from the output, so
+# CodeRabbit never sees it. Both locations are checked: an old-location
+# reviews.auto_review.path_filters is moved to reviews.path_filters below.
+_CR_INCLUDES='[(.reviews.path_filters, .reviews.auto_review.path_filters) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("^!") | not)]'
+# _cr_includes <file> — sets _cr_n, how many include patterns it has (an
+# empty string counts: joined text would hide it, CR on #2709), and _cr_list,
+# them as a JSON list. Returns 1 when yq cannot read the file.
+_cr_includes() {
+	_cr_n=$(yq "$_CR_INCLUDES | length" "$1" 2>/dev/null) || return 1
+	case "$_cr_n" in '' | *[!0-9]*) return 1 ;; esac
+	_cr_list=$(yq -o=json -I=0 "$_CR_INCLUDES" "$1" 2>/dev/null) || return 1
+}
+_cr_allowlist_rule() {
+	echo "  CodeRabbit treats any include (an entry without a leading '!') as an allowlist: it then reviews only files that match an include, and exclusions always win (docs.coderabbit.ai/pr-reviews/which-files)." >&2
+}
+if ! _cr_includes "$BASE"; then
+	echo "compose-coderabbit: could not read path_filters in base $BASE" >&2
+	exit 2
+fi
+if [ "$_cr_n" -gt 0 ]; then
+	echo "compose-coderabbit: base $BASE has $_cr_n include pattern(s) in path_filters: $_cr_list" >&2
+	_cr_allowlist_rule
+	echo "  The base must hold exclusions only. NOT composing." >&2
+	exit 2
+fi
+
 # Determine whether a usable overlay exists. An absent OR empty overlay
 # (whitespace/comments only ⇒ yq tag != !!map) ⇒ emit base verbatim.
 _overlay_usable() {
@@ -143,9 +175,23 @@ if _overlay_usable; then
 		rm -f "$yqerr"
 		exit 2
 	fi
+	# #2708: an overlay include needs the explicit opt-in (see above).
+	if ! _cr_includes "$OVERLAY"; then
+		echo "compose-coderabbit: could not read path_filters in overlay $OVERLAY" >&2
+		rm -f "$yqerr"
+		exit 2
+	fi
+	if [ "$_cr_n" -gt 0 ] && [ "$(yq '.["x-allowlist-intended"] == true' "$OVERLAY" 2>/dev/null)" != "true" ]; then
+		echo "compose-coderabbit: overlay $OVERLAY has $_cr_n include pattern(s) in path_filters: $_cr_list" >&2
+		_cr_allowlist_rule
+		echo "  For an intended allowlist, set 'x-allowlist-intended: true' at the overlay's top level. NOT composing." >&2
+		rm -f "$yqerr"
+		exit 2
+	fi
 	# Deep-merge: overlay scalars win, arrays append. Overlay path via env so a
-	# path with metacharacters can't break the yq filter.
-	if ! result=$(OVL="$OVERLAY" yq '. *+ load(strenv(OVL))' "$BASE" 2>"$yqerr"); then
+	# path with metacharacters can't break the yq filter. The opt-in key is
+	# the composer's own, never CodeRabbit's: it is dropped.
+	if ! result=$(OVL="$OVERLAY" yq '. *+ load(strenv(OVL)) | del(.["x-allowlist-intended"])' "$BASE" 2>"$yqerr"); then
 		echo "compose-coderabbit: yq merge failed:" >&2
 		cat "$yqerr" >&2
 		rm -f "$yqerr"
@@ -161,6 +207,50 @@ else
 	# No overlay → base verbatim (preserves header comments; byte-identical).
 	result=$(cat "$BASE")
 fi
+
+# #2708: CodeRabbit reads path_filters at reviews.path_filters. Under
+# reviews.auto_review it is an unrecognized key: CodeRabbit warns and reviews
+# every file. An overlay (or an older base) that still uses that location is
+# read anyway: its entries are emitted at reviews.path_filters, after any
+# already there, and the old key is dropped, so no repo silently loses its
+# filters. Anything there but a list of strings fails the compose closed.
+_mvq=$(mktemp -t compose-cr-mv.XXXXXX) || {
+	echo "compose-coderabbit: mktemp failed for the path_filters move" >&2
+	exit 2
+}
+if ! _old_pf=$(yq '[(.reviews.auto_review // {}) | keys | .[] | select(. == "path_filters")] | length' <<<"$result" 2>"$_mvq"); then
+	echo "compose-coderabbit: failed reading reviews.auto_review:" >&2
+	cat "$_mvq" >&2
+	rm -f "$_mvq"
+	exit 2
+fi
+if [ "$_old_pf" != "0" ]; then
+	# Empty (null) or a list of strings; a list's non-string entries counted.
+	_pf_bad=1
+	if _pf_tag=$(yq '.reviews.auto_review.path_filters | tag' <<<"$result" 2>"$_mvq"); then
+		case "$_pf_tag" in
+		'!!null') _pf_bad=0 ;;
+		'!!seq') _pf_bad=$(yq '[.reviews.auto_review.path_filters[] | select(tag != "!!str")] | length' <<<"$result" 2>"$_mvq") || _pf_bad=1 ;;
+		esac
+	fi
+	if [ "$_pf_bad" != "0" ]; then
+		echo "compose-coderabbit: reviews.auto_review.path_filters must be a list of strings — NOT composing" >&2
+		cat "$_mvq" >&2
+		rm -f "$_mvq"
+		exit 2
+	fi
+	if ! result=$(yq '
+		.reviews.path_filters = ((.reviews.path_filters // []) + .reviews.auto_review.path_filters) |
+		del(.reviews.auto_review.path_filters)
+	' <<<"$result" 2>"$_mvq"); then
+		echo "compose-coderabbit: failed moving reviews.auto_review.path_filters to reviews.path_filters:" >&2
+		cat "$_mvq" >&2
+		rm -f "$_mvq"
+		exit 2
+	fi
+	echo "compose-coderabbit: NOTE: reviews.auto_review.path_filters is not a CodeRabbit key; its entries were emitted at reviews.path_filters. Move them there in the overlay." >&2
+fi
+rm -f "$_mvq"
 
 # #2254/#2257/#2427: CR-in-CI canonical-MIRROR exclusion. .claude/hooks/ +
 # .claude/_lib/ carry byte-identical plugin mirrors a consumer cannot modify
@@ -258,10 +348,10 @@ if [ -n "$_all_excl" ]; then
 		exit 2
 	}
 	if ! result=$(printf '%s\n' "$result" | EXCL="$_all_excl" yq '
-		.reviews.auto_review.path_filters =
-			((.reviews.auto_review.path_filters // []) +
+		.reviews.path_filters =
+			((.reviews.path_filters // []) +
 				(strenv(EXCL) | split("\n") | map(select(. != "")))) |
-		.reviews.auto_review.path_filters head_comment =
+		.reviews.path_filters head_comment =
 			"#2254/#2257/#2427: the trailing !.claude/hooks/<name> + !.claude/_lib/<name> entries are per-file canonical-mirror exclusions auto-appended by compose-coderabbit.sh (byte-identical mirrors ONLY; consumer-overridden/authored files stay reviewed). CR-in-CI ignores the !.claude/_lib/** dir-glob (#2241) so per-file is required. Earlier entries are from base/overlay. Regenerated each compose."
 	' 2>"$_yqe"); then
 		echo "compose-coderabbit: failed appending canonical-mirror exclusions:" >&2

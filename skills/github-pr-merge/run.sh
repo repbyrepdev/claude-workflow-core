@@ -448,27 +448,24 @@ else
 	echo "  Refs of deleted branches may still show in 'git branch -r'; run it again later." >&2
 fi
 
-# v4.21 wire-in: trivy-post-merge. Script itself decides whether to scan
-# (it diffs the merge range for image-pin changes in stacks/**/compose.yaml
-# — no-ops if none). Warn-only, doesn't block — trivy findings are advisory
-# (can't fix upstream CVEs) and may open a follow-up issue if found.
-TRIVY_PM="$REPO_ROOT/.claude/hooks/trivy-post-merge.sh"
-if [ -x "$TRIVY_PM" ]; then
-	echo "=== Post-merge trivy scan (no-op if no compose image pins changed) ==="
-	# trivy-post-merge.sh exits 0 on both clean scans AND CVE-found-advisory-
-	# filed. Non-zero here means pure tooling failure (scan couldn't run,
-	# jq/docker missing, etc.) — surface the rc to separate that from the
-	# expected advisory paths. Use `|| rc=$?` form so `set -e` at the top
-	# of this script doesn't abort the wrapper on non-zero before we can
-	# warn and move on (this block must be warn-only per "not blocking
-	# merge"). Pre-initialize `rc=0` because `set -u` is on and rc is
-	# only assigned by `|| rc=$?` on the failure branch.
-	rc=0
-	"$TRIVY_PM" "$MERGE_SHA~1" 2>&1 || rc=$?
-	if [ "$rc" -ne 0 ]; then
-		echo "⚠ trivy-post-merge exited $rc — check output above. Not blocking merge." >&2
+# The consumer's own post-merge hooks: every executable
+# .claude/hooks/*-post-merge.sh (an image scan is one), each given the
+# pre-merge SHA, in name order. Each hook decides what to check and how to
+# report. Warn-only: a non-zero exit is surfaced per hook, never a blocked
+# merge, since the merge has landed. It used to run one fixed name, so a
+# consumer hook under any other name never ran (CR on #2709). `|| rc=$?`
+# keeps set -e from aborting the wrapper; rc is reset per hook under set -u.
+for PM_HOOK in "$REPO_ROOT"/.claude/hooks/*-post-merge.sh; do
+	if [ ! -f "$PM_HOOK" ] || [ ! -x "$PM_HOOK" ]; then
+		continue
 	fi
-fi
+	echo "=== Post-merge hook: ${PM_HOOK##*/} ==="
+	rc=0
+	"$PM_HOOK" "$MERGE_SHA~1" 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "⚠ ${PM_HOOK##*/} exited $rc — check output above. Not blocking merge." >&2
+	fi
+done
 
 # v4.21 wire-in: auto-close-parent for any sub-issues this PR closed via
 # "Closes #N" trailers. Fires recursively for nested epic chains. The script

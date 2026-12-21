@@ -227,3 +227,42 @@ Enforced mechanically, in layers:
    harness for that property. But simply reversing it is also wrong: bash-4
    syntax (`declare -A`, `${v^^}`, `&>>`) parses on 5 and dies on 3.2, so
    green on 5 implies nothing about 3.2 either. Two shells, two properties.
+
+### Every bash file runs on bash 3.2 (#2645)
+
+Consumers run these scripts on stock macOS, where **both** `/bin/bash` and
+`#!/usr/bin/env bash` are bash 3.2 (`env` resolves through `PATH`). A shebang
+is therefore no promise about which bash runs a file, and it buys no
+exemption: `_lib/bash4-features-check.sh`, which both the commit gate and the
+PreToolUse write guard use, refuses a bash 4.0+ feature in **any** bash file,
+whatever its shebang. That includes a `.sh` file with no shebang at all: a
+sourced helper runs under whichever bash sources it. Only a file whose
+shebang names another interpreter (`sh`, `bats`, `python3`) is out of scope.
+
+The one way to use bash 4 is to say so and to stop older shells before they
+parse the code:
+
+```bash
+#!/usr/bin/env bash
+# bash4-required: associative arrays index the cache by key
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../_lib/require-bash4.sh"
+```
+
+The declaration needs a reason, and `_lib/require-bash4.sh` must be the
+file's first command (only `set` lines may come before it). Under bash < 4 it
+exits non-zero with "needs bash 4+ … brew install bash". The gates refuse a
+declaration without that guard, and a guard without the declaration does
+not allow bash 4. The per-feature `# bash4-waiver: <key> <reason>` stays for
+a single guarded use that has a 3.2 fallback.
+
+The weekly baseline proves it by running (#2645 item 4). The scheduler that
+`scripts/install-bats-baseline-scheduler.sh --install` writes runs the whole
+suite twice, through `scripts/test.sh --baseline --shell`: under `/bin/bash`
+(3.2) and under Homebrew's bash. Every row of `.claude/logs/bats-run.jsonl`
+records the bash it ran under (`shell`, `shell_major`), and the push gate's
+7-day baseline arm (`_lib/bats-baseline.sh`) counts a file only when the
+latest bash-3.2 row AND the latest modern-bash row at its content both
+passed: one shell's pass can never mask the other's failure. Bats does not
+run in GitHub Actions (owner decision, #2642), so this local run is the
+backstop.
