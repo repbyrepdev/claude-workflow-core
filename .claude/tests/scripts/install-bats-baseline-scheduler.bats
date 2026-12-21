@@ -737,9 +737,12 @@ STUB
 	SCHED_PLATFORM=cron
 	_stub_scheduler
 	export SCHED_NEW_BASH=/opt/example/bin/bash
-	# What an older version of this script installed, beside another job.
+	# What an older version of this script installed, beside another job. It
+	# names the repository by git's top level, symlinks resolved.
+	local root
+	root=$(git -C "$WORK" rev-parse --show-toplevel) || return 1
 	printf '%s\n' '0 1 * * * other-job' '# claude-workflow-core bats baseline (#2642)' \
-		"0 3 * * 0 cd $WORK && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
+		"0 3 * * 0 cd $root && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
 	_sched --install
 	[ "$status" -eq 0 ] || {
 		echo "--install failed: $output"
@@ -757,7 +760,7 @@ STUB
 	grep -qx '0 1 \* \* \* other-job' "$CRONTAB_FILE" || return 1
 	# Uninstall by the tag, even for the older command line.
 	printf '%s\n' '0 1 * * * other-job' '# claude-workflow-core bats baseline (#2642)' \
-		"0 3 * * 0 cd $WORK && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
+		"0 3 * * 0 cd $root && TEST_SH_FULL_OK=1 scripts/test.sh --baseline --full >>/tmp/x.log 2>&1" >"$CRONTAB_FILE"
 	_sched --uninstall
 	[ "$status" -eq 0 ] || return 1
 	if grep -qF -e 'bats baseline' -e 'scripts/test.sh' "$CRONTAB_FILE"; then
@@ -784,6 +787,51 @@ STUB
 	[ "$status" -eq 0 ] || return 1
 	grep -qx '30 2 \* \* \* unrelated-job' "$CRONTAB_FILE" || {
 		echo "--install deleted the job after the tag: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+}
+
+@test "#2709: another repository's test job after the tag is never removed" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	local other='30 2 * * * cd /other/repo && scripts/test.sh --affected'
+	printf '%s\n' '# claude-workflow-core bats baseline (#2642)' "$other" >"$CRONTAB_FILE"
+	_sched --uninstall
+	[ "$status" -eq 0 ] || return 1
+	grep -qxF "$other" "$CRONTAB_FILE" || {
+		echo "--uninstall removed another repository's job: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	printf '%s\n' '# claude-workflow-core bats baseline (#2642)' "$other" >"$CRONTAB_FILE"
+	_sched --install
+	[ "$status" -eq 0 ] || return 1
+	grep -qxF "$other" "$CRONTAB_FILE" || {
+		echo "--install removed another repository's job: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	local root
+	root=$(git -C "$WORK" rev-parse --show-toplevel) || return 1
+	grep -qF -- "cd $root && { TEST_SH_FULL_OK=1" "$CRONTAB_FILE" || {
+		echo "--install did not add this repository's entry: $(cat "$CRONTAB_FILE")"
+		return 1
+	}
+	# A re-install finds this repository's entry under the second tag.
+	_sched --install
+	[ "$status" -eq 0 ] || return 1
+	case "$output" in
+	*"already installed"*) ;;
+	*)
+		echo "a re-install did not find the entry: $output"
+		return 1
+		;;
+	esac
+	# The tag over the other job stays with it.
+	[ "$(grep -cxF '# claude-workflow-core bats baseline (#2642)' "$CRONTAB_FILE")" -eq 2 ] || return 1
+	_sched --uninstall
+	[ "$status" -eq 0 ] || return 1
+	[ "$(cat "$CRONTAB_FILE")" = "$(printf '%s\n' '# claude-workflow-core bats baseline (#2642)' "$other")" ] || {
+		echo "--uninstall did not leave exactly the other job and its tag: $(cat "$CRONTAB_FILE")"
 		return 1
 	}
 }

@@ -258,17 +258,26 @@ _is_installed() {
 	[ "$(_install_state)" = "loaded" ]
 }
 
-# The tagged cron entry is the tag line and the line after it (CR on #2709).
-# _cron_entry prints that line; _cron_without_entry prints the crontab
-# without the entry, and without any untagged copy of the current line.
+# This repository's cron entry is the tag line and, right after it, a job
+# that cds into $REPO_ROOT and runs scripts/test.sh --baseline: the line any
+# version of this script wrote. A tag over any other job, another
+# repository's included, is not this entry, and neither line is touched
+# (CR on #2709). _cron_entry prints this entry's job line; _cron_without_entry
+# prints the crontab without the entry, and without any untagged copy of the
+# current line.
+_CRON_OURS_AWK='function ours(s) { return index(s, own) > 0 && index(s, "scripts/test.sh --baseline") > 0 }'
 _cron_entry() {
-	awk -v tag="$CRON_TAG" 'take { print; exit } $0 == tag { take = 1 }'
+	awk -v tag="$CRON_TAG" -v own="cd $REPO_ROOT && " "$_CRON_OURS_AWK"'
+		take { if (ours($0)) { print; exit } take = 0 }
+		$0 == tag { take = 1 }'
 }
 _cron_without_entry() {
-	# The line after the tag goes only when it is the baseline job (it runs
-	# scripts/test.sh): a hand-edited crontab may have put another job there
-	# (CR on #2709).
-	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" 'skip { skip = 0; if (index($0, "scripts/test.sh")) next } $0 == tag { skip = 1; next } $0 == line { next } { print }'
+	awk -v tag="$CRON_TAG" -v line="$CRON_LINE" -v own="cd $REPO_ROOT && " "$_CRON_OURS_AWK"'
+		pending { pending = 0; if (ours($0)) next; print tag }
+		$0 == tag { pending = 1; next }
+		$0 == line { next }
+		{ print }
+		END { if (pending) print tag }'
 }
 
 _install() {
@@ -335,11 +344,13 @@ _install() {
 			fi
 			# An entry from an older version of this script: replace it, so a
 			# re-install never leaves the old command behind.
-			current=$(_cron_without_entry <<<"$current") || {
+			local kept
+			kept=$(_cron_without_entry <<<"$current") || {
 				echo "install-bats-baseline-scheduler: could not filter the old entry out of the crontab — NOT writing it" >&2
 				exit 2
 			}
-			echo "  replacing the older cron entry"
+			[ "$kept" = "$current" ] || echo "  replacing the older cron entry"
+			current=$kept
 		fi
 		printf '%s\n%s\n%s\n' "$current" "$CRON_TAG" "$CRON_LINE" | crontab - || {
 			echo "install-bats-baseline-scheduler: crontab write failed" >&2
