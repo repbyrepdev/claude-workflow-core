@@ -859,8 +859,8 @@ _baseline_t1() {
 
 # ---- (#2656) one record-fix at a time per finding-id ------------------------
 
-# The lockdir record-fix takes for finding-id t1: keyed like its state file.
-_t1_lockdir() {
+# The lock file record-fix takes for finding-id t1: keyed like its state file.
+_t1_lockfile() {
 	local h
 	if command -v sha256sum >/dev/null 2>&1; then
 		h=$(printf '%s' t1 | sha256sum | cut -c1-16)
@@ -870,32 +870,78 @@ _t1_lockdir() {
 	printf '%s\n' "$TEST_TMP/.claude/.session-state/prove-yourself/.t1-$h.lock"
 }
 
-@test "#2676: record-fix releases its lock, and reclaims one left by a record-fix that is gone" {
+# Holds t1's lock from a background process, the way a record-fix inside its
+# write window does, until the test kills it. Sets HOLDER.
+_hold_t1_lock() {
+	local lib lockfile
+	lib="${BATS_TEST_DIRNAME}/../../../_lib/fd-lock.sh"
+	lockfile=$(_t1_lockfile)
+	mkdir -p "$(dirname "$lockfile")" || return 1
+	rm -f "$TEST_TMP/holding"
+	bash -c '. "$1"; fd_lock "$2" 5 || exit 9; : >"$3"; while :; do sleep 1; done' _ "$lib" "$lockfile" "$TEST_TMP/holding" &
+	HOLDER=$!
+	local _
+	for _ in $(seq 1 50); do
+		[ -f "$TEST_TMP/holding" ] && return 0
+		sleep 0.1
+	done
+	echo "the holder never took the lock"
+	return 1
+}
+
+@test "#2709: a record-fix whose lock holder is STOPPED times out instead of entering" {
+	# CodeRabbit's case: a holder that is paused is still the holder. A
+	# lock judged by pid or age could be taken from it; the kernel's cannot.
 	cd "$TEST_TMP" || return 1
-	local lockdir dead
-	lockdir=$(_t1_lockdir)
-	# A holder that no longer exists: a finished child's pid.
-	sh -c 'exit 0' &
-	dead=$!
-	wait "$dead" || true
-	mkdir -p "$lockdir" || return 1
-	printf '%s\n' "$dead" >"$lockdir/pid"
+	_hold_t1_lock || return 1
+	kill -STOP "$HOLDER"
+	export PROVE_LOCK_TIMEOUT=2
 	_record_fix "true" 0
-	[ "$status" -eq 0 ] || {
-		echo "record-fix did not get past a dead holder's lock: $output"
+	kill -9 "$HOLDER" 2>/dev/null || true
+	[ "$status" -ne 0 ] || {
+		echo "record-fix entered while the stopped holder had the lock: $output"
 		return 1
 	}
 	case "$output" in
-	*"reclaiming the lock of a record-fix that is gone (pid $dead)"*) ;;
+	*"could not lock finding-id t1 within 2s"*) ;;
 	*)
-		echo "the dead holder's lock was not reclaimed by record-fix: $output"
+		echo "the refusal does not say why: $output"
 		return 1
 		;;
 	esac
-	[ ! -e "$lockdir" ] || {
-		echo "record-fix left its lock behind: $(ls -la "$lockdir")"
+	# Refused before the write window: no record, and the lock is a plain
+	# file the kernel locks, not a directory anyone could remove.
+	[ -z "$(ls .claude/.session-state/prove-yourself/*.json 2>/dev/null)" ] || {
+		echo "a record was written while another caller held the lock"
 		return 1
 	}
+	[ -f "$(_t1_lockfile)" ] || return 1
+}
+
+@test "#2709: a holder killed with SIGKILL frees the lock at once" {
+	cd "$TEST_TMP" || return 1
+	_hold_t1_lock || return 1
+	kill -9 "$HOLDER"
+	wait "$HOLDER" 2>/dev/null || true
+	export PROVE_LOCK_TIMEOUT=2
+	_record_fix "true" 0
+	[ "$status" -eq 0 ] || {
+		echo "the killed holder's lock outlived it: $output"
+		return 1
+	}
+	case "$output" in
+	*"Recorded fix: t1"*) ;;
+	*)
+		echo "record-fix did not record after the holder died: $output"
+		return 1
+		;;
+	esac
+	[ -s .claude/audit/prove-yourself.jsonl ] || return 1
+	[ "$(jq -c 'select(.kind == "fix" and .finding_id == "t1")' .claude/audit/prove-yourself.jsonl | wc -l | tr -d ' ')" -eq 1 ] || {
+		echo "the ledger does not hold exactly one fix row for t1"
+		return 1
+	}
+	[ -f "$(_t1_lockfile)" ] || return 1
 }
 
 @test "#2677: concurrent record-fix calls on one finding-id consume its baseline exactly once" {
@@ -977,95 +1023,10 @@ _t1_lockdir() {
 		echo "the baseline was not consumed"
 		return 1
 	}
-	[ -z "$(find .claude/.session-state/prove-yourself -name '*.lock' 2>/dev/null)" ] || {
-		echo "a lock was left behind"
-		return 1
-	}
-}
-
-# ---- (CR on #2709) the lock's reclamation is serialized and bounded --------
-
-@test "#2709: a dead holder's lock is not reclaimed while another waiter holds the reclaim mutex" {
-	cd "$TEST_TMP" || return 1
-	local lockdir dead
-	lockdir=$(_t1_lockdir)
-	sh -c 'exit 0' &
-	dead=$!
-	wait "$dead" || true
-	mkdir -p "$lockdir" "$lockdir.reclaim" || return 1
-	printf '%s\n' "$dead" >"$lockdir/pid"
-	# Another waiter is mid-reclaim: only it may remove the lock.
-	export PROVE_LOCK_TRIES=40
-	_record_fix "true" 0
-	[ "$status" -ne 0 ] || {
-		echo "record-fix removed a lock another waiter was reclaiming: $output"
-		return 1
-	}
-	case "$output" in
-	*"could not lock finding-id t1"*) ;;
-	*)
-		echo "the refusal does not say why: $output"
-		return 1
-		;;
-	esac
-	[ "$(cat "$lockdir/pid")" = "$dead" ] || {
-		echo "the lock under reclamation was touched"
-		return 1
-	}
-}
-
-@test "#2709: a reclaim mutex left by a killed reclaimer is recovered after a minute" {
-	cd "$TEST_TMP" || return 1
-	local lockdir dead
-	lockdir=$(_t1_lockdir)
-	sh -c 'exit 0' &
-	dead=$!
-	wait "$dead" || true
-	mkdir -p "$lockdir" "$lockdir.reclaim" || return 1
-	printf '%s\n' "$dead" >"$lockdir/pid"
-	touch -t 202001010000 "$lockdir.reclaim"
-	_record_fix "true" 0
+	# The lock file stays (it only carries the lock); the lock must be free.
+	run bash -c '. "$1"; fd_lock "$2" 1' _ "${BATS_TEST_DIRNAME}/../../../_lib/fd-lock.sh" "$(_t1_lockfile)"
 	[ "$status" -eq 0 ] || {
-		echo "a stale reclaim mutex kept record-fix out: $output"
+		echo "the lock was still held after every caller finished: $output"
 		return 1
 	}
-	case "$output" in
-	*"reclaiming the lock of a record-fix that is gone (pid $dead)"*) ;;
-	*)
-		echo "the dead holder's lock was not reclaimed: $output"
-		return 1
-		;;
-	esac
-	[ ! -e "$lockdir" ] && [ ! -e "$lockdir.reclaim" ] || {
-		echo "a lock or mutex was left behind"
-		return 1
-	}
-}
-
-@test "#2709: a lock that cannot be removed ends in a refusal, not a spin" {
-	cd "$TEST_TMP" || return 1
-	_ensure_timeout_on_path
-	local lockdir dead
-	lockdir=$(_t1_lockdir)
-	sh -c 'exit 0' &
-	dead=$!
-	wait "$dead" || true
-	mkdir -p "$lockdir" || return 1
-	printf '%s\n' "$dead" >"$lockdir/pid"
-	# Something else in the lockdir: rmdir fails, so reclaiming fails.
-	: >"$lockdir/stray"
-	run timeout 20 env PROVE_LOCK_TRIES=40 "$SKILL" record-fix --finding-id t1 \
-		--finding-text "sample finding" --fix-summary "sample fix" \
-		--retest-cmd "true" --retest-rc 0 --source phase1 --confidence 5
-	[ "$status" -eq 1 ] || {
-		echo "an unremovable lock returned $status, expected a refusal (1); 124 is the spin: $output"
-		return 1
-	}
-	case "$output" in
-	*"could not lock finding-id t1"*) ;;
-	*)
-		echo "the refusal does not say why: $output"
-		return 1
-		;;
-	esac
 }

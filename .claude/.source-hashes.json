@@ -34,6 +34,7 @@
     "_lib/dogfood-fingerprint.sh": "71eb4e8990307ccb52f9e45b90d77c2c9d6b0435b7e608c16982afd56a95b722",
     "_lib/epic-completeness-check.sh": "e7faf9a825f1c5a5c633b5d62d70d31f56c1c0fa0d883b7f00e88cc6d7a29cf6",
     "_lib/event-frontmatter.sh": "5c7875503e0a96ef867e5540dc6af1fbfd8b5f2f48e24ea7a7107918539e8056",
+    "_lib/fd-lock.sh": "1281d53bf5c2165f47708d26c2485bacea9a584ee8749a1ef2409db01ce86e8e",
     "_lib/gh-issue-classify.sh": "5a65e1d86f7bcde2aec3f495db676442985d77d99dbe3262491b8083b4f44729",
     "_lib/git-hooks-dir.sh": "fdfcd3c922550a2491d73d5d95c2ac859e5a5dd78b52619c986b474baf659098",
     "_lib/hook-ack.sh": "9fe618d23bd430aff5c6368c24dd30a19fbcf59b0a485350248851996363b068",
