@@ -152,7 +152,7 @@ _run_gate() {
 #   pre-merge-checks-counter-passed-14-v2.svg" ... alt="Passed" ...></picture>
 #   </sup> 4</strong></summary>
 # The text-style parser found no "✅ N" there and failed closed on EVERY PR,
-# clean ones included (plex_arr_media_stack#1414: 0 threads, 4 checks passed).
+# clean ones included (consumer#1414: 0 threads, 4 checks passed).
 # The fixtures are CR's real comments with the project details replaced;
 # every line of CR markup is verbatim.
 

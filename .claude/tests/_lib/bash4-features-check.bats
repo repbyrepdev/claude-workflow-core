@@ -201,7 +201,7 @@ load ../assert
 	[ "$status" -eq 0 ]
 }
 
-@test "a bash-4 flag in a LATER option cluster flags: -r -A, -x -g, -r -n (plex_arr_media_stack#1199)" {
+@test "a bash-4 flag in a LATER option cluster flags: -r -A, -x -g, -r -n (consumer#1199)" {
 	# The -A/-g/-n rules only read the FIRST cluster after the builtin, so
 	# one harmless flag in front (`declare -r -A m`) walked past all three.
 	# Every line below is an `invalid option` error on bash 3.2.
@@ -232,7 +232,7 @@ load ../assert
 	done
 }
 
-@test "local -A and local -g flag like their declare forms (plex_arr_media_stack#1199)" {
+@test "local -A and local -g flag like their declare forms (consumer#1199)" {
 	# `local` takes declare's options; bash 5 accepts both, 3.2 rejects
 	# both as invalid options. Only the -n rule listed `local` before.
 	run _chk $'#!/bin/bash\nf() { local -A m; }'
@@ -243,7 +243,7 @@ load ../assert
 	assert_output_contains "declare -g"
 }
 
-@test "later-cluster scan adds no false positives: flag letters as names or inside values (plex_arr_media_stack#1199)" {
+@test "later-cluster scan adds no false positives: flag letters as names or inside values (consumer#1199)" {
 	# Only a contiguous run of option words after the builtin is read. A
 	# variable that happens to be named A/g/n, flag text inside a quoted
 	# value, and option-looking array elements all stay clean — each of

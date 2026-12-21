@@ -15,7 +15,7 @@
 # The allow-cases matter just as much: a guard that refuses ordinary work
 # gets bypassed, and then it guards nothing. v0.34.307 refused every Read and
 # every edit in a consumer's REAL .claude dirs (#2660, from
-# plex_arr_media_stack#1199).
+# consumer#1199).
 #
 # HERMETIC FIXTURES. Every case runs against two scratch repos: `plugin/` has
 # `.claude/{scripts,hooks,_lib}` as SYMLINKS into its own tree (this repo's
@@ -145,7 +145,7 @@ _skip_rows() { # $1 = repo → the symlink-write-guard audit rows, one per line
 @test "a Read is never inspected — not even of a symlinked .claude/hooks file" {
 	# v0.34.307 had no tool filter: Read's file_path was taken as a write
 	# target and refused, and hook-ack entries that only a Read clears could
-	# never be cleared (the deadlock in plex_arr_media_stack#1199).
+	# never be cleared (the deadlock in consumer#1199).
 	_tool "$PLUG" Read "$PLUG/.claude/hooks/shared-hook.sh"
 	_allowed
 	_tool "$CONS" Read "$CONS/.claude/hooks/real-hook.sh"
@@ -1017,7 +1017,7 @@ _nest() { # $1 = levels of `bash -c` around $2 → the command
 	_allowed
 }
 
-# --- CodeRabbit on the consumer refresh, plex_arr_media_stack#1249 (#2659) ----------
+# --- CodeRabbit on the consumer refresh, consumer#1249 (#2659) ----------
 
 @test "a file-tool path ENDING in a newline is refused, not judged without it (#2659)" {
 	# `evil<LF>` links into the plugin; a plain `evil` sits beside it. $( )

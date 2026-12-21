@@ -13,7 +13,7 @@
 # working directory then judges the wrong repo, or the same repo on another
 # session's branch. Seen on 2026-12-13 (#2659):
 #   - issue-before-code looked claude-workflow-core#2659 up in
-#     plex_arr_media_stack and reported it missing;
+#     a consumer repo and reported it missing;
 #   - ship-cycle-guard refused Phase 1 agents for want of a directive that
 #     only the start checkout's unrelated branch could emit;
 #   - bypass audit rows landed in the start checkout's logs, not the repo the

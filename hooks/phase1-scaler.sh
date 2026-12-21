@@ -50,7 +50,7 @@ REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # are found relative to it, which holds in both install layouts — <plugin>/hooks
 # reaches <plugin>/_lib, a consumer's <repo>/.claude/hooks reaches
 # <repo>/.claude/_lib. $REPO_ROOT/_lib exists only in the plugin's own repo, so
-# a lookup there missed in every consumer (plex_arr_media_stack#1199).
+# a lookup there missed in every consumer (consumer#1199).
 SCALER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || SCALER_DIR=""
 cd "$REPO_ROOT" || exit 2
 
@@ -177,7 +177,7 @@ cr_count=0
 # 0 means both "CR ran and found nothing" and "CR has never run". The pin
 # defers on the second and not the first.
 #
-# Set ONLY by a COMPLETE review of a commit on this branch (plex_arr_media_stack#1199). Two other
+# Set ONLY by a COMPLETE review of a commit on this branch (consumer#1199). Two other
 # kinds of row used to set it, and either could then anchor the pin before
 # this branch's own review had landed: a killed or timed-out run
 # (complete:false — it never finished reading the diff), and an
@@ -230,7 +230,7 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 	# so a wrong-typed value would sail through the canonical-decimal guard below
 	# as a valid 0 and vouch a clean branch. Anything that is not a JSON number
 	# renders as an explicit sentinel the guard rejects (CR).
-	# The THIRD field is completeness (plex_arr_media_stack#1199): cr_row_complete,
+	# The THIRD field is completeness (consumer#1199): cr_row_complete,
 	# loaded above. Reading only sha+findings took a killed run's row —
 	# local-review.sh logs a timeout as `findings:<seen> complete:false` — for a
 	# count, so its "0 SEEN" read as "0 EXIST".
@@ -269,7 +269,7 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 		# FLOOR on the tier and can never pull it down.
 		_cr_anc=""
 		_cr_unattr=""
-		# Runs that never COMPLETED (plex_arr_media_stack#1199). What such a run saw is a LOWER
+		# Runs that never COMPLETED (consumer#1199). What such a run saw is a LOWER
 		# BOUND on what exists, so it floors the count and never vouches for
 		# it. _cr_inc holds the max over this branch's incomplete rows since
 		# its latest complete one; _cr_unattr_inc marks an incomplete
@@ -285,7 +285,7 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 			_anc_rc=0
 			[ "$_e_sha" = "-" ] || git -C "$REPO_ROOT" merge-base --is-ancestor "$_e_sha" HEAD 2>/dev/null || _anc_rc=$?
 			# rc=1: a real commit that is genuinely NOT on this branch — a
-			# sibling's row. Dropped BEFORE validation (plex_arr_media_stack#1199): it says nothing
+			# sibling's row. Dropped BEFORE validation (consumer#1199): it says nothing
 			# about this branch, so neither its count nor its malformation may
 			# reach this branch's tier. Validating first let a sibling's
 			# unparseable -1 floor a clean branch at cr=1, and the pin held it.
@@ -316,7 +316,7 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 				if [ -z "$_cr_unattr" ] || [ "$_e_find" -gt "$_cr_unattr" ]; then
 					_cr_unattr=$_e_find
 				fi
-				# A FLOOR only (plex_arr_media_stack#1199): it may be any branch's, so it never sets
+				# A FLOOR only (consumer#1199): it may be any branch's, so it never sets
 				# cr_ran — that let such a row anchor this branch's pin.
 				[ "$_e_state" = "complete" ] || _cr_unattr_inc=1
 			elif [ "$_e_state" = "complete" ]; then
@@ -333,7 +333,7 @@ if [ -f "$cr_log" ] && command -v jq >/dev/null 2>&1; then
 			else
 				# Ancestor, but the run never finished: a floor, never newest-wins.
 				# Overwriting let a killed run's "0 SEEN" LOWER the complete
-				# count before it (plex_arr_media_stack#1199).
+				# count before it (consumer#1199).
 				if [ -z "$_cr_inc" ] || [ "$_e_find" -gt "$_cr_inc" ]; then
 					_cr_inc=$_e_find
 				fi
@@ -361,7 +361,7 @@ EOF
 				echo "phase1-scaler: WARN — $cr_log had a malformed row alongside a 0-finding one; flooring at the minimal tier rather than vouching clean" >&2
 				cr_count=1
 			fi
-			# And the same again for a run that did not finish (plex_arr_media_stack#1199): its 0 is
+			# And the same again for a run that did not finish (consumer#1199): its 0 is
 			# "0 SEEN", not "0 EXIST", until a complete review supersedes it.
 			if [ "$cr_count" -eq 0 ] && { [ -n "$_cr_inc" ] || [ "$_cr_unattr_inc" -eq 1 ]; }; then
 				echo "phase1-scaler: WARN — $cr_log has an INCOMPLETE CR run (killed, timed out or crashed: complete is not true) that no complete review supersedes; flooring at the minimal tier rather than vouching clean" >&2
@@ -525,7 +525,7 @@ PIN_FILE="$PIN_DIR/${branch_slug}.json"
 # fails toward MORE review.
 #
 # Decided FIRST — before --repin, the read and the write — because all three
-# act on PIN_FILE and none of them may act on a tracked file (plex_arr_media_stack#1199). --repin
+# act on PIN_FILE and none of them may act on a tracked file (consumer#1199). --repin
 # used to delete the canonical path ahead of this check, which then passed it
 # by because it also required the file to EXIST: the replacement was written
 # over the tracked path while later reads kept honouring the stale redirect.
@@ -540,7 +540,7 @@ if [ -n "$branch_slug" ] && _pin_tracked "$PIN_FILE"; then
 	PIN_FILE="$PIN_DIR/${branch_slug}.json.ignored-tracked"
 	# The redirect target is a fixed name too, and a branch can ship it as
 	# easily as the first: it was read unchecked, so shipping both names set
-	# the cap after all (plex_arr_media_stack#1199). There is no third name a branch could not
+	# the cap after all (consumer#1199). There is no third name a branch could not
 	# also ship, so stop pinning for this call instead — every call
 	# re-resolves, which fails toward MORE review.
 	if _pin_tracked "$PIN_FILE"; then
@@ -594,7 +594,7 @@ _pin_stage() { # $1 = pinned_at
 # whole-file pass. Verified.
 #
 # Found BESIDE THIS SCRIPT (SCALER_DIR), not at $REPO_ROOT/_lib, which only the
-# plugin's own repo has (plex_arr_media_stack#1199). `declare -F`, not `command -v`: only the
+# plugin's own repo has (consumer#1199). `declare -F`, not `command -v`: only the
 # sourced FUNCTION may stand in for the writer, never a same-named executable
 # on PATH — the pre-push gate's rule for the same lib.
 #
@@ -644,7 +644,7 @@ if [ "$REPIN" = "1" ] && [ -n "$branch_slug" ] && [ "$cr_ran" = "0" ]; then
 	_pin_state_add "repin-deferred-no-cr"
 	echo "phase1-scaler: WARN: --repin REFUSED — CR has not reported for this branch (cr_ran=0: no COMPLETE review of a commit on this branch in the scan window), so there is no informed value to re-pin to. The existing pin is UNTOUCHED and nothing was logged; re-run after a CR round. (A shared, append-only cr-local-review.jsonl can roll this branch's row out of the 50-row scan window, which looks the same from here.)" >&2
 elif [ "$REPIN" = "1" ] && [ -n "$branch_slug" ]; then
-	# STAGE → AUDIT → SWAP (plex_arr_media_stack#1199). Nothing about the existing pin changes
+	# STAGE → AUDIT → SWAP (consumer#1199). Nothing about the existing pin changes
 	# until its replacement is written AND the change is on record:
 	#
 	#   stage  the new pin goes to a temp file beside the old one. Unwritable:
@@ -827,7 +827,7 @@ elif [ "$pinned" = "0" ] && [ -n "$branch_slug" ] && [ "$REPIN" = "0" ]; then
 		#
 		# `-regex`, because a glob cannot say "digits up to the extension": the
 		# `-name '*-[0-9]*.json'` this replaced matched any dash-digit before
-		# `.json` — report-2025-final.json included (plex_arr_media_stack#1199). Only `.`, `*`,
+		# `.json` — report-2025-final.json included (consumer#1199). Only `.`, `*`,
 		# `[...]` and `\.` are used, which read the same in BSD find's basic
 		# regex and GNU find's emacs default, and -regex matches the WHOLE path
 		# on both — hence the leading `.*/`.

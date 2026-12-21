@@ -535,7 +535,7 @@ _log_cr() { # $1=findings count for the latest CR entry
 	# #2568: current-writer shape (complete stamped since #2544). The field is
 	# not load-bearing for the count asserted here — an incomplete row floors
 	# at the same value — but it is what lets the scaler treat a row as this
-	# branch's CR report (plex_arr_media_stack#1199), so the fixture models the writer that exists.
+	# branch's CR report (consumer#1199), so the fixture models the writer that exists.
 	printf '{"sha":"%s","findings":4,"complete":true}\n' "$sha" >>"$WORK/.claude/logs/cr-local-review.jsonl"
 	_scaler
 	[ "$status" -eq 0 ]

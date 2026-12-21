@@ -88,7 +88,7 @@ fi
 # fixtures). Resolution chain: (1) gh repo view (the standard path),
 # (2) AUTO_TRIAGE_REPO_NWO env hint (for bats fixtures + forks
 # without gh). If BOTH unset we exit 2 — there's no hardcoded
-# repbyrepdev/plex_arr_media_stack fallback (CR-in-CI #733 r4 minor:
+# consumer-repo fallback (CR-in-CI #733 r4 minor:
 # prior comment incorrectly claimed there was; deliberate to keep
 # the script fork-friendly without baked-in repo identity).
 REPO_NWO=""

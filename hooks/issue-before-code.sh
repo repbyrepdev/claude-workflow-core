@@ -203,7 +203,7 @@ gh_rc=0
 # runs in the SESSION's start directory, so a session that began in one repo
 # and branched in another looked the issue up in the wrong one:
 # claude-workflow-core#2659 "did not exist" because gh asked
-# plex_arr_media_stack. The hook entered the call's directory above (#2668),
+# a consumer repo. The hook entered the call's directory above (#2668),
 # so the working directory here IS where the command runs.
 gh_out=$(gh issue view "$ISSUE_NUM" --json assignees 2>"$gh_err") || gh_rc=$?
 if [ "$gh_rc" -ne 0 ]; then

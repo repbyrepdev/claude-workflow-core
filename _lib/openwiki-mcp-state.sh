@@ -82,16 +82,16 @@ openwiki_mcp_state() {
 	# token itself:
 	#   - An absent (or null) .args defaults to [] and stays valid. NOT
 	#     `// []`: jq's `//` also fires on `false`, so `"args": false`
-	#     defaulted to [] and read as wired (plex_arr_media_stack#1199).
+	#     defaulted to [] and read as wired (consumer#1199).
 	#   - The TYPE is asserted rather than trusting jq to error: `join`
 	#     REJECTS a string but happily joins an OBJECT's values, so an rc
 	#     check alone lets {"a":1} pass.
-	#   - Every ELEMENT must be a string too (plex_arr_media_stack#1199):
+	#   - Every ELEMENT must be a string too (consumer#1199):
 	#     `[{}]` passed the array check and then made the join error, and
 	#     `["mcp",1]` joins cleanly (jq stringifies numbers) — neither is a
 	#     launchable command line.
 	#   - Only then is the joined command line read.
-	# A failed jq is NOT an empty command line (plex_arr_media_stack#1199):
+	# A failed jq is NOT an empty command line (consumer#1199):
 	# `|| args=""` sent every jq error straight to the wired arm. A failure, or
 	# an answer with no token in it, is bad-args:unreadable.
 	t=$(jq -r '.mcpServers.openwiki
