@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/bash4-features-check.sh
+# covers: _lib/bash4-features-check.sh _lib/require-bash4.sh
 #
 # #2645 — first behavioral coverage for the bash-3.2 portability SSOT (it was
 # pattern-matched, never executed, and had zero tests). Locks three contracts:
@@ -28,10 +28,26 @@ _chk() {
 # (#2631 — a bare [[ ]] cannot fail on bash 3.2).
 load ../assert
 
-@test "safe shebang (#!/usr/bin/env bash) exempts even declare -A" {
-	run _chk $'#!/usr/bin/env bash\ndeclare -A m=()'
+@test "#2645: no bash shebang exempts a bash-4 feature: env bash and Homebrew's bash are refused" {
+	# On stock macOS `env bash` finds /bin/bash 3.2: the shebang promises
+	# nothing, so it no longer buys an exemption.
+	local sb
+	for sb in '#!/usr/bin/env bash' '#!/opt/homebrew/bin/bash' '#!/usr/bin/env -S bash -e'; do
+		run _chk "$sb"$'\ndeclare -A m=()'
+		[ "$status" -eq 1 ] || {
+			echo "$sb with declare -A was not refused: $output"
+			return 1
+		}
+		assert_output_contains "declare -A" || return 1
+		assert_output_contains "whatever the shebang says" || return 1
+	done
+}
+
+@test "#2645: a non-bash interpreter is out of scope" {
+	run _chk $'#!/bin/sh\ndeclare -A m=()'
 	[ "$status" -eq 0 ] || return 1
-	[ -z "$output" ]
+	run _chk $'#!/usr/bin/env bats\ndeclare -A m=()'
+	[ "$status" -eq 0 ] || return 1
 }
 
 @test "#!/bin/bash with clean 3.2 code passes" {
@@ -59,10 +75,12 @@ load ../assert
 	run _chk $'#!/bin/bash \t\ndeclare -A m'
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"declare -A"* ]] || return 1
+	# (#2645) Every bash interpreter is held to 3.2 now; others never match.
 	run bash4_features_unsafe_shebang '#!/opt/homebrew/bin/bash'
-	[ "$status" -eq 1 ] || return 1
-	[ -z "$output" ] || return 1
+	[ "$status" -eq 0 ] || return 1
 	run bash4_features_unsafe_shebang '#!/usr/bin/env bash'
+	[ "$status" -eq 0 ] || return 1
+	run bash4_features_unsafe_shebang '#!/usr/bin/env python3'
 	[ "$status" -eq 1 ] || return 1
 	[ -z "$output" ]
 }
@@ -522,4 +540,83 @@ LINES
 	run _chk $'#!/bin/bash\necho \'${v@Q}\' "${a[-1]}"'
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains "negative array subscripts" || return 1
+}
+
+# ---- the shebang contract: declared and guarded bash 4 (#2645 item 3) ---------
+
+_b4_guarded() { # $1 = shebang, $2 = declaration line ("" for none), $3 = the line(s) before the code
+	printf '%s\n' "$1"
+	[ -z "$2" ] || printf '%s\n' "$2"
+	printf '%s\n' 'set -euo pipefail'
+	[ -z "$3" ] || printf '%s\n' "$3"
+	printf '%s\n' 'declare -A m=()' 'echo "${#m[@]}"'
+}
+_B4_GUARD_LINE='. "$(dirname "${BASH_SOURCE[0]}")/../_lib/require-bash4.sh"'
+_B4_DECL='# bash4-required: associative arrays index the cache by key'
+
+@test "#2645: a bash4-required declaration with the guard as its first command is accepted" {
+	local sb
+	for sb in '#!/usr/bin/env bash' '#!/bin/bash'; do
+		run _chk "$(_b4_guarded "$sb" "$_B4_DECL" "$_B4_GUARD_LINE")"
+		[ "$status" -eq 0 ] || {
+			echo "a declared, guarded file ($sb) was refused: $output"
+			return 1
+		}
+	done
+}
+
+@test "#2645: a declaration without the guard is refused" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" '')"
+	[ "$status" -eq 1 ] || {
+		echo "a declaration with no guard was accepted: $output"
+		return 1
+	}
+	assert_output_contains "does not source _lib/require-bash4.sh" || return 1
+}
+
+@test "#2645: the guard must come first: a command before it is refused" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' "$_B4_DECL" "echo starting"$'\n'"$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || {
+		echo "a guard after another command was accepted: $output"
+		return 1
+	}
+	assert_output_contains "does not source _lib/require-bash4.sh" || return 1
+}
+
+@test "#2645: the guard without a declaration does not allow bash 4" {
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' '' "$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || {
+		echo "a guard without the declaration allowed bash 4: $output"
+		return 1
+	}
+	assert_output_contains "declare -A" || return 1
+	# A reasonless declaration is no declaration.
+	run _chk "$(_b4_guarded '#!/usr/bin/env bash' '# bash4-required:' "$_B4_GUARD_LINE")"
+	[ "$status" -eq 1 ] || return 1
+}
+
+@test "#2645: require-bash4.sh stops bash 3.2 with a clear message and lets bash 4+ through" {
+	local guard sh v old="" new=""
+	guard="${BATS_TEST_DIRNAME}/../../../_lib/require-bash4.sh"
+	for sh in /bin/bash /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+		[ -x "$sh" ] || continue
+		v=$("$sh" -c 'echo "${BASH_VERSINFO[0]}"') || continue
+		if [ "$v" -lt 4 ]; then old=$sh; else new=$sh; fi
+	done
+	[ -n "$old" ] || skip "no bash older than 4 on this machine (#2645)"
+	[ -n "$new" ] || skip "no bash 4+ on this machine (#2645)"
+	run "$old" -c '. "$1"; echo REACHED' _ "$guard"
+	[ "$status" -ne 0 ] || {
+		echo "the guard let $old through: $output"
+		return 1
+	}
+	assert_output_contains "needs bash 4+" || return 1
+	assert_output_contains "brew install bash" || return 1
+	assert_output_lacks "REACHED" || return 1
+	run "$new" -c '. "$1"; echo REACHED' _ "$guard"
+	[ "$status" -eq 0 ] || {
+		echo "the guard stopped $new: $output"
+		return 1
+	}
+	assert_output_contains "REACHED" || return 1
 }

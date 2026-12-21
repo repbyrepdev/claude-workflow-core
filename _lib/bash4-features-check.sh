@@ -5,14 +5,19 @@ set -u
 #   - .claude/pre-commit-hooks/bash4-features-check.sh (commit gate)
 #   - .claude/hooks/bash4-features-write-guard.sh (PreToolUse Write/Edit/MultiEdit gate)
 #
-# Rule: if any bash 4.0+ feature is used AND the shebang is plain
-# `#!/bin/bash`, REFUSE. macOS ships /bin/bash 3.2 (Apple licensing); the
-# feature will silently fail at runtime. Require `#!/usr/bin/env bash` or
-# `#!/opt/homebrew/bin/bash` (which resolve to Homebrew's 5.x). Also
-# refused, independent of any feature match (#2645 r1): a malformed or
-# unknown-key `# bash4-waiver:` on an unsafe-shebang file, and any internal
-# tool failure (head/sed/grep) — the detectors fail CLOSED, never toward a
-# clean bill they cannot vouch for.
+# Rule (#2645, the shebang contract): EVERY bash file must run on bash 3.2,
+# whatever its shebang. On stock macOS both /bin/bash and
+# `#!/usr/bin/env bash` resolve to 3.2, and a consumer runs these files
+# there, so `#!/usr/bin/env bash` and `#!/opt/homebrew/bin/bash` are no
+# longer exemptions: a bash 4.0+ feature in any bash file is REFUSED. The one
+# way to use bash 4 is to declare it, `# bash4-required: <reason>`, AND to
+# source _lib/require-bash4.sh as the file's first command (only `set` lines
+# may come before it), so bash 3.2 stops with a clear message before it ever
+# parses the bash-4 code. A declaration without that guard is refused.
+# Also refused, independent of any feature match (#2645 r1): a malformed or
+# unknown-key `# bash4-waiver:`, and any internal tool failure
+# (head/sed/grep/awk) — the detectors fail CLOSED, never toward a clean bill
+# they cannot vouch for.
 #
 # Anchor case: CR autofix introduced `mapfile -d ''` into phase1-launcher.sh
 # v4.24-R cycle — silently failed, caused phantom test skips, ~15min debug.
@@ -95,29 +100,61 @@ bash4_features_skip_basename() {
 	return 1
 }
 
-# bash4_features_unsafe_shebang <first-line> — rc 0 when the line is the
-# bash-3-unsafe form (`#!/bin/bash`, optionally with arguments). ONE
-# definition shared by the lib's own scan and the write-guard's on-disk
-# check (#2645 r1 simplifier — the duplicated case pattern was the same
-# drift class that produced bash4_features_exempt_path).
+# bash4_features_unsafe_shebang <first-line> — rc 0 when the line names a
+# bash interpreter by any path: `#!/bin/bash`, `#!/opt/homebrew/bin/bash`,
+# `#!/usr/bin/env bash`, `#!/usr/bin/env -S bash -e`. Each of them is held to
+# bash 3.2 (#2645, the shebang contract): `env bash` resolves through PATH,
+# which on stock macOS finds /bin/bash 3.2, so no bash shebang is "safe". A
+# non-bash interpreter (sh, bats, python) is out of scope. ONE definition,
+# shared by the lib's own scan and both gates (#2645 r1 simplifier).
 bash4_features_unsafe_shebang() {
-	# Whitespace-robust (CR #2649): `#! /bin/bash`, tab-separated args, and
-	# trailing blanks are the same interpreter; the old exact-prefix match
-	# failed OPEN on them. Parse: strip `#!`, word-split, compare the first
-	# token exactly — `/opt/homebrew/bin/bash` and `/usr/bin/env bash`
-	# never equal `/bin/bash`, so safe interpreters cannot false-match.
-	# CRLF checkout (backup review #2649): `#!/bin/bash\r` left a trailing
-	# CR on the token, failing the compare and silently disabling the whole
-	# gate for that file — strip it before parsing.
+	# Whitespace-robust (CR #2649): `#! /bin/bash`, tab-separated args and
+	# trailing blanks are the same interpreter. CRLF checkout (backup review
+	# #2649): a trailing CR on the last token is stripped first.
 	local _b4_line="${1:-}"
 	_b4_line="${_b4_line%$'\r'}"
 	case "$_b4_line" in
 	"#!"*) ;;
 	*) return 1 ;;
 	esac
-	# shellcheck disable=SC2086  # deliberate word-split: first token = interpreter path
+	# shellcheck disable=SC2086  # deliberate word-split: interpreter, then its args
 	set -- ${_b4_line#"#!"}
-	[ "${1:-}" = "/bin/bash" ]
+	case "${1##*/}" in
+	bash) return 0 ;;
+	env)
+		shift
+		# env's own options and NAME=value assignments come before the
+		# program; -u and -C/-P take an argument.
+		while [ "$#" -gt 0 ]; do
+			case "$1" in
+			-u | -C | -P) shift 2 ;;
+			-* | *=*) shift ;;
+			*) break ;;
+			esac
+		done
+		[ "${1##*/}" = bash ] && return 0
+		;;
+	esac
+	return 1
+}
+
+# _b4_declared <content> — rc 0 when the file declares bash 4 on purpose:
+# `# bash4-required: <reason containing a letter>` (#2645).
+_b4_declared() {
+	grep -Eq '^[[:space:]]*#[[:space:]]*bash4-required:[[:space:]]*[^[:space:]].*[A-Za-z]' <<<"${1:-}"
+}
+
+# _b4_guard_first <content> — rc 0 when the file's first command, after the
+# shebang, blank and comment lines and `set` lines, sources
+# _lib/require-bash4.sh: then bash 3.2 stops there, before it parses any
+# bash-4 code below (#2645).
+_b4_guard_first() {
+	awk '
+		NR == 1 { next }
+		/^[ \t]*$/ || /^[ \t]*#/ || /^[ \t]*set[ \t]/ { next }
+		{ found = ($0 ~ /^[ \t]*(\.|source)[ \t].*require-bash4\.sh/); exit }
+		END { exit !found }
+	' <<<"${1:-}"
 }
 
 # _b4_unquote <blank-double-quotes: 0|1> < body — the body with quoted text
@@ -215,8 +252,20 @@ bash4_features_check_content() {
 	# fail and forks nothing — the fail-closed branch it replaces guarded
 	# a tool that no longer exists here.
 	shebang=${content%%$'\n'*}
-	# Safe shebang → out of scope (shared predicate, one definition).
+	# A non-bash interpreter is out of scope (shared predicate, one definition).
 	bash4_features_unsafe_shebang "$shebang" || return 0
+	# (#2645) A file that declares bash 4 must run the guard first; one that
+	# declares and does run it may use bash-4 features.
+	local _declared=0
+	if _b4_declared "$content"; then
+		_declared=1
+		if ! _b4_guard_first "$content"; then
+			echo "BLOCK: $display — declares \`# bash4-required:\` but its first command does not source _lib/require-bash4.sh, so bash 3.2 would still parse the bash-4 code. Source it right after the \`set\` lines:" >&2
+			# shellcheck disable=SC2016  # literal text for the operator
+			echo '  . "$(dirname "${BASH_SOURCE[0]}")/../_lib/require-bash4.sh"' >&2
+			return 1
+		fi
+	fi
 	# Detect features. Using grep -E so the regex set is explicit + auditable.
 	# Comment-line stripping is hoisted here for ALL detectors (#2645): the
 	# sed removes lines whose first non-whitespace char is `#`. The shebang
@@ -335,6 +384,9 @@ bash4_features_check_content() {
 		findings="${findings:+$findings
 }  - \${var@Q} parameter transforms (bash 4.4+)"
 	fi
+	# (#2645) Declared and guarded: bash 4 is allowed, so its features are not
+	# findings. Waiver problems below still are.
+	[ "$_declared" -eq 0 ] || findings=""
 	# Malformed / unknown waivers are FINDINGS themselves — a typo'd key must
 	# not silently fail to suppress (the operator believes they are covered),
 	# and a reasonless waiver is an unaudited bypass. Scans the ORIGINAL
@@ -373,12 +425,14 @@ bash4_features_check_content() {
 	fi
 	[ -z "$findings" ] && return 0
 	{
-		echo "BLOCK: $display — bash 4.0+ features used with \`#!/bin/bash\` shebang (macOS ships bash 3.2)"
+		echo "BLOCK: $display — bash 4.0+ features in a bash file (macOS runs it with bash 3.2, whatever the shebang says)"
 		echo "$findings"
 		echo ""
-		echo '  Fix: change shebang to `#!/usr/bin/env bash` (or `#!/opt/homebrew/bin/bash`)'
-		echo "  so Homebrew's bash 5.x is used. Alternatively, rewrite to avoid the 4.0+"
-		printf '%s\n' "  features (e.g. \`mapfile -d ''\` → \`tr '\\0' '\\n' | while IFS= read -r\`)."
+		printf '%s\n' "  Fix: rewrite to avoid the 4.0+ features (e.g. \`mapfile -d ''\` → \`tr '\\0' '\\n' | while IFS= read -r\`)."
+		echo '  Only if bash 4 is truly needed: declare it with `# bash4-required: <reason>`'
+		echo '  and source _lib/require-bash4.sh as the first command, so bash 3.2 stops'
+		echo '  with a clear message instead of a parse error (#2645).'
+		echo '  A shebang alone does not help: `#!/usr/bin/env bash` is 3.2 on stock macOS.'
 	} >&2
 	return 1
 }

@@ -3,7 +3,9 @@ set -u
 # event: PreToolUse
 # matcher: Edit|Write|MultiEdit
 # v4.24-P (#603) — PreToolUse Write/Edit/MultiEdit guard: refuse bash 4.0+
-# features headed for a `#!/bin/bash` (3.2) file. Two paths (#2645):
+# features headed for any bash file, whatever its shebang (#2645: on stock
+# macOS `#!/usr/bin/env bash` is 3.2 too), unless the file declares bash 4
+# and runs _lib/require-bash4.sh first. Two paths (#2645):
 #   - Write: the full new content is scanned before the file lands.
 #   - Edit/MultiEdit on an EXISTING file: the POST-EDIT content is
 #     RECONSTRUCTED (disk content with each old->new applied, Edit-tool
@@ -180,7 +182,7 @@ esac
 
 if ! bash4_features_check_content "$FILE_PATH" "$CONTENT"; then
 	hook_deny "bash4-features-write-guard" \
-		'Write/Edit refused — the post-edit .sh would use bash 4.0+ feature(s) with `#!/bin/bash` shebang. macOS /bin/bash is 3.2. Change shebang to `#!/usr/bin/env bash` or remove the bash-4 feature. See stderr for which feature.'
+		'Write/Edit refused — the post-edit .sh would use bash 4.0+ feature(s). Every bash file must run on bash 3.2, whatever its shebang: on stock macOS `#!/usr/bin/env bash` is 3.2 too. Remove the bash-4 feature, or, only if bash 4 is truly needed, declare `# bash4-required: <reason>` and source _lib/require-bash4.sh as the first command (#2645). See stderr for which feature.'
 fi
 
 exit 0
