@@ -117,15 +117,47 @@ _lint_run_on_miss() {
 # Args: newline-separated list of files on stdin.
 # Stdout: blank on pass, violation summary on fail.
 # Exit: 0 = all pass, 1 = at least one fail.
+#
+# (#2706) A file that is an unchanged copy of the plugin's own, by the
+# manifest of the release this repo pins (lint_plugin_copies), is skipped
+# with one line on stderr: the plugin's lint, with the shellcheck it pins,
+# judged it where it is written, and a newer shellcheck on this machine must
+# not refuse it. The skip comes before the log is read, so a fail the
+# PostToolUse lint-dispatch logged for it does not block either, and before a
+# run-on-miss. It is asked once, for every file not already passing.
 lint_gate_check_files() {
 	local fails=0
-	local line file linters lin verdict
+	local line file linters lin verdict files="" open="" copies="" copy
 	while IFS= read -r line; do
 		file=$line
 		[ -z "$file" ] && continue
 		[ -f "$file" ] || continue
 		linters=$(_lint_linters_for "$file")
 		[ -z "$linters" ] && continue
+		files="$files$file"$'\n'
+		for lin in $linters; do
+			if [ "$(lint_log_verdict "$file" "$lin")" != "pass" ]; then
+				open="$open$file"$'\n'
+				break
+			fi
+		done
+	done
+	[ -z "$open" ] || copies=$(printf '%s' "$open" | lint_plugin_copies)
+	while IFS= read -r file; do
+		[ -z "$file" ] && continue
+		# Every linter already passes it: nothing to skip or re-run.
+		case $'\n'"$open" in
+		*$'\n'"$file"$'\n'*) ;;
+		*) continue ;;
+		esac
+		copy=""
+		[ -z "$copies" ] ||
+			copy=$(printf '%s\n' "$copies" | awk -F'\t' -v f="$file" '$1 == f { print $2 " (v" $3 ")"; exit }')
+		if [ -n "$copy" ]; then
+			echo "lint-gate: skipped $file — an unchanged copy of the plugin's $copy, which the plugin's own lint judges" >&2
+			continue
+		fi
+		linters=$(_lint_linters_for "$file")
 		for lin in $linters; do
 			verdict=$(lint_log_verdict "$file" "$lin")
 			if [ "$verdict" = "unknown" ]; then
@@ -138,7 +170,9 @@ lint_gate_check_files() {
 				fails=$((fails + 1))
 			fi
 		done
-	done
+	done <<EOF
+$files
+EOF
 	if [ "$fails" -gt 0 ]; then
 		return 1
 	fi
@@ -172,7 +206,7 @@ lint_gate_run() {
 		printf '%s\n' "$report" >&2
 		echo "" >&2
 		echo "→ Fix the flagged files and re-save (lint-shell/yaml/actions PostToolUse hooks re-log)." >&2
-		echo "→ Emergency bypass: LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON=\"<text>\" <cmd>" >&2
+		echo '→ Emergency bypass: LINT_GATE_SKIP=1 LINT_GATE_SKIP_REASON="<text>" <cmd>' >&2
 		return 1
 	}
 	return 0

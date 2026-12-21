@@ -1,11 +1,15 @@
 #!/usr/bin/env bats
-# covers: _lib/lint-log.sh
+# covers: _lib/lint-log.sh _lib/lint-gate-core.sh
 
 # v0.30.G (#194): round-trip + field-name lock for the lint-run.jsonl helpers.
 # The hash field is `content_hash` (sha256 of FILE CONTENT), renamed from the
 # misleading `sha` so it isn't conflated with commit-sha logs. These tests
 # assert the append/verdict round-trip works AND that the on-disk field is
 # `content_hash`, not `sha`.
+#
+# SC2030/SC2031: the #2706 helpers read bats' $output and $status, which each
+# @test's `run` sets in that test's own subshell — the intended scope.
+# shellcheck disable=SC2030,SC2031
 
 setup() {
 	LIB="${BATS_TEST_DIRNAME}/../../../_lib/lint-log.sh"
@@ -140,4 +144,133 @@ teardown() {
 		# shellcheck disable=SC2154  # $stderr is set by bats `run --separate-stderr`
 		[[ $stderr == *"SC1000 example"* ]] || return 1
 	)
+}
+
+# ---- the lint gate skips unchanged plugin copies (#2706) ----------------------
+#
+# A consumer's lint gate ran the machine's own shellcheck on the plugin files
+# refresh-from-source.sh copies in. A newer shellcheck than the one the plugin
+# pins (0.12's SC2337) then refused byte-identical copies. Here shellcheck is a
+# stub that always fails, the consumer pins v9.9.9, and a fake plugin cache
+# holds that release's manifest. The commit-time gate runs from this checkout.
+
+_lg_fixture() { # $1 = the release the consumer pins
+	PLUGIN_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)
+	CONS="$TEST_TMP/consumer"
+	CACHE="$TEST_TMP/cache"
+	STUBS="$TEST_TMP/stubs"
+	mkdir -p "$CONS/.claude/hooks" "$STUBS" "$CACHE/9.9.9/.claude" "$CACHE/9.9.9/.claude-plugin"
+	git -C "$CONS" init -q || return 1
+	printf '%s\n' 'repos:' '  - repo: https://github.com/repbyrepdev/claude-workflow-core' \
+		"    rev: v$1" '    hooks:' '      - id: lint-gate' >"$CONS/.pre-commit-config.yaml"
+	git -C "$CONS" add .pre-commit-config.yaml || return 1
+	git -C "$CONS" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@t -c user.name=t \
+		commit -q -m pin || return 1
+	printf '%s\n' '#!/bin/bash' 'echo copied' >"$CONS/.claude/hooks/copied.sh"
+	local h
+	if command -v sha256sum >/dev/null 2>&1; then
+		h=$(sha256sum "$CONS/.claude/hooks/copied.sh" | awk '{print $1}')
+	else
+		h=$(shasum -a 256 "$CONS/.claude/hooks/copied.sh" | awk '{print $1}')
+	fi
+	jq -n --arg h "$h" '{schema_version: 1, algorithm: "sha256", files: {"hooks/copied.sh": $h}}' \
+		>"$CACHE/9.9.9/.claude/.source-hashes.json" || return 1
+	printf '{"version": "9.9.9"}\n' >"$CACHE/9.9.9/.claude-plugin/plugin.json"
+	printf '%s\n' '#!/bin/bash' 'echo "In $1 line 1:"' 'echo "SC2337 (stub): always fails"' 'exit 1' >"$STUBS/shellcheck"
+	printf '%s\n' '#!/bin/bash' 'exit 0' >"$STUBS/shfmt"
+	chmod +x "$STUBS/shellcheck" "$STUBS/shfmt"
+	git -C "$CONS" add .claude/hooks/copied.sh || return 1
+}
+
+_lg_gate() { # the commit-time gate, run in the consumer
+	run bash -c 'cd "$1" && PATH="$2:$PATH" HASH_DRIFT_PLUGIN_CACHE_BASE="$3" "$4"' \
+		_ "$CONS" "$STUBS" "$CACHE" "$PLUGIN_ROOT/pre-commit-hooks/lint-gate.sh"
+}
+
+_lg_refused() { # the copy was linted and refused, and not skipped
+	[ "$status" -eq 1 ] || {
+		echo "expected the gate to refuse (1), got $status: $output"
+		return 1
+	}
+	case "$output" in
+	*".claude/hooks/copied.sh (shellcheck): fail"*) ;;
+	*)
+		echo "expected the copy to be linted and refused: $output"
+		return 1
+		;;
+	esac
+	case "$output" in
+	*"lint-gate: skipped"*)
+		echo "the copy was linted but also reported as skipped: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2706: an unchanged copy of the plugin's file is skipped, and the skip is named" {
+	_lg_fixture 9.9.9 || return 1
+	_lg_gate
+	[ "$status" -eq 0 ] || {
+		echo "an unchanged plugin copy was refused (rc $status): $output"
+		return 1
+	}
+	case "$output" in
+	*"lint-gate: skipped .claude/hooks/copied.sh — an unchanged copy of the plugin's hooks/copied.sh (v9.9.9)"*) ;;
+	*)
+		echo "the skip is not named: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2706: a fail already logged for an unchanged copy (lint-dispatch's path) does not block either" {
+	_lg_fixture 9.9.9 || return 1
+	# The PostToolUse lint-dispatch logs a fail at the copy's hash; the
+	# linter stub passes now, so only that logged fail could refuse.
+	# shellcheck source=/dev/null
+	(cd "$CONS" && . "$LIB" && lint_log_append .claude/hooks/copied.sh shellcheck fail 1 "SC2337 (logged)") || return 1
+	printf '%s\n' '#!/bin/bash' 'exit 0' >"$STUBS/shellcheck"
+	_lg_gate
+	[ "$status" -eq 0 ] || {
+		echo "a logged fail for an unchanged copy blocked (rc $status): $output"
+		return 1
+	}
+	case "$output" in
+	*"lint-gate: skipped .claude/hooks/copied.sh"*) ;;
+	*)
+		echo "the skip is not named: $output"
+		return 1
+		;;
+	esac
+}
+
+@test "#2706: the same copy, edited in the consumer, is linted and refused" {
+	_lg_fixture 9.9.9 || return 1
+	printf '%s\n' 'echo edited' >>"$CONS/.claude/hooks/copied.sh"
+	git -C "$CONS" add .claude/hooks/copied.sh || return 1
+	_lg_gate
+	_lg_refused || return 1
+}
+
+@test "#2706: in the plugin repo itself, nothing is skipped" {
+	_lg_fixture 9.9.9 || return 1
+	mkdir -p "$CONS/.claude-plugin"
+	printf '{"version": "9.9.9"}\n' >"$CONS/.claude-plugin/plugin.json"
+	_lg_gate
+	_lg_refused || return 1
+}
+
+@test "#2706: a pin with no installed release falls back to linting, not to another release" {
+	# The consumer pins v9.9.8; only v9.9.9's manifest is installed, and the
+	# copy matches it. It is never matched against a release it does not pin.
+	_lg_fixture 9.9.8 || return 1
+	_lg_gate
+	_lg_refused || return 1
+}
+
+@test "#2706: a pinned manifest that does not parse falls back to linting" {
+	_lg_fixture 9.9.9 || return 1
+	printf '{ broken\n' >"$CACHE/9.9.9/.claude/.source-hashes.json"
+	_lg_gate
+	_lg_refused || return 1
 }
