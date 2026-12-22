@@ -100,26 +100,26 @@ _make_consumer() {
 	[[ $output == *"3 files match"* ]]
 }
 
-@test "--generate emits skills/ship-pr-cycle/run.sh + --verify maps it under .claude/skills (#2237)" {
-	# #2237: the wrapper is the ONE skills/ file that is hashed (it resolves
-	# the pinned-cache driver). --generate must emit it and --verify must map
-	# skills/* under the consumer's .claude/skills/ (mirroring hooks/_lib).
+@test "--generate emits the ship-pr-cycle skill + --verify maps it under .claude/skills (#2237, #2717)" {
+	# The one mirrored skill, its command and its text. --generate must emit
+	# both, and --verify must map skills/* under the consumer's .claude/skills/
+	# (mirroring hooks/_lib).
 	PRODUCER="$TEST_TMP/producer"
 	CONSUMER="$TEST_TMP/consumer"
 	mkdir -p "$PRODUCER" "$CONSUMER"
 	_make_producer "$PRODUCER"
 	mkdir -p "$PRODUCER/skills/ship-pr-cycle"
 	printf 'echo wrapper\n' >"$PRODUCER/skills/ship-pr-cycle/run.sh"
+	printf '# the text\n' >"$PRODUCER/skills/ship-pr-cycle/SKILL.md"
 	(cd "$PRODUCER" && bash "$SCRIPT" --generate)
-	# --generate emitted the wrapper key (the #2237 generate block).
-	[ "$(jq -r '.files | has("skills/ship-pr-cycle/run.sh")' "$PRODUCER/.claude/.source-hashes.json")" = "true" ]
+	[ "$(jq -r '.files | keys | map(select(startswith("skills/"))) | join(" ")' "$PRODUCER/.claude/.source-hashes.json")" = "skills/ship-pr-cycle/SKILL.md skills/ship-pr-cycle/run.sh" ]
 	_make_consumer "$CONSUMER" "$PRODUCER"
 	mkdir -p "$CONSUMER/.claude/skills/ship-pr-cycle"
-	cp "$PRODUCER/skills/ship-pr-cycle/run.sh" "$CONSUMER/.claude/skills/ship-pr-cycle/run.sh"
+	cp "$PRODUCER"/skills/ship-pr-cycle/* "$CONSUMER/.claude/skills/ship-pr-cycle/"
 	run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
 	[ "$status" -eq 0 ]
 	[[ $output == *"clean"* ]] || return 1
-	[[ $output == *"4 files match"* ]]
+	[[ $output == *"5 files match"* ]]
 }
 
 @test "--verify reports skills wrapper drift at .claude/skills path, NOT repo-root (#2237)" {

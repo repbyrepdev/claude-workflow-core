@@ -99,6 +99,18 @@ teardown() {
 	[[ $output == *".source-hashes.json"* ]]
 }
 
+@test "fails when only the ship-pr-cycle skill is staged, its command or its text (#2717)" {
+	cd "$TEST_TMP" || return 1
+	for f in run.sh SKILL.md; do
+		echo "# v2" >>"skills/ship-pr-cycle/$f"
+		git add "skills/ship-pr-cycle/$f"
+		run pre-commit-hooks/source-hashes-regen-gate.sh
+		[ "$status" -eq 1 ]
+		[[ $output == *".source-hashes.json"* ]] || return 1
+		git reset -q --hard
+	done
+}
+
 @test "passes when staged file + fresh hashes both staged" {
 	cd "$TEST_TMP" || return 1
 	echo "echo v2" >>hooks/sample-hook.sh

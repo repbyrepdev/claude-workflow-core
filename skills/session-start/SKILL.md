@@ -151,7 +151,7 @@ Summarize:
 After reporting state, continue with the highest-priority item from this list. Do NOT ask the user to pick — proceed with the default, surfacing only the brief "resuming X" update.
 
 Priority order:
-1. **PR needs attention** → invoke `/pr <number>` or coderabbit:autofix for unresolved comments
+1. **PR needs attention** → `run.sh pr status <number>` of the `ship-pr-cycle` skill lists what is open and what to do next
 2. **Renovate major awaiting approval** → flag to user (this IS a gate — user decides on majors)
 3. **In-progress sub-issue with clear next step** → continue that work (baseline → build → commit cycle)
 4. **Dirty git state** → ask user what to do (uncommitted changes are user territory)

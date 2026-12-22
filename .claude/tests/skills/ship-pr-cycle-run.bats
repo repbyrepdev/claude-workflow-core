@@ -1,129 +1,351 @@
 #!/usr/bin/env bats
 # covers: skills/ship-pr-cycle/run.sh
-#
-# v0.34.32 (#2237): the wrapper is LAYOUT-AGNOSTIC (git rev-parse, not ../..
-# counting) and, in a CONSUMER repo, resolves + execs the PINNED-CACHE driver
-# instead of a local (rot-prone) scripts/ship-pr-cycle.sh. In the PLUGIN repo
-# it execs the local driver. This is the root fix for the phase1-nonce desync
-# (a stale local consumer driver wrote no nonce → guard deadlock).
+# (#2717) The command around a branch's one local review: start, status, settle.
+
+load ../assert
+load ../review-base-fixture
+load ../branch-review-fixture
 
 setup() {
-	WRAPPER="${BATS_TEST_DIRNAME}/../../../skills/ship-pr-cycle/run.sh"
-	PIN_LIB="${BATS_TEST_DIRNAME}/../../../_lib/resolve-plugin-pin.sh"
-	TEST_TMP=$(mktemp -d -t ship-wrapper.XXXXXX) || {
-		echo "FATAL: mktemp failed" >&2
-		return 1
-	}
+	branch_review_setup
+	RUN="$BATS_TEST_DIRNAME/../../../skills/ship-pr-cycle/run.sh"
+	DIR=$(branch_review_dir . feat/b)
 }
 
-teardown() {
-	cd /tmp || true
-	if [ -n "${TEST_TMP:-}" ] && [ -d "$TEST_TMP" ] && [[ $TEST_TMP == */ship-wrapper.* ]]; then
-		rm -rf "$TEST_TMP"
-	fi
+BLOCKER='[{"n": 1, "level": "blocker", "path": "b.sh", "line": 3, "text": "breaks", "state": "open", "evidence": null},
+	{"n": 2, "level": "note", "path": "b.sh", "line": 4, "text": "odd", "state": "open", "evidence": null}]'
+
+state() {
+	jq -r --argjson n "$1" '.findings[] | select(.n == $n) | .state' "$DIR/record.json"
 }
 
-_init_git() {
-	git -C "$1" init -q
-	git -C "$1" config user.email t@x
-	git -C "$1" config user.name T
-}
+# --- the command line ---------------------------------------------------
 
-_write_stub_driver() {
-	# $1 = scripts dir, $2 = marker label echoed by the stub
-	mkdir -p "$1"
-	cat >"$1/ship-pr-cycle.sh" <<EOF
-#!/bin/bash
-echo "$2 args=\$*"
-EOF
-	chmod +x "$1/ship-pr-cycle.sh"
-}
-
-_pin_config() {
-	# $1 = repo, $2 = rev string
-	cat >"$1/.pre-commit-config.yaml" <<EOF
-repos:
-  - repo: https://github.com/repbyrepdev/claude-workflow-core
-    rev: $2
-    hooks:
-      - id: lint-gate
-EOF
-}
-
-@test "PLUGIN mode: execs the local scripts/ship-pr-cycle.sh" {
-	repo="$TEST_TMP/plugin"
-	mkdir -p "$repo/.claude-plugin"
-	echo '{"name":"claude-workflow-core","version":"9.9.9"}' >"$repo/.claude-plugin/plugin.json"
-	_write_stub_driver "$repo/scripts" "LOCAL-DRIVER"
-	_init_git "$repo"
-	run bash -c "cd '$repo' && bash '$WRAPPER' status"
+@test "--help works outside a repository, and an unknown command is refused" {
+	cd "$BATS_TEST_TMPDIR"
+	run bash "$RUN" --help
 	[ "$status" -eq 0 ]
-	[[ $output == *"LOCAL-DRIVER args=status"* ]]
+	assert_output_contains "settle N wrong"
+	run bash "$RUN" status
+	[ "$status" -eq 2 ]
+	assert_output_contains "inside the repository"
+	cd "$RB_REPO"
+	run bash "$RUN"
+	[ "$status" -eq 2 ]
+	run bash "$RUN" next
+	[ "$status" -eq 2 ]
+	assert_output_contains "no such command: next"
 }
 
-@test "CONSUMER mode: resolves the pinned-cache driver by pin" {
-	repo="$TEST_TMP/consumer"
-	mkdir -p "$repo/.claude/_lib"
-	cp "$PIN_LIB" "$repo/.claude/_lib/resolve-plugin-pin.sh"
-	_pin_config "$repo" "v7.7.7"
-	_init_git "$repo"
-	cache="$TEST_TMP/cache"
-	_write_stub_driver "$cache/somemarket/claude-workflow-core/7.7.7/scripts" "CACHE-DRIVER"
-	run bash -c "cd '$repo' && SHIP_CYCLE_CACHE_ROOT='$cache' bash '$WRAPPER' next"
+@test "a detached HEAD has no branch to review" {
+	git checkout -q --detach
+	run bash "$RUN" start
+	[ "$status" -eq 2 ]
+	assert_output_contains "no branch is checked out"
+}
+
+# A consumer keeps the skill and the lib under .claude/, at the same distance.
+@test "a consumer's copy of the skill works from its own .claude/" {
+	mkdir -p .claude/skills/ship-pr-cycle .claude/_lib
+	cp "$RUN" .claude/skills/ship-pr-cycle/run.sh
+	cp "$BATS_TEST_DIRNAME"/../../../_lib/{branch-review,review-base}.sh .claude/_lib/
+	branch_review_commit
+	run bash .claude/skills/ship-pr-cycle/run.sh status
+	[ "$status" -eq 1 ]
+	assert_output_contains "has not been reviewed"
+	assert_output_contains "/repo/.claude/skills/ship-pr-cycle/run.sh start"
+	rm .claude/_lib/branch-review.sh
+	run bash .claude/skills/ship-pr-cycle/run.sh status
+	[ "$status" -eq 2 ]
+	assert_output_contains "Fix the plugin install"
+}
+
+# --- start --------------------------------------------------------------
+
+@test "pr hands over to the plugin's pr-review.sh, from any branch or none" {
+	git checkout -q --detach
+	run "$RUN" pr --help
 	[ "$status" -eq 0 ]
-	[[ $output == *"CACHE-DRIVER args=next"* ]]
+	assert_output_contains "pr-review.sh wait [PR]"
+	run "$RUN" pr look
+	[ "$status" -eq 2 ]
+	assert_output_contains "say status or wait"
 }
 
-@test "CONSUMER mode: no claude-workflow-core pin → exit 2 (could not resolve)" {
-	repo="$TEST_TMP/consumer2"
-	mkdir -p "$repo/.claude/_lib"
-	cp "$PIN_LIB" "$repo/.claude/_lib/resolve-plugin-pin.sh"
-	echo 'repos: []' >"$repo/.pre-commit-config.yaml"
-	_init_git "$repo"
-	run bash -c "cd '$repo' && SHIP_CYCLE_CACHE_ROOT='$TEST_TMP/cache' bash '$WRAPPER' status"
+@test "a consumer runs the pr-review.sh of the release it pins, with its exit code" {
+	local copy=.claude/skills/ship-pr-cycle/run.sh cache="$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core/9.9.9"
+	mkdir -p "$(dirname "$copy")" .claude/_lib
+	cp "$RUN" "$copy"
+	cp "$BATS_TEST_DIRNAME/../../../_lib/"{branch-review,review-base,resolve-plugin-pin,plugin-cache-resolve}.sh .claude/_lib/
+	run bash "$copy" pr status 7
 	[ "$status" -eq 2 ]
-	[[ $output == *"could not resolve"* ]]
+	assert_output_contains "not in the plugin cache"
+	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v9.9.9\n    hooks: []\n' >.pre-commit-config.yaml
+	branch_review_commit
+	mkdir -p "$cache/.claude-plugin" "$cache/scripts/cr"
+	echo '{}' >"$cache/.claude-plugin/plugin.json"
+	run bash "$copy" pr status 7
+	[ "$status" -eq 2 ]
+	assert_output_contains "too old to have scripts/cr/pr-review.sh"
+	printf 'echo "asked for: $*"\nexit 3\n' >"$cache/scripts/cr/pr-review.sh"
+	run bash "$copy" pr status 7
+	[ "$status" -eq 3 ]
+	[ "$output" = "asked for: status 7" ]
 }
 
-@test "CONSUMER mode: pin resolves but cache driver missing → exit 2 (no cached)" {
-	repo="$TEST_TMP/consumer3"
-	mkdir -p "$repo/.claude/_lib"
-	cp "$PIN_LIB" "$repo/.claude/_lib/resolve-plugin-pin.sh"
-	_pin_config "$repo" "v0.0.1"
-	_init_git "$repo"
-	run bash -c "cd '$repo' && SHIP_CYCLE_CACHE_ROOT='$TEST_TMP/emptycache' bash '$WRAPPER' status"
-	[ "$status" -eq 2 ]
-	[[ $output == *"no cached"* ]]
+@test "status names the next step once the branch may be pushed" {
+	branch_review_reviewed
+	run "$RUN" status
+	[ "$status" -eq 0 ]
+	assert_output_contains "Next: git push -u origin feat/b"
+	git update-ref refs/remotes/origin/feat/b HEAD
+	run "$RUN" status
+	[ "$status" -eq 0 ]
+	assert_output_contains "It is pushed. Next: "
+	assert_output_contains "pr status"
+	echo x >c.sh
+	branch_review_commit
+	run "$RUN" status
+	assert_output_contains "Next: git push -u origin feat/b"
 }
 
-@test "CONSUMER mode: missing resolve-plugin-pin lib → exit 2" {
-	repo="$TEST_TMP/consumer4"
-	mkdir -p "$repo/.claude"
-	_pin_config "$repo" "v1.2.3"
-	_init_git "$repo"
-	run bash -c "cd '$repo' && bash '$WRAPPER' status"
-	[ "$status" -eq 2 ]
-	[[ $output == *"resolve-plugin-pin.sh missing"* ]]
+@test "start writes the brief, the request, and one prompt that carries the review's id" {
+	local id
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "Files to review: 1."
+	id=$(jq -r .id "$DIR/request.json")
+	assert_output_contains "Read $DIR/brief.md (review $id) and do exactly what it says."
+	[ "$(jq -r .prompt "$DIR/request.json")" = "Read $DIR/brief.md (review $id) and do exactly what it says." ]
+	[ "$(jq -r .head "$DIR/request.json")" = "$(git rev-parse HEAD)" ]
+	[ "$(jq -r .branch "$DIR/request.json")" = "feat/b" ]
+	[ "$(jq -r .room "$DIR/request.json")" -eq 100 ]
+	[ "$(grep -c . "$DIR/request.patch")" -eq 40 ]
+	run cat "$DIR/brief.md"
+	assert_output_contains "BRANCH-REVIEW $id"
+	assert_output_contains "- b.sh (+40 -0)"
+	assert_output_contains "$(git log -1 --format='- %h %s')"
+	assert_output_contains "diff -M $RB_MB $(git rev-parse HEAD) -- PATH"
+	run bash "$RUN" status
+	[ "$status" -eq 1 ]
 }
 
-@test "not a git repo → exit 2" {
-	mkdir -p "$TEST_TMP/nogit"
-	run bash -c "cd '$TEST_TMP/nogit' && bash '$WRAPPER' status"
-	[ "$status" -eq 2 ]
-	[[ $output == *"must run inside a git repository"* ]]
+@test "the review's files are for the owner's eyes only" {
+	bash "$RUN" start
+	# shellcheck disable=SC2012  # the mode column is what is read
+	[ "$(ls -ld "$DIR" | cut -c1-10)" = "drwx------" ]
 }
 
-@test "PLUGIN mode: driver present but NON-executable → exit 2 (#2237 r1)" {
-	# The final `[ ! -x "$ORCHESTRATOR" ]` guard was uncovered (every other
-	# test writes an executable stub or exits earlier). A plugin checkout
-	# whose scripts/ship-pr-cycle.sh lost its +x bit must fail loud.
-	repo="$TEST_TMP/plugin-nonexec"
-	mkdir -p "$repo/.claude-plugin" "$repo/scripts"
-	echo '{"name":"claude-workflow-core","version":"9.9.9"}' >"$repo/.claude-plugin/plugin.json"
-	printf '#!/bin/bash\necho should-not-run\n' >"$repo/scripts/ship-pr-cycle.sh"
-	# Deliberately NOT chmod +x.
-	_init_git "$repo"
-	run bash -c "cd '$repo' && bash '$WRAPPER' status"
+@test "deleted files are listed apart, to be checked and not read" {
+	git rm -q base.txt
+	branch_review_commit
+	bash "$RUN" start
+	run sed -n '/^## Files to read/,/^## What to look for/p' "$DIR/brief.md"
+	assert_output_contains "- b.sh (+40 -0)"
+	assert_output_contains "## Deleted files"
+	assert_output_contains "- base.txt"
+	assert_output_lacks "- base.txt ("
+}
+
+@test "uncommitted changes stop it: the reviewer reads commits" {
+	echo x >>b.sh
+	run bash "$RUN" start
 	[ "$status" -eq 2 ]
-	[[ $output == *"missing or not executable"* ]]
+	assert_output_contains "commit your changes first"
+	[ ! -e "$DIR/request.json" ]
+}
+
+@test "asking twice gives the same review, asking after a commit gives a new one" {
+	local first
+	bash "$RUN" start
+	first=$(jq -r .id "$DIR/request.json")
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "asked for already"
+	assert_output_contains "(review $first)"
+	[ "$(jq -r .id "$DIR/request.json")" = "$first" ]
+	echo x >c.sh
+	branch_review_commit
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "Files to review: 2."
+	[ "$(jq -r .id "$DIR/request.json")" != "$first" ]
+}
+
+@test "a branch that needs no review, or still has one, gets no brief" {
+	branch_review_reviewed
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "is reviewed"
+	[ ! -e "$DIR/request.json" ]
+	git rm -q b.sh
+	echo x >README.md
+	branch_review_commit
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "needs no review"
+	[ ! -e "$DIR/request.json" ]
+}
+
+@test "a second review reads only the files with new lines, since the first" {
+	local first
+	branch_review_reviewed
+	first=$(git rev-parse HEAD)
+	seq 1 150 >c.sh
+	branch_review_commit
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "Files to review: 1, and in them only what is new"
+	run cat "$DIR/brief.md"
+	assert_output_contains "diff -M $first $(git rev-parse HEAD) -- PATH"
+	assert_output_contains "- c.sh (150 new lines)"
+	assert_output_lacks "- b.sh"
+}
+
+@test "when the reviewed commit is gone, the brief shows the whole change" {
+	branch_review_reviewed
+	jq '.head = "0123456789012345678901234567890123456789"' "$DIR/record.json" >"$DIR/x"
+	mv "$DIR/x" "$DIR/record.json"
+	seq 1 150 >c.sh
+	branch_review_commit
+	bash "$RUN" start
+	run cat "$DIR/brief.md"
+	assert_output_contains "a commit that no longer exists"
+	assert_output_contains "diff -M $RB_MB $(git rev-parse HEAD) -- PATH"
+}
+
+@test "open blockers come before a second review" {
+	branch_review_reviewed "$BLOCKER"
+	seq 1 150 >c.sh
+	branch_review_commit
+	run bash "$RUN" start
+	[ "$status" -eq 2 ]
+	assert_output_contains "settle the open blockers first"
+	[ ! -e "$DIR/request.json" ]
+}
+
+@test "--again forgets the earlier review and has everything read" {
+	branch_review_reviewed "$BLOCKER"
+	run bash "$RUN" start --again
+	[ "$status" -eq 0 ]
+	[ ! -e "$DIR/record.json" ]
+	[ ! -e "$DIR/seen.patch" ]
+	run cat "$DIR/brief.md"
+	assert_output_contains "- b.sh (+40 -0)"
+	run bash "$RUN" start --agian
+	[ "$status" -eq 2 ]
+}
+
+@test "start drops the records of branches that are gone, and keeps the rest" {
+	local gone kept
+	git checkout -q -b feat/gone
+	branch_review_reviewed
+	gone=$(branch_review_dir . feat/gone)
+	git checkout -q -b feat/kept
+	branch_review_reviewed
+	kept=$(branch_review_dir . feat/kept)
+	git checkout -q feat/b
+	git branch -q -D feat/gone
+	bash "$RUN" start
+	[ ! -e "$gone" ]
+	[ -e "$kept/record.json" ]
+}
+
+# --- status -------------------------------------------------------------
+
+@test "status answers like the push gate, and adds the notes" {
+	branch_review_reviewed "$BLOCKER"
+	run bash "$RUN" status
+	[ "$status" -eq 1 ]
+	assert_output_contains "1  b.sh:3  breaks"
+	assert_output_contains "Notes, which do not block"
+	assert_output_contains "2  b.sh:4  odd"
+	branch_review_reviewed
+	run bash "$RUN" status
+	[ "$status" -eq 0 ]
+	assert_output_lacks "Notes"
+}
+
+# --- settle -------------------------------------------------------------
+
+@test "a blocker is fixed only by a committed change to its file" {
+	branch_review_reviewed "$BLOCKER"
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 2 ]
+	assert_output_contains "b.sh has not changed since the review"
+
+	sed -i.bak 's/^echo 3$/echo three/' b.sh && rm b.sh.bak
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 2 ]
+	assert_output_contains "commit your changes first"
+	[ "$(state 1)" = "open" ]
+
+	branch_review_commit fix
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 0 ]
+	assert_output_contains "Blocker 1 is settled as fixed"
+	assert_output_contains "no blocker is open"
+	[ "$(state 1)" = "fixed" ]
+}
+
+@test "an unrelated commit does not fix it, unless --in names the file that does" {
+	branch_review_reviewed "$BLOCKER"
+	echo x >c.sh
+	branch_review_commit
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 2 ]
+	run bash "$RUN" settle 1 fixed --in base.txt
+	[ "$status" -eq 2 ]
+	assert_output_contains "base.txt has not changed"
+	run bash "$RUN" settle 1 fixed --in c.sh
+	[ "$status" -eq 0 ]
+	[ "$(jq -r '.findings[0].evidence' "$DIR/record.json")" = "c.sh changed, commit $(git rev-parse HEAD)" ]
+}
+
+@test "taking the change back out of the branch fixes it too" {
+	branch_review_reviewed "$BLOCKER"
+	echo 'echo x' >c.sh
+	git rm -q b.sh
+	branch_review_commit
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 0 ]
+}
+
+@test "a wrong blocker needs evidence that points somewhere" {
+	local thin
+	branch_review_reviewed "$BLOCKER"
+	for thin in "" "no" "this is simply not true at all" "b.sh:3"; do
+		run bash "$RUN" settle 1 wrong "$thin"
+		[ "$status" -eq 2 ]
+		[ "$(state 1)" = "open" ]
+	done
+	run bash "$RUN" settle 1 wrong "b.sh:12 already handles this case"
+	[ "$status" -eq 0 ]
+	[ "$(state 1)" = "wrong" ]
+	[ "$(jq -r '.findings[0].evidence' "$DIR/record.json")" = "b.sh:12 already handles this case" ]
+}
+
+@test "a command and what it printed are evidence too" {
+	branch_review_reviewed "$BLOCKER"
+	# shellcheck disable=SC2016  # the backquotes are the evidence's own
+	run bash "$RUN" settle 1 wrong 'ran `bash b.sh twice`, same output both times'
+	[ "$status" -eq 0 ]
+	[ "$(state 1)" = "wrong" ]
+}
+
+@test "only a blocker can be settled, by its number, as fixed or wrong" {
+	run bash "$RUN" settle 1 fixed
+	[ "$status" -eq 2 ]
+	assert_output_contains "no review of feat/b"
+	branch_review_reviewed "$BLOCKER"
+	run bash "$RUN" settle 2 fixed # a note
+	[ "$status" -eq 2 ]
+	assert_output_contains "no blocker 2"
+	run bash "$RUN" settle x fixed
+	[ "$status" -eq 2 ]
+	run bash "$RUN" settle 1
+	[ "$status" -eq 2 ]
+	run bash "$RUN" settle 1 ignored
+	[ "$status" -eq 2 ]
+	[ "$(state 1)" = "open" ]
 }

@@ -2,20 +2,18 @@
 # covers: _lib/cr-thread-state.sh
 # audits: scripts/cr/thread-reply.sh hooks/_pr-cr-findings.sh
 #
-# (#2548) One question, two consumers that must never disagree:
+# (#2548) What a CodeRabbit thread says, read one way everywhere:
 #
-#   scripts/cr/thread-reply.sh   drives the cr-thread-reply STAGE — holds or
-#                                advances the cycle.
-#   hooks/_pr-cr-findings.sh     drives the MERGE GATE — blocks or allows.
+#   hooks/_pr-cr-findings.sh     the MERGE GATE: does the thread block?
+#   scripts/cr/thread-reply.sh   the LIST: does it need an answer?
+#   scripts/cr/pr-review.sh      what is left to do (#2718)
 #
-# Written twice they drift, and the failure is silent AND asymmetric: the
-# stage advances believing every thread is answered while the gate still
-# blocks, or the gate lets through a thread nobody was ever asked to address.
-# Phase 0.5 flagged the duplication on the commit that introduced it, which is
-# why the predicate now lives in one place.
+# Written more than once they drift, and the failure is silent: the list says
+# every thread is answered while the gate still blocks, or the gate lets
+# through a thread nobody was ever asked to address.
 #
-# This suite pins the SEMANTICS of the fragment, and asserts that neither
-# consumer has quietly re-inlined its own copy.
+# This suite pins what the fragments mean, and asserts that no reader has
+# quietly made its own copy.
 
 setup() {
 	PLUGIN=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)
@@ -168,7 +166,7 @@ teardown() {
 	return 0
 }
 
-@test "STAGE and GATE agree on a CR rebuttal: both say unaddressed" {
+@test "LIST and GATE agree on a CR rebuttal: both say unaddressed" {
 	# CR rejected the evidence, so the thread is open again. If the stage read
 	# it as answered while the gate still blocked, the cycle would advance to a
 	# merge that could not happen — with nothing naming the disagreement.
@@ -217,7 +215,7 @@ teardown() {
 	}
 }
 
-@test "STAGE and GATE agree a human-opened thread is not a CR finding" {
+@test "LIST and GATE agree a human-opened thread is not a CR finding" {
 	# The POPULATION half of the same agreement, and the half that HAD drifted:
 	# the gate's substring match counted "coderabbit-fan" as CodeRabbit, the
 	# stage's anchored match did not. Both now read the shared fragment.
@@ -287,4 +285,57 @@ teardown() {
 			return 1
 		}
 	done
+}
+
+# --- the text of a comment (#2718) ------------------------------------------
+
+_finding() { jq -c "$CR_DEFS_JQ"' cr_finding'; }
+
+@test "a finding: severity, title and text, without the folded parts" {
+	run _finding <<<'"<!-- fingerprinting:x -->\r\n\r\n**<picture><source srcset=\"m.svg\"><img alt=\"Minor\" src=\"m.svg\"></picture> Minor** · **Functional Correctness** · **Quick win**\n\n**Quote `$path` here.**\n\nIt breaks on `<file>` with a space.\n\n<details>\n<summary>Proposed fix</summary>\n\n**Not a title**\n</details>\n\n<!-- suggestion_start\n**hidden** -->\nSecond paragraph."'
+	[ "$status" -eq 0 ]
+	[ "$output" = '{"severity":"minor","title":"Quote `$path` here.","text":"It breaks on `<file>` with a space.\nSecond paragraph."}' ]
+}
+
+@test "a finding in the older layout, its title sharing a line with the text" {
+	run _finding <<<'"_\u26a0\ufe0f Potential issue_ | _\ud83d\udfe0 Major_ | _Quick win_\n\n**Fail closed.** A read error passes as clean."'
+	[ "$output" = '{"severity":"major","title":"Fail closed.","text":"A read error passes as clean."}' ]
+}
+
+@test "no severity word means unknown, and one inside another word is none" {
+	run _finding <<<'"An uncritical case in a majority of files.\nSee below."'
+	[ "$output" = '{"severity":"unknown","title":"See below.","text":""}' ]
+	run _finding <<<'"One line."'
+	[ "$output" = '{"severity":"unknown","title":"One line.","text":""}' ]
+	run _finding <<<'null'
+	[ "$output" = '{"severity":"unknown","title":"","text":""}' ]
+}
+
+@test "a severity word in the text does not make one" {
+	run _finding <<<'"Something is off.\n\nThis is a critical path."'
+	[ "$(jq -r .severity <<<"$output")" = "unknown" ]
+}
+
+@test "a long body does not overrun the matcher" {
+	jq -n '"<!-- " + ("a" * 200000) + " -->\n**Minor**\n\n**T.**\n\n<details>" + ("b <!-- c --> " * 20000) + "</details>\nend"' >"$BATS_TEST_TMPDIR/long.json"
+	run _finding <"$BATS_TEST_TMPDIR/long.json"
+	[ "$output" = '{"severity":"minor","title":"T.","text":"end"}' ]
+}
+
+@test "CodeRabbit's login is matched whole" {
+	run jq -nc "$CR_DEFS_JQ"'["coderabbitai", "coderabbitai[bot]", "CodeRabbit", "coderabbit-fan", "my-coderabbitai", "", null] | map(cr_login)'
+	[ "$output" = '[true,true,true,false,false,false,false]' ]
+}
+
+@test "each reviewer's latest decision counts, and a comment is none" {
+	run jq -c "$PR_LATEST_DECISIONS_JQ"' | map([.user.login, .state])' <<<'[
+	  {"user":{"login":"a"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"},
+	  {"user":{"login":"a"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},
+	  {"user":{"login":"a"},"state":"COMMENTED","submitted_at":"2026-01-03T00:00:00Z"},
+	  {"user":{"login":"b"},"state":"APPROVED","submitted_at":"2026-01-01T00:00:00Z"},
+	  {"user":{"login":"b"},"state":"DISMISSED","submitted_at":"2026-01-02T00:00:00Z"},
+	  {"user":{"login":"c"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"}]'
+	[ "$status" -eq 0 ]
+	[ "$output" = '[["a","APPROVED"],["b","DISMISSED"]]' ]
+	[ "$(jq -c "$PR_LATEST_DECISIONS_JQ" <<<'[]')" = "[]" ]
 }

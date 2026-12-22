@@ -61,7 +61,8 @@ approvers:
   - coderabbitai[bot]
   - copilot-pull-request-reviewer[bot]
   # github-actions[bot] = the claude-review.yml backup approver (#2571):
-  # a fresh-context Claude review submitted under the Actions identity.
+  # a fresh-context Claude review submitted under the Actions identity,
+  # when somebody asks for one (#2718).
   # CAVEAT accepted for this single-operator repo, stated in FULL (p2r4
   # CR sharpened it): (a) any existing workflow with pull-requests:write
   # shares this login, AND (b) on `pull_request` events GitHub runs the

@@ -1,6 +1,6 @@
 ---
 name: cr-resolve-conflict
-description: Trigger CodeRabbit's resolve-merge-conflict feature on a PR and poll for the outcome. Use when ship-pr-cycle detects mergeStateStatus=DIRTY at push or merge-gate stage, OR when operator wants CR to attempt automatic conflict resolution before manual rebase.
+description: Trigger CodeRabbit's resolve-merge-conflict feature on a PR and poll for the outcome. Use when a pull request conflicts with its base branch (`run.sh pr status` of ship-pr-cycle says so) and CR should try to resolve it before a manual merge or rebase.
 ---
 
 # CR Resolve Conflict
@@ -26,7 +26,7 @@ Wraps CodeRabbit's [resolve-merge-conflict](https://docs.coderabbit.ai/finishing
 
 ## When this fires
 
-- **ship-pr-cycle push stage** — when `mergeStateStatus=DIRTY` detected, ship-pr-cycle invokes this skill before falling back to manual rebase (v0.9.0 integration; see #46).
+- **After `run.sh pr status` of the `ship-pr-cycle` skill reports a conflict**, and the conflict looks mechanical.
 - **Operator manual** — `@coderabbitai resolve merge conflict` is also commentable directly on the PR; this skill is the programmatic equivalent + telemetry.
 
 ## Why this exists
@@ -38,7 +38,7 @@ Per `feedback_check_existing_test_patterns.md` style — discover existing infra
 - Validates resolution by checking conflict markers cleared + running build/lint
 - Declines on ambiguous / security-critical (auth, crypto, access-control)
 
-Before this skill, ship-pr-cycle at push stage would surface DIRTY state and require operator rebase. Many conflicts are mechanical (parallel pin bumps, formatting drift, etc.) — CR resolves these cleanly without operator round-trip.
+Many conflicts are mechanical (parallel pin bumps, formatting drift, etc.), and CR resolves these cleanly without a manual rebase.
 
 ## Safety
 
@@ -48,7 +48,7 @@ Before this skill, ship-pr-cycle at push stage would surface DIRTY state and req
 
 ## Opt-out
 
-`CR_RESOLVE_CONFLICT_DISABLED=1` → emits one-line stderr warning + telemetry event with `outcome=disabled` + exits rc=0. The warning makes the no-op visible to callers (e.g. ship-pr-cycle) so disabled state isn't mistaken for a successful resolution.
+`CR_RESOLVE_CONFLICT_DISABLED=1` → emits one-line stderr warning + telemetry event with `outcome=disabled` + exits rc=0. The warning makes the no-op visible to callers, so disabled state isn't mistaken for a successful resolution.
 
 ## References
 
@@ -58,7 +58,7 @@ Before this skill, ship-pr-cycle at push stage would surface DIRTY state and req
 
 ## Auto-continue
 
-- **rc=0, conflict resolved by CR** → re-fetch PR state; ship-pr-cycle resumes at push / CR-in-CI against the new HEAD CR produced.
+- **rc=0, conflict resolved by CR** → pull the commit CR pushed, then `run.sh pr wait` of the `ship-pr-cycle` skill for its review.
 - **rc=0, no conflict (idempotent pre-check)** → proceed to the merge gate; nothing to resolve.
 - **rc=2, CR declined / timed out** → operator rebases manually (conflict is ambiguous or security-critical by CR's judgment).
 - **rc=3, prereqs missing** → fix gh auth / jq, then re-run; do not assume the conflict was touched.

@@ -39,7 +39,7 @@ set -euo pipefail
 # lib) anchors to SCRIPT_DIR — never a cwd-derived repo root, which
 # would resolve a DIFFERENT repo's files when invoked from an unrelated
 # cwd. The POLICY comes from the default branch via the API (see header).
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 
 usage() {
 	echo "Usage: $0 --pr <num> --head <40-hex sha> --owner-name <owner/name>" >&2
@@ -214,6 +214,16 @@ fi
 # jq array of approver logins, for exact user.login matching.
 APPROVERS_JSON=$(printf '%s\n' "$APPROVERS" | jq -R . | jq -cs .)
 
+# Each policy approver's latest decision, from the reviews payload. What counts
+# as one is shared with scripts/cr/pr-review.sh (#2718), so the two cannot
+# answer differently about the same reviews.
+# shellcheck source=../../_lib/cr-thread-state.sh
+if ! source "$SCRIPT_DIR/../../_lib/cr-thread-state.sh" 2>"$AG_TMP/err"; then
+	echo "approval-gate: ERROR — _lib/cr-thread-state.sh cannot be read ($(cat "$AG_TMP/err")); refusing (fail-closed)" >&2
+	exit 2
+fi
+_AG_JQ_LATEST='add // [] | map(select(.user.login as $l | $bots | index($l))) | '"$PR_LATEST_DECISIONS_JQ"
+
 # Fetches the reviews payload into $AG_TMP/reviews.json (shared with the
 # witness — one round-trip per attempt) and answers: does any policy
 # approver's LATEST decisive review read APPROVED at the final head?
@@ -234,12 +244,7 @@ _approved_at_head() {
 		return 2
 	fi
 	local ok
-	ok=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" '
-		add // []
-		| [.[] | select(.user.login as $l | $bots | index($l))
-			| select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
-		| group_by(.user.login)
-		| map(sort_by(.submitted_at) | last)
+	ok=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$_AG_JQ_LATEST"'
 		| any(.state == "APPROVED" and .commit_id == $head)' "$AG_TMP/reviews.json" 2>"$AG_TMP/err") || {
 		echo "approval-gate: ERROR — reviews payload unparseable: $(cat "$AG_TMP/err")" >&2
 		echo "  Payload head: $(head -c 300 "$AG_TMP/reviews.json")" >&2
@@ -270,12 +275,7 @@ _approved_at_head() {
 	#                          two ways downstream before anything is posted,
 	#                          and that is the gate working as designed.
 	local blocking_at_head
-	blocking_at_head=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" '
-		add // []
-		| [.[] | select(.user.login as $l | $bots | index($l))
-			| select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
-		| group_by(.user.login)
-		| map(sort_by(.submitted_at) | last)
+	blocking_at_head=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$_AG_JQ_LATEST"'
 		| map(select(.state == "CHANGES_REQUESTED" and .commit_id == $head)
 			| .user.login)
 		| join(", ")' "$AG_TMP/reviews.json" 2>"$AG_TMP/err") || {
@@ -285,8 +285,9 @@ _approved_at_head() {
 	if [ -n "$blocking_at_head" ]; then
 		echo "approval-gate: REFUSING — a policy approver has requested changes ON THIS HEAD ($HEAD_SHA): $blocking_at_head" >&2
 		echo "  Not nudgeable: asking a reviewer to approve the commit it just rejected is the" >&2
-		echo "  laundering this gate exists to prevent. Address the findings, reply with evidence" >&2
-		echo "  via scripts/cr/thread-reply.sh, and push — the next review clears it." >&2
+		echo "  laundering this gate exists to prevent. Fix the findings, or answer them with" >&2
+		echo "  evidence: once every thread is closed the reviewer clears its own request." >&2
+		echo "  What is left, and how to answer: scripts/cr/pr-review.sh status $PR" >&2
 		return 3
 	fi
 
@@ -309,12 +310,7 @@ _approved_at_head() {
 	# list, and it is precisely the "mechanically enforced signal that does
 	# not match reality" this repo exists to eliminate.
 	local blocking
-	blocking=$(jq -rs --argjson bots "$APPROVERS_JSON" '
-		add // []
-		| [.[] | select(.user.login as $l | $bots | index($l))
-			| select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
-		| group_by(.user.login)
-		| map(sort_by(.submitted_at) | last)
+	blocking=$(jq -rs --argjson bots "$APPROVERS_JSON" "$_AG_JQ_LATEST"'
 		| map(select(.state == "CHANGES_REQUESTED")
 			| "\(.user.login) at \(.commit_id[0:8])")
 		| join(", ")' "$AG_TMP/reviews.json" 2>"$AG_TMP/err") || {
@@ -334,8 +330,8 @@ _approved_at_head() {
 		echo "  clear its OWN block, which is the process fix — dismissing the review would" >&2
 		echo "  clear the signal without clearing the cause." >&2
 		echo "    - CodeRabbit runs with request_changes_workflow: true, so it posts APPROVED" >&2
-		echo "      on a clean re-review or in answer to the nudge. Address any findings and" >&2
-		echo "      reply with evidence via scripts/cr/thread-reply.sh, then push." >&2
+		echo "      on a clean re-review, once every thread is closed, or in answer to the" >&2
+		echo "      nudge. What is left: scripts/cr/pr-review.sh status $PR" >&2
 		echo "    - hooks/_pr-cr-findings.sh reading zero is NOT the same signal: it counts" >&2
 		echo "      THREADS, and the block lives at REVIEW level." >&2
 		# rc 1 — the nudge path — and NOT rc 3.
@@ -450,7 +446,7 @@ _AG_JQ_STRIP_RL='def strip_rl:
 #      rate-limit blocks are stripped (see strip_rl above).
 _head_witness() {
 	local pinned
-	pinned=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$_AG_JQ_STRIP_RL"'
+	if ! pinned=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$_AG_JQ_STRIP_RL"'
 		add // [] | [.[] | select(.user.login as $l | $bots | index($l))
 			| select(.commit_id == $head)
 			# An EMPTY body is a normal review record (counts); a non-empty
@@ -458,10 +454,10 @@ _head_witness() {
 			# rate-limit strip (a pure notice must not witness).
 			| select(((.body // "") == "")
 				or ((((.body // "") | strip_rl) | gsub("^\\s+|\\s+$"; "")) != ""))] | length' \
-		"$AG_TMP/reviews.json" 2>"$AG_TMP/err") || {
+		"$AG_TMP/reviews.json" 2>"$AG_TMP/err"); then
 		echo "approval-gate: ERROR — witness parse of reviews payload failed: $(cat "$AG_TMP/err")" >&2
 		return 2
-	}
+	fi
 	if ! [[ $pinned =~ ^[0-9]+$ ]]; then
 		echo "approval-gate: ERROR — structured-witness count is '$pinned' (jq contract break); refusing (fail-closed)" >&2
 		return 2
@@ -478,13 +474,13 @@ _head_witness() {
 	# .body // "" — a null body (deleted/edited-away) must not error the
 	# whole parse and permanently block on a "re-run when the API
 	# recovers" that will never come (r2); it just contributes nothing.
-	jq -rs --argjson bots "$APPROVERS_JSON" "$_AG_JQ_STRIP_RL"'
+	if ! jq -rs --argjson bots "$APPROVERS_JSON" "$_AG_JQ_STRIP_RL"'
 		add // [] | .[] | select(.user.login as $l | $bots | index($l))
 		| (.body // "") | strip_rl' \
-		"$AG_TMP/comments.json" >"$AG_TMP/witness-bodies.txt" 2>"$AG_TMP/err" || {
+		"$AG_TMP/comments.json" >"$AG_TMP/witness-bodies.txt" 2>"$AG_TMP/err"; then
 		echo "approval-gate: ERROR — witness parse of comments payload failed: $(cat "$AG_TMP/err")" >&2
 		return 2
-	}
+	fi
 	grep -qF "$HEAD_SHA" "$AG_TMP/witness-bodies.txt"
 }
 

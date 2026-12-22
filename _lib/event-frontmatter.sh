@@ -37,7 +37,8 @@ set -u
 # AND consumer interpolation (event-frontmatter-check.sh's error-message hint).
 # PostToolUseFailure (#2697): fires instead of PostToolUse for a tool call that
 # started and failed (a Bash exit code other than 0).
-EVENT_FRONTMATTER_VALID_EVENTS="PreToolUse|PostToolUse|PostToolUseFailure|SessionStart|PreCompact|Stop|UserPromptSubmit"
+# SubagentStop (#2717): a subagent finished; its last message is in the input.
+EVENT_FRONTMATTER_VALID_EVENTS="PreToolUse|PostToolUse|PostToolUseFailure|SessionStart|PreCompact|Stop|SubagentStop|UserPromptSubmit"
 
 # Frontmatter scan window — lines from the top of each hook file.
 event_frontmatter_scan_window() { printf '30'; }

@@ -60,17 +60,15 @@ _in_repo() { # runs the script with $WORK as the git toplevel
 		bash -c "cd '$WORK' && '$SCRIPT' $1"
 }
 
-@test "scheduler: the file two hooks cite actually exists and is executable" {
+@test "scheduler: the file the session report cites actually exists and is executable" {
 	# The whole finding, in one assertion.
 	[ -x "$SCRIPT" ] || {
-		echo "the remedy hooks point at is still missing"
+		echo "the remedy the session report points at is missing"
 		return 1
 	}
-	# And the hooks still point HERE — a rename would recreate the defect.
-	local citers
-	citers=$(grep -rl 'install-bats-baseline-scheduler' "$REPO_ROOT/hooks" 2>/dev/null | wc -l | tr -d ' ')
-	[ "$citers" -ge 2 ] || {
-		echo "expected the two citing hooks to still reference this script, found $citers"
+	# And the report still points HERE — a rename would recreate the defect.
+	grep -q 'scripts/install-bats-baseline-scheduler\.sh' "$REPO_ROOT/hooks/session-start-report.sh" || {
+		echo "hooks/session-start-report.sh no longer names this script"
 		return 1
 	}
 }

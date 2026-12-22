@@ -24,7 +24,7 @@ The wrapper sets `SKILL_WRAPPER=1` and execs `scripts/bootstrap-repo.sh`.
 ## What it writes (idempotent — skips existing)
 
 - `.pre-commit-config.yaml` — pinned plugin hooks (current version) + upstream linters
-- `.claude/skills/ship-pr-cycle/` + `.claude/hooks/{review-log,phase0.5-copilot-prefilter,post-commit-ship-cycle}.sh` — consumer workflow shims (`phase0.5-copilot-prefilter` and `post-commit-ship-cycle` are the #223 ship-pr-cycle runtime shims; `review-log` is the pre-existing review-logger shim)
+- `.claude/hooks/`, `.claude/_lib/` and `.claude/skills/ship-pr-cycle/` — copies of the plugin's, by `scripts/refresh-from-source.sh`; `scripts/hash-drift.sh` keeps them at the pinned release
 - `.claude/local-overrides.yml`
 - `.github/` — PR template, commit-template, labels, required-checks, `ISSUE_TEMPLATE/*`, labeler, gitleaks/pr-lint/pr-labeler workflows
 - `.gemini/`, `.codex/config.toml`, `.coderabbit.base.yaml` (+ composes `.coderabbit.yaml`)

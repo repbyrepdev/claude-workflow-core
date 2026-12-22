@@ -120,7 +120,7 @@ If pre-commit blocks a commit, DO NOT run `--no-verify`. Read the error, remove 
 
 ## Auto-continue
 
-- **Commit succeeded, branch ready for review** → auto-run pr-review-toolkit → push → invoke github-pr-creation (GATE is at PR create, user approves title/body/labels)
+- **Commit succeeded, branch complete** → the `ship-pr-cycle` skill: one local review, then push and `github-pr-creation` (GATE is at PR create, user approves title/body/labels)
 - **Commit succeeded, more work coming** → stay on branch, keep editing
 - **Pre-commit blocked** → auto-diagnose the error and fix:
   - Secret detected → take the value out of the file and keep it in the repo's secrets store, NEVER `--no-verify`

@@ -67,7 +67,7 @@ _pinned_count() {
 @test "generates an executable launcher per hook" {
 	run "$SCRIPT" --generate
 	[ "$status" -eq 0 ] || return 1
-	[ -x "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" ] || return 1
+	[ -x "$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh" ] || return 1
 }
 
 @test "launcher set is NOT gated on 'auto-register: true'" {
@@ -100,7 +100,7 @@ _pinned_count() {
 	# and the bats-gate rightly distrusts one): the generated launcher must use
 	# the leading-`(` form on every case pattern in its version scan.
 	"$SCRIPT" --generate
-	local L="$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"
+	local L="$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh"
 	# every `case`-pattern line ending in `)` inside the launcher body must open
 	# with `(` — grep for the un-parenthesised `[0-9]...)` form and assert none.
 	# POSIX [[:space:]], not \s: `\s` is a GNU-grep extension with no meaning in
@@ -137,7 +137,7 @@ _pinned_count() {
 	# does not. bats reports it as skipped, not a spurious pass.
 	[ -n "$bash32" ] || skip "no bash 3.2 interpreter available (static test covers the regression)"
 	"$SCRIPT" --generate
-	run "$bash32" -n "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"
+	run "$bash32" -n "$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh"
 	[ "$status" -eq 0 ] || return 1
 }
 
@@ -202,9 +202,9 @@ _pinned_count() {
 		}
 	done
 	# a legitimate basename still works
-	run pcr_launcher_body "phase1-directive-pending-guard.sh"
+	run pcr_launcher_body "skill-bypass-guard.sh"
 	[ "$status" -eq 0 ] || return 1
-	[[ $output == *"hooks/phase1-directive-pending-guard.sh"* ]] || return 1
+	[[ $output == *"hooks/skill-bypass-guard.sh"* ]] || return 1
 }
 
 @test "launcher fails OPEN with a named warning when no cache version has the hook" {
@@ -219,7 +219,7 @@ _pinned_count() {
 
 @test "migrate rewrites a pinned ref onto its launcher" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
 	[ "$(_pinned_count)" = "0" ] || return 1
@@ -231,7 +231,7 @@ _pinned_count() {
 	# The warning must be enforced by a membership gate, not just printed. The
 	# pre-fix walk rewrote every matching ref including ones it warned about.
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh" "0.34.100:no-such-hook.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh" "0.34.100:no-such-hook.sh"
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
 	[[ $output == *"no executable launcher for no-such-hook.sh"* ]] || return 1
@@ -243,7 +243,7 @@ _pinned_count() {
 
 @test "defect 2: a MIXED-version settings.json migrates every version, not just max" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh" "0.34.100:ship-cycle-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh" "0.34.100:monitor-misuse-block.sh"
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
 	[[ $output == *"v0.34.100"* ]] || return 1 # per-version reporting, not an averaged max
@@ -257,7 +257,7 @@ _pinned_count() {
 	# mode-preservation block deleted: it asserted the value the temp file
 	# already had. 644 can only survive if chmod --reference actually runs.
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh" # chmods 644
+	_seed_settings "0.34.108:skill-bypass-guard.sh" # chmods 644
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
 	run bash -c "stat -f '%Lp' '$CLAUDE_SETTINGS_FILE' 2>/dev/null || stat -c '%a' '$CLAUDE_SETTINGS_FILE'"
@@ -272,8 +272,8 @@ _pinned_count() {
 import json,sys
 p,cr=sys.argv[1],sys.argv[2]
 json.dump({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[
-  {"type":"command","command":f"{cr}/0.34.108/hooks/phase1-directive-pending-guard.sh --strict"}]}]},
-  "permissions":{"allow":[f"Bash({cr}/0.34.108/hooks/phase1-directive-pending-guard.sh:*)"]}},
+  {"type":"command","command":f"{cr}/0.34.108/hooks/skill-bypass-guard.sh --strict"}]}]},
+  "permissions":{"allow":[f"Bash({cr}/0.34.108/hooks/skill-bypass-guard.sh:*)"]}},
   open(p,"w"))
 PY
 	chmod 644 "$CLAUDE_SETTINGS_FILE"
@@ -284,20 +284,20 @@ PY
 	# `|| return 1` on EVERY assertion: bats runs the test body WITHOUT `set -e`,
 	# so a bare `[[ ]]` that fails mid-test is masked by the last command's status
 	# — the middle-assert-passes-spuriously trap. Each check must abort on its own.
-	[[ $output == *"0.34.108/hooks/phase1-directive-pending-guard.sh:*)"* ]] || return 1
+	[[ $output == *"0.34.108/hooks/skill-bypass-guard.sh:*)"* ]] || return 1
 	# and the HOOK command must be rewritten onto the launcher WITH its argument
 	# re-appended — the `$rest` join branch. Deleting that branch drops `--strict`
 	# and leaves this suite green otherwise, which is the mutation gap the test
 	# name promises to close (CR-in-CI #2540).
 	run jq -r '.hooks.PreToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
-	[[ $output == *"/phase1-directive-pending-guard.sh --strict" ]] || return 1
+	[[ $output == *"/skill-bypass-guard.sh --strict" ]] || return 1
 	# rewritten onto the version-agnostic launcher dir, NOT a version-pinned path
 	[[ $output != *"/0.34.108/"* ]] || return 1
 }
 
 @test "defect 5: re-running keeps exactly ONE pristine backup (no self-overwrite)" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	cp "$CLAUDE_SETTINGS_FILE" "$TEST_TMP/original.json"
 	"$SCRIPT" --migrate
 	"$SCRIPT" --migrate # second run: nothing pinned, must not create/clobber
@@ -320,7 +320,7 @@ PY
 
 @test "unrelated settings keys survive the rewrite" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
 	run jq -r '.unrelated' "$CLAUDE_SETTINGS_FILE"
 	[ "$output" = "keep-me" ] || return 1
@@ -328,7 +328,7 @@ PY
 
 @test "migration is idempotent — a second run reports nothing pinned" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
@@ -337,7 +337,7 @@ PY
 
 @test "--check reports drift without mutating settings.json" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	local before
 	before=$(cat "$CLAUDE_SETTINGS_FILE")
 	run "$SCRIPT" --check
@@ -362,14 +362,14 @@ PY
 # launcher fails open — which is now a verify FAILURE, and was previously a
 # silent false pass hiding inside this very test.
 _stock_cache_hook() {
-	printf '#!/usr/bin/env bash\nexit 0\n' >"$CR/0.34.108/hooks/phase1-directive-pending-guard.sh"
-	chmod +x "$CR/0.34.108/hooks/phase1-directive-pending-guard.sh"
+	printf '#!/usr/bin/env bash\nexit 0\n' >"$CR/0.34.108/hooks/skill-bypass-guard.sh"
+	chmod +x "$CR/0.34.108/hooks/skill-bypass-guard.sh"
 }
 
 @test "--verify passes on a fully migrated settings.json" {
 	"$SCRIPT" --generate
 	_stock_cache_hook
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
 	run "$SCRIPT" --verify
 	[ "$status" -eq 0 ] || return 1
@@ -386,7 +386,7 @@ _stock_cache_hook() {
 	# contained that false positive.
 	"$SCRIPT" --generate
 	_stock_cache_hook
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
 	rm -rf "$PLUGIN_CACHE_ROOT" # cache GC'd: every hook is now a silent no-op
 	run "$SCRIPT" --verify
@@ -398,9 +398,9 @@ _stock_cache_hook() {
 	# -f passes, -x does not; exec would die 126 rather than failing open.
 	"$SCRIPT" --generate
 	_stock_cache_hook
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
-	chmod -x "$CR/0.34.108/hooks/phase1-directive-pending-guard.sh"
+	chmod -x "$CR/0.34.108/hooks/skill-bypass-guard.sh"
 	run "$SCRIPT" --verify
 	[ "$status" -eq 1 ] || return 1
 	# Assert WHICH check failed, not just that SOMETHING did — --verify returns 1
@@ -424,7 +424,7 @@ _stock_cache_hook() {
 
 @test "--verify FAILS while version-pinned refs remain" {
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	run "$SCRIPT" --verify # not migrated yet
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"version-pinned hook ref(s) remain"* ]] || return 1
@@ -434,9 +434,9 @@ _stock_cache_hook() {
 	# The failure this whole change exists to prevent: a registration that
 	# resolves to nothing. Must be caught explicitly, never inferred.
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:skill-bypass-guard.sh"
 	"$SCRIPT" --migrate
-	rm -f "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"
+	rm -f "$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh"
 	run "$SCRIPT" --verify
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"not executable"* ]] || return 1
@@ -605,7 +605,7 @@ _seed_checkout_ref() { # $1 = hook basename, [$2 = a non-plugin path with the sa
 	printf '{"name":"some-other-plugin"}\n' >"$other/.claude-plugin/plugin.json"
 	: >"$other/hooks/task-queue-track.sh"
 	printf '{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"%s"},{"type":"command","command":"%s"}]}]}}\n' \
-		"$other/hooks/task-queue-track.sh" "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" >"$CLAUDE_SETTINGS_FILE"
+		"$other/hooks/task-queue-track.sh" "$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh" >"$CLAUDE_SETTINGS_FILE"
 	run "$SCRIPT" --migrate
 	[ "$status" -eq 0 ] || return 1
 	run jq -r '.hooks.PostToolUse[0].hooks[0].command' "$CLAUDE_SETTINGS_FILE"
@@ -782,7 +782,7 @@ _seed_retired_settings() {
 @test "--migrate removes a VERSION-PINNED registration of a retired hook, with no launcher warning (#2697)" {
 	_load_retired || return 1
 	"$SCRIPT" --generate
-	_seed_settings "0.34.108:$R1" "0.34.108:phase1-directive-pending-guard.sh"
+	_seed_settings "0.34.108:$R1" "0.34.108:skill-bypass-guard.sh"
 	_ihl --migrate
 	[ "$status" -eq 0 ] || {
 		echo "status $status: $output"
@@ -790,7 +790,7 @@ _seed_retired_settings() {
 	}
 	assert_output_lacks "no executable launcher for $R1" || return 1
 	run jq -c '[.hooks.PreToolUse[0].hooks[].command]' "$CLAUDE_SETTINGS_FILE"
-	[ "$output" = "[\"$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh\"]" ] || {
+	[ "$output" = "[\"$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh\"]" ] || {
 		echo "after: $output"
 		return 1
 	}

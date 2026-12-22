@@ -13,6 +13,7 @@ set -euo pipefail
 #   1. List staged files matching scripts/hash-drift.sh's tracked set:
 #        hooks/*.sh
 #        _lib/*.sh
+#        skills/ship-pr-cycle/{run.sh,SKILL.md}   (#2237, #2717)
 #        .semgrep/*.yml / *.yaml   (#478 — offline Phase-1 ruleset, mirrored verbatim)
 #        + every `hashed: true` path in scripts/bootstrap-manifest.yml
 #          (#223 phase2 — .github process templates, .coderabbit.base.yaml,
@@ -65,7 +66,7 @@ if ! STAGED_ALL=$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null)
 	exit 2
 fi
 TRACKED_STAGED=$(printf '%s\n' "$STAGED_ALL" |
-	grep -E '^(hooks/[A-Za-z0-9_.-]+\.sh|_lib/[A-Za-z0-9_.-]+\.sh|\.semgrep/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.ya?ml)$' || true)
+	grep -E '^(hooks/[A-Za-z0-9_.-]+\.sh|_lib/[A-Za-z0-9_.-]+\.sh|skills/ship-pr-cycle/(run\.sh|SKILL\.md)|\.semgrep/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.ya?ml)$' || true)
 
 # Also fire on the byte-SSOT files declared `hashed: true` in the bootstrap
 # manifest (#223 phase2 — CR MAJOR). hash-drift.sh hashes hooks/_lib/.semgrep

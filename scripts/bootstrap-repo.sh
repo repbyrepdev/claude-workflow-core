@@ -13,16 +13,14 @@ set -euo pipefail
 #
 # Files written (SEED set — the full generic runtime is then synced, see below):
 #   .pre-commit-config.yaml          — pinned plugin + minimal upstream hooks
-#   .claude/skills/ship-pr-cycle/    — consumer wrapper for plugin orchestrator
-#   .claude/hooks/review-log.sh      — shim that delegates to plugin
 #   .github/pull_request_template.md — template stub
 #   .github/commit-template.yml      — Conventional Commits SSOT
 #   .github/labels.yml               — label catalog stub
 #   .github/required-checks-list.yml — required-checks SSOT
 #   .github/ISSUE_TEMPLATE/{bug,feature,task,epic,brainstorm}.yml
 # The above are the per-repo-flavored + bootstrap-critical SEEDS only. The LARGE
-# generic surface (~100 .claude/hooks/* runtime hooks, _lib/* helpers, and the
-# hashed .gemini/.codex/.coderabbit/.github byte-SSOTs) is laid down right after
+# generic surface (~100 .claude/hooks/* runtime hooks, _lib/* helpers, the
+# ship-pr-cycle skill, and the hashed .gemini/.codex/.coderabbit/.github byte-SSOTs) is laid down right after
 # by _sync_full_ssot() → refresh-from-source.sh; the authoritative file list is
 # .claude/.source-hashes.json (NOT this comment — kept short to avoid drift).
 #
@@ -43,9 +41,7 @@ set -euo pipefail
 # Resolve the plugin's OWN script dir up-front — BEFORE any `cd "$TARGET"` —
 # so a relative invocation path can't break ${BASH_SOURCE[0]} resolution after
 # the working dir changes. Used to locate sibling helpers (compose-coderabbit.sh)
-# regardless of how bootstrap was invoked. (NOTE: the SCRIPT_DIR assignments
-# further down live INSIDE embedded heredocs — they are the consumer run.sh's
-# vars, not this script's.)
+# regardless of how bootstrap was invoked.
 PLUGIN_SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Set to 1 by _compose_coderabbit on a genuine compose failure so the
 # end-of-run summary surfaces it (exit stays 0 — compose is best-effort, but
@@ -151,6 +147,8 @@ _log() { echo "[bootstrap-repo] $*" >&2; }
 
 # Parity check: bootstrap-manifest.yml is the declarative SSOT for every
 # file this script produces. Soft-warn on drift (count or path mismatch).
+# `copied: true` files have no _write call here: the refresh at the end of
+# this script lays them down.
 # Visible bypasses: yq missing OR manifest missing emits a NOTE so a quiet
 # skip can't hide regressions.
 MANIFEST_PATH="$(dirname "$0")/bootstrap-manifest.yml"
@@ -164,12 +162,12 @@ else
 	# yq stderr captured to PARSE_ERR so failures land in a WARN line with
 	# context instead of disappearing into /dev/null.
 	PARSE_ERR=$(mktemp -t bootstrap-manifest-yq.XXXXXX 2>/dev/null || echo "")
-	manifest_count=$(yq -r '.files | length' "$MANIFEST_PATH" 2>"${PARSE_ERR:-/dev/null}" || echo "")
+	manifest_count=$(yq -r '[.files[] | select(.copied != true)] | length' "$MANIFEST_PATH" 2>"${PARSE_ERR:-/dev/null}" || echo "")
 	heredoc_count=$(grep -cE '^_write ' "$0" || echo 0)
 	if [ "$heredoc_count" -eq 0 ]; then
 		_log "WARN: bootstrap-repo.sh contains zero _write calls — script malformed?"
 	elif [ -z "$manifest_count" ] || ! [ "$manifest_count" -eq "$manifest_count" ] 2>/dev/null; then
-		_log "WARN: bootstrap-manifest.yml unparseable (yq -r '.files | length' failed) — parity check inconclusive"
+		_log "WARN: bootstrap-manifest.yml unparseable (yq could not count its files) — parity check inconclusive"
 		if [ -n "$PARSE_ERR" ] && [ -s "$PARSE_ERR" ]; then
 			_log "      yq error: $(head -1 "$PARSE_ERR")"
 		fi
@@ -181,7 +179,7 @@ else
 		# target. Materialize paths first so yq rc is checkable (process
 		# substitution swallows rc). grep -F -- to avoid regex metachar
 		# matching AND ugrep dash-prefix flag misinterpretation.
-		if ! manifest_paths=$(yq -r '.files[] | select(.path != null) | .path' "$MANIFEST_PATH" 2>"${PARSE_ERR:-/dev/null}"); then
+		if ! manifest_paths=$(yq -r '.files[] | select(.path != null and .copied != true) | .path' "$MANIFEST_PATH" 2>"${PARSE_ERR:-/dev/null}"); then
 			_log "WARN: yq path enumeration failed — parity check inconclusive"
 			[ -n "$PARSE_ERR" ] && [ -s "$PARSE_ERR" ] && _log "      yq error: $(head -1 "$PARSE_ERR")"
 			manifest_paths=""
@@ -415,274 +413,6 @@ repos:
       - id: prove-yourself-gate
 EOF
 
-# === DRY-SENTINEL (#2225): the plugin-cache-discovery snippet repeated across
-# === the shim heredocs below is INTENTIONALLY inline — do NOT refactor it into
-# === a shared emitter. CR/reviewers periodically re-flag the duplicated
-# === cache-discovery block (~15 lines per shim) as a DRY violation; the
-# === decision (CR plan #2225) is "document, don't refactor", for four reasons:
-#   1. Single authoring site — this file is already the ONE place the snippet is
-#      written; consumers receive it via bootstrap and never hand-edit it.
-#   2. The shims use `<<'EOF'` (non-interpolating) heredocs ON PURPOSE so they
-#      emit literal $VARS into the consumer shim. DRY-via-concatenation would
-#      force escaping dozens of vars — trading 5 duplicated lines for fragile
-#      escaping that the heredoc-parity gate would then police byte-for-byte.
-#   3. Chicken-and-egg: the snippet's whole job is to FIND the plugin cache that
-#      holds the shared resolver lib — it therefore cannot itself be sourced
-#      from that resolver, so it must live inline in every shim.
-#   4. The snippets intentionally DIFFER per shim (guard conditions, REPO_ROOT
-#      depth, error messages); they are not byte-identical, so a shared emitter
-#      would need per-shim parameters anyway, erasing the supposed gain.
-# --- .claude/skills/ship-pr-cycle/run.sh -----------------------------
-_write .claude/skills/ship-pr-cycle/run.sh 755 <<'EOF'
-#!/bin/bash
-set -euo pipefail
-# Consumer wrapper for ship-pr-cycle orchestrator (lives in plugin).
-# Resolves plugin pin from .pre-commit-config.yaml and exec's the
-# orchestrator from the plugin cache.
-
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
-CONFIG="$REPO_ROOT/.pre-commit-config.yaml"
-
-# Resolve plugin pin via plugin's own resolve-plugin-pin.sh (SSOT)
-PLUGIN_CACHE="${CLAUDE_PLUGIN_CACHE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
-shopt -s nullglob
-_resolve_candidates=("$PLUGIN_CACHE"/*/_lib/resolve-plugin-pin.sh)
-shopt -u nullglob
-# Pick the NEWEST cached version (version-sorted), not the lexicographically
-# first — a bare ${arr[0]} sorts strings, so 0.34.x lands AFTER 0.6.x/0.8.x and
-# the OLDEST cache wins. resolve-plugin-pin.sh is byte-identical across cached
-# versions today, but pinning to an arbitrary stale version is fragile; sort -V
-# picks the highest semver dir. sort -V is unsupported on older BSD/macOS sort,
-# so fall back to the first candidate — the resolve-pin lib is byte-identical
-# across cached versions, so any copy parses the pin identically (the version
-# sort is a nicety, not a correctness requirement).
-RESOLVE_LIB=""
-if [ "${#_resolve_candidates[@]}" -gt 0 ]; then
-	if command sort -V </dev/null >/dev/null 2>&1; then
-		RESOLVE_LIB=$(printf '%s\n' "${_resolve_candidates[@]}" | sort -V | tail -1)
-	else
-		RESOLVE_LIB="${_resolve_candidates[0]}"
-	fi
-fi
-
-if [ -z "$RESOLVE_LIB" ] || [ ! -f "$RESOLVE_LIB" ]; then
-	echo "ship-pr-cycle consumer: ERROR: plugin cache empty at $PLUGIN_CACHE" >&2
-	echo "  run scripts/bootstrap-machine.sh from the plugin repo first" >&2
-	exit 2
-fi
-_src_err=$(mktemp 2>/dev/null) || _src_err=""
-# shellcheck source=/dev/null
-if ! source "$RESOLVE_LIB" 2>"${_src_err:-/dev/stderr}"; then
-	echo "shim: cannot source plugin resolve-pin lib ($RESOLVE_LIB)${_src_err:+: $(cat "$_src_err" 2>/dev/null)}" >&2
-	[ -n "$_src_err" ] && rm -f "$_src_err"
-	exit 2
-fi
-[ -n "$_src_err" ] && rm -f "$_src_err"
-if ! PIN=$(resolve_plugin_pin "$CONFIG"); then
-	echo "error: could not resolve plugin pin from $CONFIG (key claude-workflow-core missing or malformed)" >&2
-	exit 2
-fi
-
-ORCHESTRATOR="$PLUGIN_CACHE/$PIN/scripts/ship-pr-cycle.sh"
-if [ ! -x "$ORCHESTRATOR" ]; then
-	echo "ship-pr-cycle consumer: ERROR: orchestrator missing at $ORCHESTRATOR" >&2
-	exit 2
-fi
-exec "$ORCHESTRATOR" "$@"
-EOF
-
-# --- .claude/skills/ship-pr-cycle/SKILL.md ---------------------------
-_write .claude/skills/ship-pr-cycle/SKILL.md 644 <<'EOF'
----
-name: ship-pr-cycle
-description: Orchestrate the full PR lifecycle (Phase 0.5 → Phase 1 → Phase 2 → push → CR-in-CI → merge-gate). Invoked at branch-ready time to drive a PR through to mergeable.
----
-
-# ship-pr-cycle (consumer wrapper)
-
-Delegates to the orchestrator script in the plugin cache. See
-`https://github.com/repbyrepdev/claude-workflow-core/blob/main/scripts/ship-pr-cycle.sh`
-for full state machine + stage semantics.
-
-## Usage
-
-```bash
-.claude/skills/ship-pr-cycle/run.sh start    # initialize for current HEAD
-.claude/skills/ship-pr-cycle/run.sh status   # show state
-.claude/skills/ship-pr-cycle/run.sh next     # advance one stage
-.claude/skills/ship-pr-cycle/run.sh resume   # auto-detect + advance to terminal
-```
-EOF
-
-# --- .claude/hooks/review-log.sh shim --------------------------------
-_write .claude/hooks/review-log.sh 755 <<'EOF'
-#!/bin/bash
-set -euo pipefail
-# Thin shim that forwards to the plugin's review-log.sh. Idempotency
-# contract lives in the plugin — this shim just exists so the consumer
-# repo has a stable path that doesn't change with pin bumps.
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-CONFIG="$REPO_ROOT/.pre-commit-config.yaml"
-
-PLUGIN_CACHE="${CLAUDE_PLUGIN_CACHE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
-shopt -s nullglob
-_resolve_candidates=("$PLUGIN_CACHE"/*/_lib/resolve-plugin-pin.sh)
-shopt -u nullglob
-# Pick the NEWEST cached version (version-sorted), not lexicographically-first.
-# sort -V is unsupported on older BSD/macOS sort, so fall back to the first
-# candidate — the resolve-pin lib is byte-identical across cached versions, so
-# any copy parses the pin identically (the version sort is a nicety, not a
-# correctness requirement).
-RESOLVE_LIB=""
-if [ "${#_resolve_candidates[@]}" -gt 0 ]; then
-	if command sort -V </dev/null >/dev/null 2>&1; then
-		RESOLVE_LIB=$(printf '%s\n' "${_resolve_candidates[@]}" | sort -V | tail -1)
-	else
-		RESOLVE_LIB="${_resolve_candidates[0]}"
-	fi
-fi
-if [ -z "$RESOLVE_LIB" ]; then
-	echo "review-log.sh shim: plugin cache empty" >&2
-	exit 2
-fi
-_src_err=$(mktemp 2>/dev/null) || _src_err=""
-# shellcheck source=/dev/null
-if ! source "$RESOLVE_LIB" 2>"${_src_err:-/dev/stderr}"; then
-	echo "shim: cannot source plugin resolve-pin lib ($RESOLVE_LIB)${_src_err:+: $(cat "$_src_err" 2>/dev/null)}" >&2
-	[ -n "$_src_err" ] && rm -f "$_src_err"
-	exit 2
-fi
-[ -n "$_src_err" ] && rm -f "$_src_err"
-if ! PIN=$(resolve_plugin_pin "$CONFIG"); then
-	echo "error: could not resolve plugin pin from $CONFIG (key claude-workflow-core missing or malformed)" >&2
-	exit 2
-fi
-
-TARGET_HOOK="$PLUGIN_CACHE/$PIN/hooks/review-log.sh"
-if [ ! -x "$TARGET_HOOK" ]; then
-	echo "review-log.sh shim: target hook missing or non-executable at $TARGET_HOOK" >&2
-	echo "  ensure plugin cache for $PIN is installed (scripts/bootstrap-machine.sh)" >&2
-	exit 2
-fi
-exec "$TARGET_HOOK" "$@"
-EOF
-
-# --- .claude/hooks/ ship-pr-cycle runtime shims (#223) ---------------
-# ship-pr-cycle's phase0.5 + post-commit stages invoke these stable
-# .claude/hooks/ paths. Same self-resolving shim pattern as review-log.sh
-# above — each forwards to the plugin cache's same-named hook (+ its _lib
-# deps) so a consumer's cycle works WITHOUT copying the full hook tree. ptt
-# was bootstrapped before these existed, so its cycle broke at phase0.5.
-_write .claude/hooks/phase0.5-copilot-prefilter.sh 755 <<'EOF'
-#!/bin/bash
-set -euo pipefail
-# auto-register: false
-# bats-required: 0
-# (Thin self-resolving shim: the real hook + its bats live in the plugin cache
-#  and are upstream-tested; this file only forwards. Not event-registered.)
-# Self-naming shim → forwards to the plugin cache's hooks/<this-name> at the
-# pinned version. The real hook + its _lib deps live in the plugin cache.
-HOOK_NAME=$(basename "${BASH_SOURCE[0]}")
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-CONFIG="$REPO_ROOT/.pre-commit-config.yaml"
-PLUGIN_CACHE="${CLAUDE_PLUGIN_CACHE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
-shopt -s nullglob
-_resolve_candidates=("$PLUGIN_CACHE"/*/_lib/resolve-plugin-pin.sh)
-shopt -u nullglob
-# Pick the NEWEST cached version (version-sorted), not lexicographically-first.
-# sort -V is unsupported on older BSD/macOS sort, so fall back to the first
-# candidate — the resolve-pin lib is byte-identical across cached versions, so
-# any copy parses the pin identically (the version sort is a nicety, not a
-# correctness requirement).
-RESOLVE_LIB=""
-if [ "${#_resolve_candidates[@]}" -gt 0 ]; then
-	if command sort -V </dev/null >/dev/null 2>&1; then
-		RESOLVE_LIB=$(printf '%s\n' "${_resolve_candidates[@]}" | sort -V | tail -1)
-	else
-		RESOLVE_LIB="${_resolve_candidates[0]}"
-	fi
-fi
-if [ -z "$RESOLVE_LIB" ]; then
-	echo "$HOOK_NAME shim: plugin cache empty" >&2
-	exit 2
-fi
-_src_err=$(mktemp 2>/dev/null) || _src_err=""
-# shellcheck source=/dev/null
-if ! source "$RESOLVE_LIB" 2>"${_src_err:-/dev/stderr}"; then
-	echo "shim: cannot source plugin resolve-pin lib ($RESOLVE_LIB)${_src_err:+: $(cat "$_src_err" 2>/dev/null)}" >&2
-	[ -n "$_src_err" ] && rm -f "$_src_err"
-	exit 2
-fi
-[ -n "$_src_err" ] && rm -f "$_src_err"
-if ! PIN=$(resolve_plugin_pin "$CONFIG"); then
-	echo "$HOOK_NAME shim: could not resolve plugin pin from $CONFIG" >&2
-	exit 2
-fi
-TARGET_HOOK="$PLUGIN_CACHE/$PIN/hooks/$HOOK_NAME"
-if [ ! -x "$TARGET_HOOK" ]; then
-	echo "$HOOK_NAME shim: target hook missing at $TARGET_HOOK (run scripts/bootstrap-machine.sh)" >&2
-	exit 2
-fi
-exec "$TARGET_HOOK" "$@"
-EOF
-
-_write .claude/hooks/post-commit-ship-cycle.sh 755 <<'EOF'
-#!/bin/bash
-set -euo pipefail
-# auto-register: false
-# bats-required: 0
-# (Thin self-resolving shim: the real hook + its bats live in the plugin cache
-#  and are upstream-tested; this file only forwards. Not event-registered.)
-# Self-naming shim → forwards to the plugin cache's hooks/<this-name> at the
-# pinned version. The real hook + its _lib deps live in the plugin cache.
-HOOK_NAME=$(basename "${BASH_SOURCE[0]}")
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-CONFIG="$REPO_ROOT/.pre-commit-config.yaml"
-PLUGIN_CACHE="${CLAUDE_PLUGIN_CACHE:-$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core}"
-shopt -s nullglob
-_resolve_candidates=("$PLUGIN_CACHE"/*/_lib/resolve-plugin-pin.sh)
-shopt -u nullglob
-# Pick the NEWEST cached version (version-sorted), not lexicographically-first.
-# sort -V is unsupported on older BSD/macOS sort, so fall back to the first
-# candidate — the resolve-pin lib is byte-identical across cached versions, so
-# any copy parses the pin identically (the version sort is a nicety, not a
-# correctness requirement).
-RESOLVE_LIB=""
-if [ "${#_resolve_candidates[@]}" -gt 0 ]; then
-	if command sort -V </dev/null >/dev/null 2>&1; then
-		RESOLVE_LIB=$(printf '%s\n' "${_resolve_candidates[@]}" | sort -V | tail -1)
-	else
-		RESOLVE_LIB="${_resolve_candidates[0]}"
-	fi
-fi
-if [ -z "$RESOLVE_LIB" ]; then
-	echo "$HOOK_NAME shim: plugin cache empty" >&2
-	exit 2
-fi
-_src_err=$(mktemp 2>/dev/null) || _src_err=""
-# shellcheck source=/dev/null
-if ! source "$RESOLVE_LIB" 2>"${_src_err:-/dev/stderr}"; then
-	echo "shim: cannot source plugin resolve-pin lib ($RESOLVE_LIB)${_src_err:+: $(cat "$_src_err" 2>/dev/null)}" >&2
-	[ -n "$_src_err" ] && rm -f "$_src_err"
-	exit 2
-fi
-[ -n "$_src_err" ] && rm -f "$_src_err"
-if ! PIN=$(resolve_plugin_pin "$CONFIG"); then
-	echo "$HOOK_NAME shim: could not resolve plugin pin from $CONFIG" >&2
-	exit 2
-fi
-TARGET_HOOK="$PLUGIN_CACHE/$PIN/hooks/$HOOK_NAME"
-if [ ! -x "$TARGET_HOOK" ]; then
-	echo "$HOOK_NAME shim: target hook missing at $TARGET_HOOK (run scripts/bootstrap-machine.sh)" >&2
-	exit 2
-fi
-exec "$TARGET_HOOK" "$@"
-EOF
-
 # --- .claude/local-overrides.yml (v0.20.1 #147) -----------------------
 # Empty-stub by default; populate per-consumer after audit. Schema
 # validated by pre-commit-hooks/local-overrides-schema-check.sh.
@@ -762,7 +492,7 @@ This repo uses a unified `AGENTS.md` at the repo root as the single source of tr
 
 **See: [`AGENTS.md`](../AGENTS.md)** — repo purpose, reviewer contract, conventions, per-CLI invocation context.
 
-The "When invoked as Copilot (Phase 0.5)" section is specifically for you.
+The "When invoked as Copilot" section is specifically for you.
 EOF
 
 # --- .github/labels.yml ----------------------------------------------

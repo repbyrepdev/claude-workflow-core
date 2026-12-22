@@ -988,8 +988,9 @@ EOF
 	# The tempting unblock is `gh api ... /dismissals`, which is a bypass:
 	# it clears the signal without clearing the cause. CodeRabbit runs with
 	# request_changes_workflow: true, so it withdraws its own request by
-	# posting APPROVED on a clean re-review. The refusal has to say that,
-	# because a gate that refuses without naming the remedy gets bypassed.
+	# posting APPROVED on a clean re-review, or once every thread is closed.
+	# The refusal has to say that, because a gate that refuses without naming
+	# the remedy gets bypassed.
 	_install_gh_shim
 	_reviews '[
 		{"user":{"login":"copilot-pull-request-reviewer[bot]"},"state":"APPROVED","commit_id":"'"$HEAD_SHA"'","submitted_at":"2026-08-28T14:55:00Z","body":""},
@@ -998,7 +999,7 @@ EOF
 	_run_gate
 	[ "$status" -ne 0 ]
 	assert_output_contains "request_changes_workflow"
-	assert_output_contains "thread-reply.sh"
+	assert_output_contains "scripts/cr/pr-review.sh status 99"
 	# And it must warn that the thread count is a DIFFERENT signal — reading
 	# zero there is what made this look mergeable.
 	assert_output_contains "THREADS"

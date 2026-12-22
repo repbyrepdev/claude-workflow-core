@@ -36,17 +36,14 @@ set -euo pipefail
 # All block sites in this hook use the `deny()` helper to emit that
 # structure + stderr audit log + exit 0.
 #
-# ESCAPE HATCH: two env vars, either one bypasses. BOTH are checked in
-# TWO places (v4.17.O): process environment (preferred — `export X=1`
-# before Claude starts) AND command-string prefix (`X=1 gh pr ...`).
-# The inline-prefix path exists because PreToolUse runs before `bash`
-# interprets the command — the var isn't in the hook's env yet, so we
-# grep the command string. Both paths log a stderr audit trail.
-#   - PHASE1_GATE_SKIP=1 — shared with phase1-before-cr.sh (whole-pipeline
-#     emergency bypass, use sparingly).
-#   - GH_SKILL_BYPASS_SKIP=1 — this hook only. Use for meta-PRs that MUST
-#     shell out raw gh (the PR that adds/edits this hook, skill-internal
-#     tooling that wraps gh for its own purpose, etc.).
+# ESCAPE HATCH: GH_SKILL_BYPASS_SKIP=1, checked in TWO places (v4.17.O): the
+# process environment (preferred — `export X=1` before Claude starts) AND the
+# command-string prefix (`X=1 gh pr ...`). The inline-prefix path exists
+# because PreToolUse runs before `bash` interprets the command — the var isn't
+# in the hook's env yet, so we grep the command string. Both paths log a
+# stderr audit trail. Use it for meta-PRs that MUST shell out raw gh (the PR
+# that adds/edits this hook, skill-internal tooling that wraps gh for its own
+# purpose, etc.).
 
 # v4.17.S: jq is load-bearing for the deny path. Check at startup so
 # a missing binary surfaces immediately (exit 2 is acceptable here —
@@ -108,17 +105,21 @@ if [ -f "$_SBG_LIB_CALL_REPO" ]; then
 	source "$_SBG_LIB_CALL_REPO"
 fi
 
-# _sbg_runs_git <subcommand> <command>: does a segment of the command, split
-# where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
-# subcommand? Only segments that name git are read.
+# _sbg_runs_git <subcommand> <command> [<text>]: does a segment of the command,
+# split where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
+# subcommand? <subcommand> is a regex, matched from the subcommand on, so it can
+# ask for arguments too. With <text>, a regex, the segment must match that as
+# well: git's own options stand in front of the subcommand. Only segments that
+# name git are read.
 _sbg_runs_git() {
-	local want=$1 rest=$2 seg sub
+	local want=$1 rest=$2 text=${3:-} seg sub
 	declare -f call_repo_git_subcommand >/dev/null 2>&1 || return 1
 	while :; do
 		seg=${rest%%[;&|$'\n']*}
 		case $seg in
 		*git*)
-			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]]; then
+			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]] &&
+				{ [ -z "$text" ] || [[ $seg =~ $text ]]; }; then
 				return 0
 			fi
 			;;
@@ -138,71 +139,15 @@ _sbg_runs_git() {
 # wrappers so the guard is ready when they ship. Distinct from the
 # emergency GH_SKILL_BYPASS_SKIP path because the intent is "this IS
 # the sanctioned skill flow" rather than "override for a meta-PR".
-#
-# SKILL_WRAPPER DOES NOT EXEMPT `coderabbit review` (r1 #2548). The marker is
-# caller-settable — `SKILL_WRAPPER=1 coderabbit review ...` is one prefix away
-# from any prompt — and the coderabbit block below exists precisely because
-# six reviews were spent outside the ledger. Worse, the exemption bought
-# nothing: the sanctioned wrapper (scripts/cr/local-review.sh) runs the CLI as
-# a SUBPROCESS, which no PreToolUse hook observes at all, so the wrapper never
-# needed it. A self-issued pass on the one guard whose whole subject is
-# unledgered spend.
-#
-# GH_SKILL_BYPASS_SKIP still works — that is the documented, operator-facing
-# emergency override, and the deny text names it.
-# WRAPPED_CMD is extracted HERE rather than at its historical position ~90
-# lines below, because this classification runs before the bypass exits and
-# must see the same command the later matcher does. Without it,
-# `SKILL_WRAPPER=1 bash -lc 'coderabbit review ...'` was classified on the
-# OUTER string — which contains no bare `coderabbit` verb — took the bypass,
-# and never reached the matcher that would have caught it. Same for
-# `command coderabbit review`, hence the wrapper-word alternation.
-#
-# (Pure function of CMD, so hoisting it changes nothing else.)
-WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" | head -1)
-
-# Where the word `review` ends (consumer#1199): whitespace/EOL OR a control or
-# redirection character glued to it — `coderabbit review; :`, `review&&`,
-# `review|tee`, `(coderabbit review)`, `review>log`. The old space-or-EOL end
-# missed every glued form, in the classifier just below (so
-# `SKILL_WRAPPER=1 coderabbit review; :` took the bypass) AND in cr_pattern
-# (so the bare form was never denied). `review` needs no argument to be a
-# whole review, so the glued separator is all an evasion takes. ONE
-# definition for both sites: the lib's grouped end plus `<>`; the literal
-# fallback covers a pre-#2396 lib, as ENV_PREFIX does further down.
-if [ -n "${CMD_SEGMENT_END_GROUPED:-}" ]; then
-	_cr_end="(${CMD_SEGMENT_END_GROUPED}|[<>])"
-else
-	_cr_end='([[:space:]]|$|[;&|)}<>])'
-fi
-
-_cr_review_cmd=0
-_cr_wrapper='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|command|builtin|env|sudo|-E)[[:space:]]+)*'
-for _c in "$CMD" "$WRAPPED_CMD"; do
-	[ -n "$_c" ] || continue
-	# `{` is a command-segment boundary too. Without it,
-	# `bash -lc '{ coderabbit review ...; }'` left WRAPPED_CMD starting with a
-	# brace, the classifier said "not a review", and the SKILL_WRAPPER branch
-	# exited before the raw-review guard — the same brace-grouping evasion
-	# #2396 closed for the other verbs, reintroduced here.
-	printf '%s' "$_c" | grep -qE '(^|[;&|({][[:space:]]*)'"$_cr_wrapper"'coderabbit[[:space:]]' || continue
-	printf '%s' "$_c" | grep -qE '[[:space:]]review'"$_cr_end" && _cr_review_cmd=1
-done
-
 bypass_var=""
-if [ "${SKILL_WRAPPER:-0}" = "1" ] && [ "$_cr_review_cmd" = "0" ]; then
+if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
 	bypass_var="SKILL_WRAPPER(env)"
 elif [ "${GH_SKILL_BYPASS_SKIP:-0}" = "1" ]; then
 	bypass_var="GH_SKILL_BYPASS_SKIP(env)"
-elif [ "${PHASE1_GATE_SKIP:-0}" = "1" ]; then
-	bypass_var="PHASE1_GATE_SKIP(env)"
-elif printf '%s' "$CMD" | grep -qE '(^|[[:space:]])SKILL_WRAPPER=1([[:space:]]|;|&|$)' &&
-	[ "$_cr_review_cmd" = "0" ]; then
+elif grep -qE '(^|[[:space:]])SKILL_WRAPPER=1([[:space:]]|;|&|$)' <<<"$CMD"; then
 	bypass_var="SKILL_WRAPPER(prefix)"
-elif printf '%s' "$CMD" | grep -qE '(^|[[:space:]])GH_SKILL_BYPASS_SKIP=1([[:space:]]|;|&|$)'; then
+elif grep -qE '(^|[[:space:]])GH_SKILL_BYPASS_SKIP=1([[:space:]]|;|&|$)' <<<"$CMD"; then
 	bypass_var="GH_SKILL_BYPASS_SKIP(prefix)"
-elif printf '%s' "$CMD" | grep -qE '(^|[[:space:]])PHASE1_GATE_SKIP=1([[:space:]]|;|&|$)'; then
-	bypass_var="PHASE1_GATE_SKIP(prefix)"
 fi
 if [ -n "$bypass_var" ]; then
 	echo "skill-bypass-guard: ${bypass_var} — bypassing skill guard for: $(printf '%s' "$CMD" | head -c 80)" >&2
@@ -235,15 +180,14 @@ fi
 # narrowly bypasses ONLY the git-commit dispatcher below; gh/bats and
 # all other blocked verbs in the same command are still enforced.
 fixture_git_commit_context=0
-if printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)(tmp=\$\()?[[:space:]]*mktemp[[:space:]]+-d([[:space:]]|\)|$)' &&
-	{ printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+init([[:space:]]|$)' || _sbg_runs_git init "$CMD"; } &&
-	{ printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+commit([[:space:]]|$)' || _sbg_runs_git commit "$CMD"; }; then
+if grep -qE '(^|[;&|][[:space:]]*)(tmp=\$\()?[[:space:]]*mktemp[[:space:]]+-d([[:space:]]|\)|$)' <<<"$CMD" &&
+	{ grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+init([[:space:]]|$)' <<<"$CMD" || _sbg_runs_git init "$CMD"; } &&
+	{ grep -qE '(^|[;&|][[:space:]]*)git[[:space:]]+commit([[:space:]]|$)' <<<"$CMD" || _sbg_runs_git commit "$CMD"; }; then
 	fixture_git_commit_context=1
 fi
 
 # Patterns: anchored to command-start (^) OR shell separator ([;&|]) —
-# same anchor-set as phase1-before-cr.sh v4.17.E, so raw `gh` inside a
-# --notes/--body quoted string doesn't fire. Each entry: "subcmd|skill|reason".
+# so raw `gh` inside a --notes/--body quoted string doesn't fire. Each entry: "subcmd|skill|reason".
 # The `\$` in the grep -E below is a literal `$` passed to regex
 # (bash double-quote escape); regex `([[:space:]]|$)` = space or EOL.
 GH_RULES=(
@@ -283,10 +227,7 @@ fi
 # invocations like `bash -lc 'git commit ...'` or `sh -c 'bats foo.bats'`.
 # Strip the wrapper to get the inner command, then match against the same
 # regexes. WRAPPED_CMD is "" when CMD doesn't have a wrapper.
-#
-# ASSIGNED ABOVE, near the bypass block, which needs the same value to
-# classify a wrapped `coderabbit review` before deciding whether to exit. Left
-# named here because this is where every reader expects to find it.
+WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" | head -1)
 
 SKILL=""
 REASON=""
@@ -294,9 +235,9 @@ for rule in "${GH_RULES[@]}"; do
 	IFS='|' read -r subcmd skill reason <<<"$rule"
 	pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}gh[[:space:]]+${subcmd}${CMD_SEGMENT_END}"
 	matched=0
-	if printf '%s' "$CMD" | grep -qE "$pattern"; then
+	if grep -qE "$pattern" <<<"$CMD"; then
 		matched=1
-	elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$pattern"; then
+	elif [ -n "$WRAPPED_CMD" ] && grep -qE "$pattern" <<<"$WRAPPED_CMD"; then
 		matched=1
 	fi
 	if [ "$matched" = "1" ]; then
@@ -319,9 +260,9 @@ done
 if [ -z "$SKILL" ]; then
 	gc_pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}git[[:space:]]+commit${CMD_SEGMENT_END}"
 	gc_matched=0
-	if printf '%s' "$CMD" | grep -qE "$gc_pattern"; then
+	if grep -qE "$gc_pattern" <<<"$CMD"; then
 		gc_matched=1
-	elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$gc_pattern"; then
+	elif [ -n "$WRAPPED_CMD" ] && grep -qE "$gc_pattern" <<<"$WRAPPED_CMD"; then
 		gc_matched=1
 	elif _sbg_runs_git commit "$CMD"; then
 		gc_matched=1
@@ -360,9 +301,9 @@ fi
 # Different directive template: target is a script, not a skill.
 bats_pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}bats${CMD_SEGMENT_END}"
 bats_matched=0
-if printf '%s' "$CMD" | grep -qE "$bats_pattern"; then
+if grep -qE "$bats_pattern" <<<"$CMD"; then
 	bats_matched=1
-elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$bats_pattern"; then
+elif [ -n "$WRAPPED_CMD" ] && grep -qE "$bats_pattern" <<<"$WRAPPED_CMD"; then
 	bats_matched=1
 fi
 if [ "$bats_matched" = "1" ]; then
@@ -384,85 +325,19 @@ Emergency override (user-facing — audit-logged): GH_SKILL_BYPASS_SKIP=1 bats <
 	deny "$BATS_DIRECTIVE"
 fi
 
-# coderabbit → scripts/cr/local-review.sh (#2548).
-#
-# This block existed for `git commit`, `gh pr create`, `gh pr merge` and `bats`
-# — and not for `coderabbit`, which is how six Phase-2 reviews on PR #2635 were
-# spent outside the ledger. The raw CLI writes NEITHER of the two records the
-# cycle depends on:
-#
-#   - .claude/logs/cr-local-review.jsonl — the per-SHA ledger that
-#     pre-push-pipeline-gate reads. Without a row, the gate correctly says
-#     "no review has ever run" for a SHA that was in fact reviewed six times.
-#   - the rolling budget log, which scripts/cr/local-review.sh writes INLINE
-#     (see its `LOG=.../cr-budget.jsonl` and the jq append beside it). So
-#     `rate-budget.sh --check` reported 0/10 used while the real spend was ~7
-#     of the prepaid hourly bucket.
-#
-#     NB for whoever edits budget logging next: hooks/cr-log-invocation.sh
-#     looks like the writer and is NOT — nothing executes it; its only
-#     references are comments and docs. An earlier version of this comment
-#     named it, which would have sent you to edit a file that never runs.
-#
-# Neither failure is visible at the time — you get a review, it just does not
-# count. That is exactly the "advisory gate that can be walked past" class
-# epic #2544 exists to close, so it is closed the same way as the others.
-#
-# Only `review` is blocked. Read-only subcommands (--version, auth, --help)
-# spend no budget and write no ledger row, so they stay free.
-#
-# GLOBAL FLAGS BEFORE THE SUBCOMMAND: `coderabbit --plain review` and
-# `coderabbit -c cfg.yaml review` spend exactly the same budget and write
-# exactly the same absent ledger row, and the earlier pattern — which required
-# `review` to sit immediately after the binary — matched neither. A guard that
-# is one flag away from being walked past is the advisory gate this block was
-# written to replace, so the flags are absorbed:
-#
-#   ((-{1,2}[A-Za-z0-9][A-Za-z0-9-]*(=[^[:space:]]+)?|<value>)[[:space:]]+)*
-#
-# A bare value is accepted between flags because a separated option argument
-# (`-c cfg.yaml`) is one, and this hook cannot know which flags take one. The
-# cost of that generosity is that a DIFFERENT subcommand reached past a flag —
-# `coderabbit --plain auth review` — could match. That direction is a false
-# BLOCK with a stated override, not a false allow, which is the side a
-# fail-closed gate errs on.
-#
-# <value> is a whole shell WORD (consumer#1199): quoted strings and unquoted runs,
-# concatenated — `'cfg.yaml'`, `"my cfg.yaml"`, `"$HOME/x.yaml"`,
-# `~/cr.yaml`. It was the bare class `[A-Za-z0-9._/-]+`, which has no quote
-# (or `~`, `$`), so `coderabbit -c 'cfg.yaml' review` walked past. Unquoted
-# characters still exclude whitespace, quotes and the control/redirection
-# operators, so the run cannot step over a command boundary into an
-# unrelated `review` (`coderabbit --version; echo review` stays free). Every
-# old <value> is still one, so nothing the old matcher denied gets through.
-cr_word='('"'"'[^'"'"']*'"'"'|"[^"]*"|[^[:space:]'"'"'"`;&|()<>])+'
-cr_flag_run="((-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*(=[^[:space:]]+)?|${cr_word})[[:space:]]+)*"
-cr_pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}coderabbit[[:space:]]+${cr_flag_run}review${_cr_end}"
-cr_matched=0
-if printf '%s' "$CMD" | grep -qE "$cr_pattern"; then
-	cr_matched=1
-elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$cr_pattern"; then
-	cr_matched=1
-fi
-# No per-block SKILL_WRAPPER check here, deliberately: the global bypass near
-# the top already exits 0 for both the exported and the command-prefix forms,
-# so a local copy is unreachable. (And the wrapper's own `coderabbit review`
-# is a SUBPROCESS of local-review.sh, which no PreToolUse hook observes at
-# all — the exemption it appeared to provide was for a case that cannot
-# arise.) No sibling block carries one either.
-if [ "$cr_matched" = "1" ]; then
-	CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 120)
-	CR_DIRECTIVE="BLOCKED: raw \`coderabbit review\` — bypasses the per-SHA ledger AND the budget log.
-Command: ${CMD_PREVIEW}...
-Why blocked: the raw CLI writes neither .claude/logs/cr-local-review.jsonl (which pre-push-pipeline-gate reads to confirm Phase 2 ran for this SHA) nor .claude/review-log/cr-budget.jsonl (which scripts/cr/local-review.sh appends to inline, and rate-budget.sh reads). You still get a review — it just does not count, and the spend is invisible. Six reviews were lost this way on PR #2635.
-
-To proceed:
-  1. scripts/cr/local-review.sh [--base main]
-       Budget preflight, Phase-1 convergence check, HEAD-freshness check,
-       then the same review — ledgered and budget-logged.
-
-Emergency override (user-facing — audit-logged): GH_SKILL_BYPASS_SKIP=1 coderabbit review ..."
-	deny "$CR_DIRECTIVE"
-fi
+# git push --no-verify, or a push with another hooks directory, runs no
+# pre-push hook: hooks/pre-push-pipeline-gate.sh would never be asked, and no
+# log would say so (#2717). The gate's own skip is logged, and the owner is
+# asked for it.
+for _c in "$CMD" "$WRAPPED_CMD"; do
+	[ -n "$_c" ] || continue
+	if _sbg_runs_git 'push([[:space:]].*)?[[:space:]]--no-verify' "$_c" ||
+		_sbg_runs_git push "$_c" '[Cc][Oo][Rr][Ee]\.[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh]'; then
+		deny "BLOCKED: this push would run without the pre-push gate, and nothing would record it.
+Command: $(printf '%s' "$CMD" | head -c 120)...
+Push without --no-verify or core.hooksPath. If the gate refuses, it says what is missing: usually the branch's one review (the ship-pr-cycle skill) or a test run (scripts/test-touched.sh).
+If the owner wants this push anyway, the gate has a skip of its own, PIPELINE_GATE_SKIP, which is logged and needs their approval each time."
+	fi
+done
 
 exit 0

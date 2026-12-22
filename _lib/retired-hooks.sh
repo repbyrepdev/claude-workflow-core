@@ -21,19 +21,27 @@ set -u
 #                                 a context field Claude Code drops
 #   pr-close-prune.sh      #2699  never ran; skills/github-pr-merge/run.sh
 #                                 prunes after every merge now
-#   cr-pause-detector.sh   #2700  never ran; scripts/cr/watch-until-done.sh
-#                                 handles paused reviews now
+#   cr-pause-detector.sh   #2700  never ran; scripts/cr/pr-review.sh handles
+#                                 paused reviews now
 #   pr-trigger.sh, phase1-post-commit-resume.sh, phase0.5-post-commit-rerun.sh,
 #   post-commit-template-lint.sh, post-tool-failure.sh, task-issue-reconcile.sh
 #                          #2697  never ran either: each waited for the same
-#                                 exit code. ship-pr-cycle drives the PR and
-#                                 review stages, the git-commit wrapper checks
+#                                 exit code. ship-pr-cycle has the review and
+#                                 the wait on the PR, the git-commit wrapper checks
 #                                 each message (scripts/commit/validate-
 #                                 message.sh), Claude Code's transcripts keep
 #                                 every failed call, and the task-issue nudge,
 #                                 awake, would block the call after nearly
 #                                 every commit in a session that keeps its
 #                                 tasks outside TaskUpdate
+#   phase0.5-before-cr.sh, phase0.5-before-phase1.sh, phase1-before-cr.sh,
+#   ship-cycle-director-gate.sh, ship-cycle-guard.sh,
+#   phase1-agent-ids-session-clear.sh
+#                          #2717  they held each stage of the old review
+#                                 pipeline until the one before it had run.
+#                                 A branch has one review now, which the
+#                                 pre-push gate asks for itself
+#                                 (_lib/branch-review.sh)
 #
 # Sourced library — `set -u` only, so the caller's errexit/pipefail stay its own.
 #
@@ -52,5 +60,11 @@ phase0.5-post-commit-rerun.sh
 post-commit-template-lint.sh
 post-tool-failure.sh
 task-issue-reconcile.sh
+phase0.5-before-cr.sh
+phase0.5-before-phase1.sh
+phase1-before-cr.sh
+ship-cycle-director-gate.sh
+ship-cycle-guard.sh
+phase1-agent-ids-session-clear.sh
 EOF
 }

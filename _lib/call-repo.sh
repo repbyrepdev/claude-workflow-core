@@ -14,8 +14,8 @@
 # session's branch. Seen on 2026-12-13 (#2659):
 #   - issue-before-code looked claude-workflow-core#2659 up in
 #     a consumer repo and reported it missing;
-#   - ship-cycle-guard refused Phase 1 agents for want of a directive that
-#     only the start checkout's unrelated branch could emit;
+#   - a gate refused a call for want of a file that only the start checkout's
+#     unrelated branch could have;
 #   - bypass audit rows landed in the start checkout's logs, not the repo the
 #     bypassed command ran in.
 #
@@ -102,10 +102,9 @@
 #                              `git -C "$X" push`): no gate can judge those
 #                              in the repo they act on.
 #                              For a gate that knows a command by how it
-#                              starts (ship-cycle-director-gate, lint-gate-
-#                              bash, issue-before-code), so every gate that
-#                              matches a git subcommand reads git's options
-#                              the same way. Always rc 0.
+#                              starts (lint-gate-bash, issue-before-code), so
+#                              every gate that matches a git subcommand reads
+#                              git's options the same way. Always rc 0.
 #   call_repo_git_subcommand <command>  echo the subcommand git runs and its
 #                              arguments, as written (`git -c k=v push -u
 #                              origin` → `push -u origin`): the answer
@@ -115,7 +114,8 @@
 #   call_repo_clear_git_env    unset git's repo-local variables (GIT_DIR,
 #                              GIT_WORK_TREE, …), for a hook that enters the
 #                              call's directory by its own rule instead of
-#                              call_repo_enter (ship-cycle-guard.sh). Rc 0.
+#                              call_repo_enter
+#                              (consumer-pin-staleness-prompt.sh). Rc 0.
 #   call_repo_session_root     echo the git top level of the directory the
 #                              hook STARTED in — the session's start checkout,
 #                              where Claude Code runs it — even after
@@ -135,10 +135,7 @@
 # them where their readers — which never move — look. Following the call
 # instead would split one session's queue across every repo it touched.
 #
-# NOT FOR: SessionStart hooks (their `.cwd` is the start directory itself), and
-# hooks that must judge the START checkout on purpose — ship-cycle-guard.sh
-# reads the call's directory itself so a call outside a pipeline branch cannot
-# opt out of its gate by changing directory.
+# NOT FOR: SessionStart hooks (their `.cwd` is the start directory itself).
 #
 # Requires jq. Without it the payload cannot be read, and both directories
 # fall back to $PWD: the same answer every hook gave before.

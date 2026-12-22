@@ -186,8 +186,8 @@ _parse_frontmatter() {
 		echo "register-hook.sh: $path has no '# event:' frontmatter line" >&2
 		return 1
 	fi
-	# Some hooks pack matcher into the event line (e.g. "PreToolUse Bash"
-	# — see ship-cycle-director-gate.sh). Split on whitespace.
+	# A hook may pack its matcher into the event line ("PreToolUse Bash").
+	# Split on whitespace.
 	if [ -z "$matcher" ] && [[ $event =~ [[:space:]] ]]; then
 		matcher="${event#* }"
 		event="${event%% *}"
@@ -500,7 +500,7 @@ if [ "$CHECK" = "1" ]; then
 	# Direction 1: orphan refs (settings ref → hook file missing)
 	while IFS= read -r r; do
 		[ -z "$r" ] && continue
-		if [ -z "$hook_files" ] || ! printf '%s\n' "$hook_files" | grep -qFx "$r"; then
+		if [ -z "$hook_files" ] || ! grep -qFx "$r" <<<"$hook_files"; then
 			echo "  ✗ settings.json refs hooks/$r but file does not exist" >&2
 			drift=1
 		fi
@@ -508,7 +508,7 @@ if [ "$CHECK" = "1" ]; then
 	# Direction 2: unregistered sentinel hooks (file with auto-register → not in settings)
 	while IFS= read -r h; do
 		[ -z "$h" ] && continue
-		if [ -z "$settings_refs" ] || ! printf '%s\n' "$settings_refs" | grep -qFx "$h"; then
+		if [ -z "$settings_refs" ] || ! grep -qFx "$h" <<<"$settings_refs"; then
 			echo "  ✗ hooks/$h has '# auto-register: true' but is not in settings.json" >&2
 			drift=1
 		fi

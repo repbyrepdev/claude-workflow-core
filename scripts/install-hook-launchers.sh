@@ -121,7 +121,7 @@ RETIRED_JSON=$(printf '%s\n' "$RETIRED" | jq -Rsc 'split("\n") | map(select(leng
 	echo "install-hook-launchers: could not build the retired-hook list" >&2
 	exit 2
 }
-_is_retired() { printf '%s\n' "$RETIRED" | grep -qxF -- "$1"; }
+_is_retired() { grep -qxF -- "$1" <<<"$RETIRED"; }
 
 # The plugin-owned registrations of retired hooks in $SETTINGS: a JSON array
 # of their command strings. "Plugin-owned" is pcr_owned_jq's rule, the one
@@ -275,7 +275,9 @@ EOF
 	# ignoring the hook's verdict entirely (forwarding is the launcher's job; the
 	# hook's allow/deny is not verify's business). And give the resolver check a
 	# real else — its rc was previously dropped on the floor.
-	probe_name="phase1-directive-pending-guard.sh"
+	# The probe is skill-bypass-guard.sh: it reads nothing but the command it is
+	# given, so running it for `git diff` changes nothing anywhere.
+	probe_name="skill-bypass-guard.sh"
 	probe="$LAUNCHER_DIR/$probe_name"
 	if [ ! -x "$probe" ]; then
 		_log "✗ probe launcher missing: $probe (launchers not generated?)"
@@ -284,7 +286,7 @@ EOF
 		probe_rc=0
 		probe_err=$(printf '{"tool_name":"Bash","tool_input":{"command":"git diff"}}' |
 			"$probe" 2>&1 >/dev/null) || probe_rc=$?
-		if printf '%s' "$probe_err" | grep -qF 'no plugin-cache version'; then
+		if grep -qF 'no plugin-cache version' <<<"$probe_err"; then
 			_log "✗ end-to-end: launcher FAILED OPEN — no cache version ships hooks/$probe_name"
 			_log "  every hook is currently a silent no-op; the gating layer is off"
 			vrc=1
@@ -467,11 +469,11 @@ case "$retired_count" in '' | *[!0-9]*)
 	exit 3
 	;;
 esac
-migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_json" --argjson r "$retired_json" \
-	'($a + $b | unique) - $r') || {
+if ! migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_json" --argjson r "$retired_json" \
+	'($a + $b | unique) - $r'); then
 	echo "install-hook-launchers: could not merge the pinned and checkout ref lists — refusing to migrate (fail-closed)" >&2
 	exit 3
-}
+fi
 if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ] && [ "$retired_count" -eq 0 ]; then
 	_log "no version-pinned hook refs (and none into a plugin checkout or of a retired hook) in $SETTINGS — already launcher-based or never registered"
 	[ "$drift" -eq 1 ] && [ "$CHECK_ONLY" -eq 1 ] && exit 1

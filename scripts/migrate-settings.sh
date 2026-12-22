@@ -161,12 +161,8 @@ if [ -z "$FROM_VER" ]; then
 fi
 
 # v0.24.0 (#150): hook registration is data-driven via the SSOT signal
-# `# auto-register: true` in each hook's header. Prior version hardcoded
-# 3 specific hooks (cr-auto-parse-poll, phase1-directive-pending-guard,
-# ship-cycle-director-gate) which drifted: the actual auto-register set
-# expanded to include monitor-misuse-block.sh, session-start-stale-pin.sh,
-# ship-cycle-guard.sh as well. We discover them dynamically below to
-# eliminate the drift class.
+# `# auto-register: true` in each hook's header. An earlier version named the
+# hooks here, and the list drifted from the headers.
 PLUGIN_HOOKS_DIR=$(cd "$SCRIPT_DIR/.." && pwd)/hooks
 present_hooks=()
 if [ ! -d "$PLUGIN_HOOKS_DIR" ]; then

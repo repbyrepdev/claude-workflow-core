@@ -10,6 +10,8 @@
 # CR_TEST_COMMENTS_FILE fixture; sources 1 (threads) + 3 (reviews) are left unset
 # (⇒ empty) so only the walkthrough count is under test.
 
+load ../assert
+
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../hooks/_pr-cr-findings.sh"
 	[ -f "$HOOK" ]
@@ -184,48 +186,88 @@ _counter_fixture() {
 	esac
 }
 
-@test "#2697 counter: CR's real failed walkthrough → blocks on the count after the image" {
-	# The one failing row is a Warning: the counter's number counts every
-	# check that did not pass, so it blocks with 1, not 1 minus the warning.
+@test "#2718 counter: CR's real walkthrough with a warning → shown, does not block" {
+	# The failed counter reads 1 and its one row is a Warning. CR approves with
+	# it standing, and the text style never blocked on one either (#230).
 	_comments_fixture_file "$FIXTURES/cr-walkthrough-counter-failed.md" || return 1
 	_run_gate
-	[ "$status" -ne 0 ] || {
-		echo "a failed counter did not block: $output"
-		return 1
-	}
-	case "$output" in
-	*"failing closed"*)
-		echo "blocked as format drift, not on the count: $output"
-		return 1
-		;;
-	esac
-	case "$output" in
-	*"CR walkthrough Pre-merge failures: 1 (counter style"*) ;;
-	*)
-		echo "blocked, but not as one walkthrough failure: $output"
-		return 1
-		;;
-	esac
-	case "$output" in
-	*"TOTAL needing cleanup: 1"*) ;;
-	*)
-		echo "the walkthrough failure did not reach the total: $output"
-		return 1
-		;;
-	esac
+	[ "$status" -eq 0 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 0 (counter style, warnings: 1)"
+	assert_output_contains "=== Pre-merge warnings (they do not block) ==="
+	assert_output_contains "Warning: "
 }
 
-@test "#2697 counter: a warning counter blocks on its count" {
+# $1 = what follows "Pre-merge checks:", the rest = the state of each table row.
+_counter_rows() {
+	local line="$1" rows="" state
+	shift
+	for state in "$@"; do
+		rows="$rows| ![x](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-$state.svg)&nbsp;Some check | why |"$'\n'
+	done
+	_comments_fixture "$(printf '<details>\n<summary><strong>Pre-merge checks: %s</strong></summary>\n\n| Check | Details |\n| :- | :- |\n%s</details>' "$line" "$rows")"
+}
+
+@test "#2718 counter: a hard failure beside a warning blocks as one" {
+	_counter_rows "$(_counter_img passed) 2 $(_counter_img failed) 2" failed warning
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 1 (counter style, warnings: 1)"
+	assert_output_contains "TOTAL needing cleanup: 1"
+}
+
+@test "#2718 counter: an inconclusive check is known, and does not block" {
+	# In 6 of 52 pull requests. The parser refused each as an unknown state.
+	_counter_rows "$(_counter_img passed) 2 $(_counter_img failed) 1 $(_counter_img inconclusive) 1" warning inconclusive
+	_run_gate
+	[ "$status" -eq 0 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 0 (counter style, warnings: 2)"
+}
+
+@test "#2718 counter: a count without its rows still blocks" {
+	# Nothing says these are warnings, so they are failures.
 	_counter_fixture "$(_counter_img warning) 2"
 	_run_gate
-	[ "$status" -ne 0 ] || return 1
-	case "$output" in
-	*"CR walkthrough Pre-merge failures: 2 (counter style"*) ;;
-	*)
-		echo "a warning counter did not block with its count: $output"
-		return 1
-		;;
-	esac
+	[ "$status" -eq 1 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 2 (counter style, warnings: 0)"
+}
+
+@test "#2718 counter: a warning image in prose cannot cancel a failure" {
+	_counter_rows "$(_counter_img failed) 1" failed
+	_comments_fixture "$(jq -r '.[0].body' "$TMP/comments.json")
+See ![Warning](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-warning.svg) for more."
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 1 (counter style, warnings: 0)"
+}
+
+@test "#2718 counter: more warning rows than the count → FAIL CLOSED" {
+	_counter_rows "$(_counter_img failed) 1" warning warning
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "2 warning row(s) under a count of 1"
+	assert_output_contains "failing closed"
+}
+
+@test "#2718: the answer to 'run pre-merge checks' is not read as the summary" {
+	# CR's real answer: a newer comment, never updated. Read as the summary, it
+	# refused the pull request from then on.
+	jq -n --arg ok '<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
+🚥 Pre-merge checks | ✅ 5' --arg ack '<!-- pre-merge-checks-results -->
+<details>
+<summary>✅ Actions performed</summary>
+
+Running Pre-merge checks. Results will be posted in the summary comment once complete.
+</details>' '[{id: 1, user: {login: "coderabbitai[bot]"}, body: $ok},
+	       {id: 2, user: {login: "coderabbitai[bot]"}, body: $ack}]' >"$TMP/comments.json"
+	_run_gate
+	[ "$status" -eq 0 ]
+	assert_output_contains "CR walkthrough Pre-merge failures: 0"
+	# With no summary at all, it is still not a clean result.
+	jq '[.[1]]' "$TMP/comments.json" >"$TMP/one.json"
+	mv "$TMP/one.json" "$TMP/comments.json"
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "failing closed"
 }
 
 @test "#2697 counter: passed and failed counters on one line → only the failed count blocks" {

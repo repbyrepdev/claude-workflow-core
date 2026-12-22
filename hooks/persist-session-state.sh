@@ -6,17 +6,13 @@ set -euo pipefail
 # v4.26 (#626) — PostToolUse hook: persist mid-PR state for compaction resilience.
 #
 # Maintains .claude/.session-state/ (gitignored) so a post-compact session can
-# re-orient instantly instead of re-deriving "which PR / which round / what
-# was I doing" from gh + review-log + scrollback.
+# re-orient instantly instead of re-deriving "which PR / what was I doing" from
+# gh + scrollback.
 #
 # Files written:
 #   current-pr.txt       — PR # tied to the current branch (latest gh observation)
 #   last-tool-cmd.txt    — last meaningful Bash command (gh/git/cr/test/bats)
 #   cr-round-state.jsonl — append-only {ts, pr, branch, cmd} snapshots
-#
-# Drift guard: bats `persist-session-state.bats`. New behavior in this hook
-# (added matched commands, new state files, etc.) needs corresponding test
-# cases — the `# covers:` header lists this script path, not file types.
 #
 # Registration: this is a USER-SCOPE PostToolUse hook — Claude Code only
 # loads PreToolUse/PostToolUse handlers from `~/.claude/settings.json`, not
@@ -81,7 +77,7 @@ fi
 # the workflow forward in a way a post-compact session needs to resume.
 case "$CMD" in
 *"gh "* | *"git commit"* | *"git push"* | *"git checkout -b"* | \
-	*"cr-cli "* | *"local-review.sh"* | *"phase1-launcher"* | \
+	*"ship-pr-cycle/run.sh"* | *"pr-review.sh"* | *"thread-reply.sh"* | \
 	*"test-touched.sh"* | *"scripts/test.sh"* | *"bats "*)
 	# Trim to first 200 chars — full HEREDOC commit messages aren't useful here.
 	# Use Python for UTF-8-safe character truncation (not byte truncation).

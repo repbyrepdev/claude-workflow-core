@@ -9,7 +9,7 @@
 # if the audit cannot be written. Legacy sentinel filenames are migrated into
 # the unified file. bash-3.2 compatible (no mapfile).
 #
-# Idiom (see ship-cycle-guard.bats): run the REAL script with cwd in a git
+# Idiom: run the REAL script with cwd in a git
 # sandbox so REPO_ROOT = git toplevel; payloads are JSON on stdin via jq -nc;
 # the runner merges stderr into $output so deny/bypass messages are assertable.
 

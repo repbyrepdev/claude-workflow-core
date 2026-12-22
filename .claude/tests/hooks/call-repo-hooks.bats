@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/call-repo.sh hooks/lint-gate-bash.sh hooks/phase0.5-before-cr.sh hooks/phase0.5-before-phase1.sh hooks/phase1-before-cr.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/ship-cycle-director-gate.sh hooks/ship-cycle-guard.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
+# covers: _lib/call-repo.sh hooks/lint-gate-bash.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
 #
 # (#2668) Claude Code runs a session's hooks in the directory the session
 # STARTED in. The tool call can work somewhere else — a git worktree, another
@@ -142,21 +142,6 @@ _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 	_resolved_only_in_b 0 -
 }
 
-@test "phase0.5-before-cr judges the call's repo (#2668)" {
-	_run_from_a phase0.5-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
-	_resolved_only_in_b 0 'phase0.5-before-cr: Phase 0.5 log not found'
-}
-
-@test "phase0.5-before-phase1 judges the call's repo (#2668)" {
-	_run_from_a phase0.5-before-phase1.sh "$(_bash_pre '.claude/hooks/phase1-launcher.sh')"
-	_resolved_only_in_b 0 'phase0.5-before-phase1: Phase 0.5 log not found'
-}
-
-@test "phase1-before-cr judges the call's repo (#2668)" {
-	_run_from_a phase1-before-cr.sh "$(_bash_pre 'coderabbit review --plain')"
-	_resolved_only_in_b 0 'phase1-before-cr: .claude/hooks/list-phase1-agents.sh missing'
-}
-
 @test "pre-merge-cr-comments-gate looks the PR up from the call's repo (#2668)" {
 	_run_from_a pre-merge-cr-comments-gate.sh "$(_bash_pre 'gh pr merge 5 --squash')"
 	_resolved_only_in_b 0 'PR #5 has UNADDRESSED CodeRabbit findings — merge refused'
@@ -165,30 +150,6 @@ _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 @test "issue-before-code looks the issue up from the call's repo (#2668)" {
 	_run_from_a issue-before-code.sh "$(_bash_pre 'git checkout -b fix/v0.0.2/2-y')"
 	_resolved_only_in_b 0 'gh issue view #2 failed (rc=1) — skipping verification'
-}
-
-@test "ship-cycle-director-gate judges the call's repo (#2668)" {
-	_run_from_a ship-cycle-director-gate.sh "$(_bash_pre 'git push -u origin HEAD')"
-	_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation'
-}
-
-@test "ship-cycle-guard reads the call's directory through the shared resolver (#2668)" {
-	_run_from_a ship-cycle-guard.sh "$(_bash_pre 'gh pr merge 5 --squash')"
-	_resolved_only_in_b 0 -
-}
-
-@test "ship-cycle-guard judges the call's active pipeline even with an inherited GIT_DIR (#2668)" {
-	# Git reads GIT_DIR before the working directory. With one inherited from
-	# the session (here a repo on main), the guard asked THAT repo whether the
-	# call's branch was a pipeline branch, fell back to the start checkout,
-	# found no active cycle there and let the merge through. B's cycle is
-	# active, so the merge must be refused.
-	git init -q -b main "$TEST_TMP/c" || return 1
-	mkdir -p "$B/.claude/.session-state/ship-cycle"
-	printf '{"stage":"phase1"}\n' >"$B/.claude/.session-state/ship-cycle/$(git -C "$B" rev-parse HEAD).json"
-	_run_from_a ship-cycle-guard.sh "$(_bash_pre 'gh pr merge 5 --squash')" "GIT_DIR=$TEST_TMP/c/.git"
-	_resolved_only_in_b 0 "raw 'gh pr merge' detected" || return 1
-	assert_output_contains '"permissionDecision":"deny"'
 }
 
 @test "test-sh-scope-nudge judges the call's repo (#2668)" {
@@ -267,13 +228,17 @@ _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 	# When a CDPATH entry resolves the directory, `cd` prints it, and a
 	# captured HOOK_DIR would hold two lines: the lib check then fails, and the
 	# hook stays in the start repo. `CDPATH='' cd --` keeps the capture clean.
+	# Run from a copy: the refusal is queued where the session started, which
+	# must not be this checkout.
 	local p
-	p=$(_bash_pre 'coderabbit review --plain' | jq -c --arg c "$B" '. + {cwd: $c}')
+	mkdir "$TEST_TMP/plugin" || return 1
+	cp -R "$PLUGIN/hooks" "$PLUGIN/_lib" "$TEST_TMP/plugin/" || return 1
+	p=$(_bash_pre 'gh pr merge 5 --squash' | jq -c --arg c "$B" '. + {cwd: $c}')
 	: >"$CALLS"
 	run env -i HOME="$TEST_TMP/home" PATH="$TEST_TMP/shim:$PATH" TMPDIR="${TMPDIR:-/tmp}" CDPATH=".:$TEST_TMP" \
-		bash -c 'cd "$1" && bash hooks/phase0.5-before-cr.sh <<<"$2"' _ "$PLUGIN" "$p"
+		bash -c 'cd "$1" && bash hooks/pre-merge-cr-comments-gate.sh <<<"$2"' _ "$TEST_TMP/plugin" "$p"
 	[[ $output != *"call-repo.sh missing"* ]] || return 1
-	_resolved_only_in_b 0 'phase0.5-before-cr: Phase 0.5 log not found'
+	_resolved_only_in_b 0 'PR #5 has UNADDRESSED CodeRabbit findings — merge refused'
 }
 
 # --- Stop ---------------------------------------------------------------------
@@ -340,12 +305,7 @@ _run_in_a() {
 # One row per gate: hook@@expected status@@expected output (- for none)@@the
 # command it gates, which each test prefixes with the directory change.
 _GATES_ON_B='lint-gate-bash.sh@@0@@-@@git commit -m x
-phase0.5-before-cr.sh@@0@@phase0.5-before-cr: Phase 0.5 log not found@@coderabbit review --plain
-phase0.5-before-phase1.sh@@0@@phase0.5-before-phase1: Phase 0.5 log not found@@.claude/hooks/phase1-launcher.sh
-phase1-before-cr.sh@@0@@phase1-before-cr: .claude/hooks/list-phase1-agents.sh missing@@coderabbit review --plain
 pre-merge-cr-comments-gate.sh@@0@@PR #5 has UNADDRESSED CodeRabbit findings — merge refused@@gh pr merge 5 --squash
-ship-cycle-director-gate.sh@@0@@phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation@@git push -u origin HEAD
-ship-cycle-guard.sh@@0@@-@@gh pr merge 5 --squash
 test-sh-scope-nudge.sh@@0@@BLOCKED: bare `scripts/test.sh` runs all@@scripts/test.sh
 skip-env-approval-gate.sh@@2@@BLOCKED by skip-env-approval-gate@@LINT_GATE_SKIP=1 git commit -m x'
 
@@ -378,9 +338,7 @@ _each_gate_on_b() { # $1 = how the command names B: a prefix such as `cd "$B" &&
 	_each_gate_on_b "(cd \"$B\" && " ")"
 }
 
-@test "a push or a commit that names its repo with git -C is judged in that repo (#2697)" {
-	_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "git -C \"$B\" push -u origin HEAD")"
-	_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || return 1
+@test "a commit that names its repo with git -C is judged in that repo (#2697)" {
 	_run_in_a skip-env-approval-gate.sh "$(_bash_pre "LINT_GATE_SKIP=1 git -C \"$B\" commit -m x")"
 	_resolved_only_in_b 2 'BLOCKED by skip-env-approval-gate' || return 1
 	assert_output_contains "approval-state path: $B/.claude/.session-state/skip-approvals/"
@@ -465,17 +423,6 @@ _lint_debt_in_b() {
 			return 1
 		}
 		assert_output_contains '"permissionDecision":"deny"' || return 1
-	done
-}
-
-@test "ship-cycle-director-gate judges git -c a=b push, in the repo -C or a cd names (#2697)" {
-	local c
-	for c in "git -c a=b -C \"$B\" push -u origin HEAD" "cd \"$B\" && git -c a=b --no-pager push"; do
-		_run_in_a ship-cycle-director-gate.sh "$(_bash_pre "$c")"
-		_resolved_only_in_b 0 'phase-graduation.sh not found at REPO_ROOT/_lib or plugin cache — fail-open on graduation' || {
-			echo "command: $c"
-			return 1
-		}
 	done
 }
 
