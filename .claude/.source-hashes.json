@@ -1,7 +1,7 @@
 {
   "algorithm": "sha256",
   "files": {
-    ".coderabbit.base.yaml": "071258a015a2397d240f5ac7e4ac8e44df4ff427a9fea6da7e843c25aadc4f24",
+    ".coderabbit.base.yaml": "d83cf4eb3e71558ba12ee6726041e940000163a7309c24d25f3b4e362a592610",
     ".github/ISSUE_TEMPLATE/brainstorm.yml": "fcc13acd9367937e4194b3e357f2d47926624518b7d0c0d098fba03f7fdc6aa8",
     ".github/ISSUE_TEMPLATE/bug.yml": "8ad87096c71388728939d2898f6c2d0aaf6eb091ab835fe6a08a988744750253",
     ".github/ISSUE_TEMPLATE/epic.yml": "1ca4929ec446e7ed3c37fc4e16776c5dcfffc74859819cca738c794469cbfbb6",

@@ -172,7 +172,7 @@ merged_at_verified_head() {
 # satisfies the ruleset is merged IMMEDIATELY by this call rather than
 # armed — the post-call verification below detects which outcome happened
 # and says so, because the post-merge steps (checkout main, tag, trivy,
-# auto-close-parent, marker cleanup) do NOT run in this path either way.
+# auto-close-parent) do NOT run in this path either way.
 if [ "$AUTO" = "1" ]; then
 	# Refuse deterministically before spending the approval on a PR that
 	# cannot be armed (already merged/closed).
