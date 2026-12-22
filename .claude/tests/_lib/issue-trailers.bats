@@ -1,10 +1,8 @@
 #!/usr/bin/env bats
 # covers: _lib/issue-trailers.sh
-# audits: _lib/epic-completeness-check.sh
 #
 # (#2544) The SSOT for GitHub's issue-closing trailers, extracted after the
-# pattern turned out to exist twice: once in _lib/epic-completeness-check.sh
-# and once, written independently, in skills/github-pr-merge/run.sh.
+# pattern turned out to exist twice, written independently.
 #
 # The two copies were equivalent — `[ds]?` in one, `[sd]?` in the other, same
 # language — which is luck rather than design, and neither had a test. This
@@ -18,11 +16,9 @@ setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
 	LIB="$REPO_ROOT/_lib/issue-trailers.sh"
 	[ -r "$LIB" ]
-	# A scratch dir for the epic-completeness dependency tests below, which
-	# build small lib trees rather than touching the real one. Created
-	# BEFORE the source: the library sets `set -u` at top level and that
-	# persists into the caller, so an unbound TEST_TMP afterwards is fatal
-	# rather than empty.
+	# Created BEFORE the source: the library sets `set -u` at top level and
+	# that persists into the caller, so an unbound TEST_TMP afterwards is
+	# fatal rather than empty.
 	TEST_TMP=$(mktemp -d -t issue-trailers.XXXXXX) || {
 		echo "FATAL: mktemp failed" >&2
 		return 1
@@ -223,59 +219,6 @@ Closes #2")
 	}
 }
 
-@test "trailers: epic_completeness_check DEPENDS on the shared library" {
-	# CONVERTED FROM A SOURCE GREP, which CodeRabbit was right to reject and
-	# which the path instructions for .claude/tests/**/*.bats require
-	# behaviour for.
-	#
-	# The old form grepped both callers for an inline pattern. It could fail
-	# on a pure reformat, and its `#[0-9]` decoy scanned whole files —
-	# comments, jq filters and sed expressions included — so any future
-	# comment containing that literal would have tripped a false failure.
-	# It also could not fail when the shared contract actually broke, since
-	# it never ran either caller.
-	#
-	# The behavioural seam is the dependency itself: with the library
-	# present the function travels past the guard and fails downstream on
-	# the stubbed gh; with it absent it refuses with rc 2 and names the
-	# file. A caller that had quietly reintroduced its own copy of the
-	# pattern would no longer NEED the library, and would stop refusing.
-	local root
-	_ecc_gh_stub
-
-	root=$(_ecc_fixture without-lib)
-	run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 2 ] || {
-		echo "without the shared library the gate did not refuse (rc $status) — it is no longer depending on it: $output"
-		return 1
-	}
-	case "$output" in
-	*"issue-trailers.sh"*) ;;
-	*)
-		echo "the refusal does not name the missing library: $output"
-		return 1
-		;;
-	esac
-
-	root=$(_ecc_fixture with-lib)
-	run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	case "$output" in
-	*"issue-trailers.sh"*"missing"* | *"unusable"*)
-		echo "the library is present but the gate still reported it missing: $output"
-		return 1
-		;;
-	esac
-	# It got past the dependency guard and died downstream instead, which is
-	# what "the library is genuinely in use" looks like from outside.
-	case "$output" in
-	*"closing set is UNKNOWN"* | *"could not ask GitHub"*) ;;
-	*)
-		echo "did not reach the downstream path with the library present: $output"
-		return 1
-		;;
-	esac
-}
-
 @test "trailers: a REAL grep failure is reported, not returned as empty" {
 	# The branch added to stop a blanket `|| true` swallowing everything.
 	# grep rc 1 is no-match and ordinary; rc above 1 is grep reporting a
@@ -300,117 +243,16 @@ Closes #2")
 	esac
 }
 
-# ---- epic_completeness_check: the new external dependency ----------------
-#
-# The refactor gave this previously self-contained function a dependency on
-# a sibling library, and a new error path when that library is absent.
-# Neither was covered. A dependency nobody tests is a dependency that breaks
-# in a consumer repo and not here.
-
-_ecc_fixture() { # builds a lib dir; $1 = "with-lib" | "without-lib"
-	local root="$TEST_TMP/ecc-$1"
-	mkdir -p "$root"
-	# GUARDED. The sibling fixture in github-pr-merge-autoclose.bats was
-	# fixed for this a commit ago and this one was not — the same
-	# one-of-two pattern as the production guards. A fixture that
-	# half-builds and runs anyway is how a test ends up asserting on a
-	# function that failed for an unrelated reason.
-	cp "$REPO_ROOT/_lib/epic-completeness-check.sh" "$root/" || {
-		echo "fixture: could not copy epic-completeness-check.sh" >&2
-		return 1
-	}
-	if [ "$1" = "with-lib" ]; then
-		cp "$REPO_ROOT/_lib/issue-trailers.sh" "$root/" || {
-			echo "fixture: could not copy issue-trailers.sh" >&2
-			return 1
-		}
-	fi
-	printf '%s' "$root"
-}
-
-# A gh stub that answers the OWNER lookup and fails the BODY fetch.
-#
-# Without it the function never gets past its usage guard: `gh repo view`
-# fails outside a repo, `owner_repo` comes back empty, and it returns 2 with
-# the usage message — before reaching the library check or the fetch. The
-# foreign-cwd test passed on exactly that for one revision, asserting only
-# that a message was ABSENT while the function died two checks earlier.
-# Adding the positive assertion is what exposed it.
-_ecc_gh_stub() {
-	mkdir -p "$TEST_TMP/bin"
-	cat >"$TEST_TMP/bin/gh" <<'SHIM'
-#!/bin/bash
-case "$1 $2" in
-"repo view") printf 'testowner/testrepo\n' ;;
-"pr view")
-	case "$*" in
-	*closingIssuesReferences*)
-		# The AUTHORITATIVE query, asked before the body. Failed by default so
-		# these fixtures travel the labelled fallback, which is where the
-		# body-scanning behaviour they were written for now lives.
-		if [ "${ECC_CLOSING_FAIL:-1}" = "1" ]; then
-			echo "gh: closingIssuesReferences unavailable" >&2
-			exit 1
-		fi
-		printf '%s' "${ECC_CLOSING:-}"
-		exit 0
-		;;
-	esac
-	# Empty body: the function refuses with "body is empty", the downstream
-	# failure these tests use as proof everything before it succeeded.
-	printf '\n'
-	;;
-*) exit 0 ;;
-esac
-SHIM
-	chmod +x "$TEST_TMP/bin/gh"
-	PATH="$TEST_TMP/bin:$PATH"
-	export PATH
-}
-
-@test "epic-completeness: a MISSING issue-trailers.sh fails closed with a named reason" {
-	# return 2, not a silent 0 and not a crash. This function gates a merge,
-	# so an unreadable dependency has to refuse rather than report "nothing
-	# to check" — which is what an empty closed_ids means and would be
-	# indistinguishable from success.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture without-lib)
-	[ ! -f "$root/issue-trailers.sh" ] || {
-		echo "fixture failed: the library is present"
-		return 1
-	}
-	run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 2 ] || {
-		echo "expected rc 2 for a missing dependency, got $status: $output"
-		return 1
-	}
-	case "$output" in
-	*"issue-trailers.sh missing"*) ;;
-	*)
-		echo "the refusal does not name the missing file: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "epic-completeness: sourcing the extractor turns nounset ON in the caller" {
-	# WHAT THIS USED TO ASSERT was unfalsifiable: it checked that `body` and
-	# `closed_ids` survived the dot-source, but those are declared `local`
-	# in epic_completeness_check AFTER the source, so the collision it
-	# guarded against cannot happen. Only an absurd mutation killed it.
-	#
-	# The REAL, documented side effect is the option leak: a top-level
+@test "trailers: sourcing the extractor turns nounset ON in the caller" {
+	# The documented side effect is the option leak: a top-level
 	# `set -u` in a sourced file runs in the caller's shell. The library
 	# header explains why it cannot be removed (bash-safety.sh mandates it),
 	# so the behaviour should be pinned rather than described — a future
 	# reader deciding it is safe to drop needs a test to argue with.
-	local root
-	root=$(_ecc_fixture with-lib)
 	run bash -c "
 		set +u
 		unset MAYBE_UNSET
-		source '$root/issue-trailers.sh'
+		source '$LIB'
 		printf 'still-here:%s\n' \"\${MAYBE_UNSET}\"
 		echo NOTREACHED
 	"
@@ -427,153 +269,12 @@ SHIM
 	esac
 }
 
-@test "epic-completeness: the extractor resolves from a FOREIGN cwd" {
-	# The rule is BASH_SOURCE-relative, so it must hold when the function is
-	# called from an arbitrary directory — a consumer invoking it from a repo
-	# subdirectory is the normal case, not the exotic one.
-	#
-	# Asserted by WHICH refusal comes back: with the library present the
-	# dependency check passes and the function proceeds to the gh fetch,
-	# which fails in this fixture. Getting the BODY error rather than the
-	# LIBRARY error is the proof that resolution succeeded.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-	mkdir -p "$TEST_TMP/elsewhere"
-	run bash -c "cd '$TEST_TMP/elsewhere' && source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	case "$output" in
-	*"issue-trailers.sh missing"*)
-		echo "the extractor was not resolvable from a foreign cwd: $output"
-		return 1
-		;;
-	esac
-	# POSITIVE half. Asserting only the ABSENCE of one message would pass if
-	# the function died for some third reason before reaching either — the
-	# same shape of hole as a test that checks a command "did not fail".
-	# The downstream marker moved again, and the move was the point: the
-	# body is no longer fetched before the authoritative query, so an empty
-	# body is only fatal once GitHub has already failed to answer. The
-	# refusal that proves resolution succeeded is now the fallback's.
-	case "$output" in
-	*"the closing set is UNKNOWN"*) ;;
-	*)
-		echo "did not reach the expected downstream failure; got: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "epic-completeness: an extraction FAILURE refuses, it does not report 'nothing to check'" {
-	# THE FAIL-OPEN. `closed_ids=$(issue_trailers_extract "$body")` discarded
-	# the return code, so the rc>1 the library deliberately raises for a
-	# broken parse landed in the `[ -z "$closed_ids" ]` branch and returned
-	# 0 — this merge gate reported PASS while its parser was broken.
-	#
-	# That is the identical fail-open the whole branch exists to fix,
-	# reproduced one call site downstream. It survived because the library's
-	# own hard-failure test exercises the library in ISOLATION and never
-	# either caller — the same isolation gap that has produced four vacuous
-	# tests on this work already.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-	# gh returns a body WITH a real trailer, so an empty closed_ids can only
-	# come from the extractor failing — not from there being nothing to find.
-	cat >"$TEST_TMP/bin/gh" <<'SHIM'
-#!/bin/bash
-case "$1 $2" in
-"repo view") printf 'testowner/testrepo\n' ;;
-"pr view")
-	case "$*" in
-	*closingIssuesReferences*)
-		# Force the FALLBACK. The body-scanning path is the only one where
-		# a broken pattern can be reached at all, so the authoritative
-		# query has to fail for this test to exercise anything.
-		echo "gh: closingIssuesReferences unavailable" >&2
-		exit 1
-		;;
-	esac
-	printf 'Closes #4242\n'
-	;;
-*) exit 0 ;;
-esac
-SHIM
-	chmod +x "$TEST_TMP/bin/gh"
-	# Break the pattern in the fixture's copy so the real rc>1 path runs.
-	python3 - "$root/issue-trailers.sh" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-s = s.replace(
-    "ISSUE_TRAILER_RE='(close[sd]?|fix(es|ed)?|resolve[sd]?)[[:space:]]+#[0-9]+'",
-    "ISSUE_TRAILER_RE='['")
-open(p, 'w', encoding='utf-8').write(s)
-PY
-	grep -q "ISSUE_TRAILER_RE='\['" "$root/issue-trailers.sh" || {
-		echo "fixture failed: the pattern was not broken"
-		return 1
-	}
-
-	run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -ne 0 ] || {
-		echo "a broken parser returned SUCCESS — the gate is fail-open: $output"
-		return 1
-	}
-	case "$output" in
-	*"extraction FAILED"*) ;;
-	*)
-		echo "the refusal does not name the extraction failure: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "epic-completeness: a gh FAILURE is reported as a gh failure" {
-	# Every network, auth and permission fault used to surface as
-	# "empty/missing PR body", pointing the operator at the PR description
-	# for a 503 or an expired token. The sibling in github-pr-merge/run.sh
-	# was fixed for this in the same branch; this caller was missed.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-	cat >"$TEST_TMP/bin/gh" <<'SHIM'
-#!/bin/bash
-case "$1 $2" in
-"repo view") printf 'testowner/testrepo\n' ;;
-"pr view")
-	echo "gh: API rate limit exceeded (HTTP 403)" >&2
-	exit 1
-	;;
-*) exit 0 ;;
-esac
-SHIM
-	chmod +x "$TEST_TMP/bin/gh"
-	run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 2 ]
-	# The CAUSE must reach the operator, not a guess about the body.
-	case "$output" in
-	*"rate limit exceeded"*) ;;
-	*)
-		echo "gh's own error was discarded: $output"
-		return 1
-		;;
-	esac
-	case "$output" in
-	*"empty/missing PR body"*)
-		echo "a gh failure was still reported as an empty body: $output"
-		return 1
-		;;
-	esac
-}
-
 @test "trailers: the extractor answers identically however it is sourced" {
 	# SCOPE, stated honestly: this compares the extractor called directly
-	# against the extractor reached through a sourced copy. It does NOT
-	# drive either production caller, so it cannot prove the two callers
-	# agree — an earlier title claimed that and was wrong. What it does
-	# pin is that sourcing the library does not change its answers, which
-	# is the property a divergent or partially-installed copy would break.
-	# The callers are compared behaviourally in
+	# against the extractor reached through a sourced copy. What it pins is
+	# that sourcing the library does not change its answers, which is the
+	# property a divergent or partially-installed copy would break. The
+	# merge skill itself is driven in
 	# .claude/tests/skills/github-pr-merge-autoclose.bats.
 	local input='Closes #11
 Refs #12
@@ -586,10 +287,10 @@ Fixes #15'
 		return 1
 	}
 
-	# Through a sourced copy, as epic-completeness-check.sh reaches it.
-	local root viaLib
-	root=$(_ecc_fixture with-lib)
-	viaLib=$(bash -c "source '$root/issue-trailers.sh' && issue_trailers_extract \"\$1\"" _ "$input")
+	# Through a sourced copy, as the merge skill reaches it.
+	local viaLib
+	cp "$LIB" "$TEST_TMP/copy.sh"
+	viaLib=$(bash -c "source '$TEST_TMP/copy.sh' && issue_trailers_extract \"\$1\"" _ "$input")
 	[ "$viaLib" = "$direct" ] || {
 		echo "a sourced copy disagreed with the direct call: '$viaLib' vs '$direct'"
 		return 1
@@ -605,34 +306,9 @@ Fixes #15'
 	esac
 }
 
-@test "epic-completeness: a library whose SOURCE fails refuses, it does not abort" {
-	# The same guard on the OTHER caller. It was added to
-	# skills/github-pr-merge/run.sh and not here — the third time on this
-	# branch that a fix landed on one of two callers of the same library,
-	# which is why this one is tested rather than assumed.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-	# Defines everything; only the trailing status is non-zero.
-	printf '\nfalse\n' >>"$root/issue-trailers.sh"
-	run bash -c "set -euo pipefail; source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 2 ] || {
-		echo "expected a refusal (rc 2), got $status: $output"
-		return 1
-	}
-	case "$output" in
-	*"returned non-zero"*) ;;
-	*)
-		echo "the failing source was not named as the cause: $output"
-		return 1
-		;;
-	esac
-}
-
 @test "trailers: the cap constant and counter live in the LIBRARY" {
-	# The cap started in run.sh, was copied into epic-completeness-check.sh
-	# when Phase 2 flagged the asymmetry, and a third copy is exactly how
-	# the regex duplication that created this library began.
+	# A second copy of it is how the regex duplication that created this
+	# library began.
 	# Asserted in a CLEAN environment. The library reads
 	# `${ISSUE_TRAILER_MAX:-50}`, so an exported value inherited from the
 	# shell — or from another test — would make this assert the environment
@@ -671,7 +347,7 @@ Fixes #15'
 	# `grep -c .` PRINTS its count and THEN exits 1 when that count is zero,
 	# so a `|| printf '0'` fallback appended a second zero and the function
 	# returned "0\n0" — which fails every numeric comparison it feeds, and
-	# it feeds the plausibility cap on both callers. Verified before the
+	# it feeds the merge skill's plausibility cap. Verified before the
 	# fix; pinned here because the shape is invisible in a passing
 	# `[ "$n" = "0" ]` written the obvious way.
 	# THE INPUT MATTERS, and my first attempt at this test got it wrong:
@@ -702,94 +378,12 @@ Fixes #15'
 	}
 }
 
-@test "epic-completeness: the cap bounds the AUTHORITATIVE path too" {
-	# The cap sat inside the fallback branch, so GitHub's own answer — the
-	# path that normally runs — was entirely unbounded. Each id costs an
-	# issue lookup downstream, so "GitHub returned a lot" was as expensive
-	# as the malformed-body case the cap was written for, while looking
-	# covered.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-
-	# A plausible answer travels PAST the cap.
-	#
-	# ASSERTED ON THE STATUS, not merely on the absence of a word: checking
-	# only that `$output` lacks "implausible" passes whenever the gate
-	# refuses for ANY other reason, so a cap regression with different
-	# wording would stay green. That is the same shape as the three other
-	# vacuous tests this branch has already produced.
-	#
-	# And the mechanism is stated correctly here: the stub answers
-	# `gh issue view` from its catch-all `*) exit 0` arm and prints nothing,
-	# so no id resolves to an epic, every one is skipped, and the function
-	# returns 0. It does NOT die downstream — an earlier comment said it
-	# did, which would have made this assertion wrong in the other
-	# direction.
-	local few
-	few=$(printf '%s\n' 1 2 3)
-	ECC_CLOSING_FAIL=0 ECC_CLOSING="$few" run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 0 ] || {
-		echo "three closing references did not pass the cap (rc $status): $output"
-		return 1
-	}
-	case "$output" in
-	*implausible*)
-		echo "three closing references were rejected as implausible: $output"
-		return 1
-		;;
-	esac
-
-	# An implausible one is refused BEFORE any lookup.
-	local many i=1
-	many=""
-	while [ "$i" -le 60 ]; do
-		many="$many$i"$'\n'
-		i=$((i + 1))
-	done
-	ECC_CLOSING_FAIL=0 ECC_CLOSING="$many" run bash -c "source '$root/epic-completeness-check.sh' && epic_completeness_check 123"
-	[ "$status" -eq 2 ] || {
-		echo "60 authoritative closing references were not capped (rc $status): $output"
-		return 1
-	}
-	case "$output" in
-	*implausible*) ;;
-	*)
-		echo "the cap did not name why it refused: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "epic-completeness: a NON-NUMERIC cap is rejected at the gate too" {
-	# The SAME requirement, on the OTHER caller, in the same change rather
-	# than after a reviewer names it. Applying a shared library's new
-	# requirement to only the file I happen to be editing is the mistake
-	# this branch made four times, and the fourth caused a real regression.
-	local root
-	_ecc_gh_stub
-	root=$(_ecc_fixture with-lib)
-	run bash -c "ISSUE_TRAILER_MAX=abc bash -c \"source '$root/epic-completeness-check.sh' && epic_completeness_check 123\""
-	[ "$status" -eq 2 ] || {
-		echo "a non-numeric cap was accepted (rc $status): $output"
-		return 1
-	}
-	case "$output" in
-	*unusable*) ;;
-	*)
-		echo "the refusal does not name the unusable library/config: $output"
-		return 1
-		;;
-	esac
-}
-
 # ---- issue_trailers_for_pr: issues closed in ANOTHER repository -----------
 #
 # closingIssuesReferences lists every issue the PR closes, in ANY repository:
-# `Closes other/repo#42` is a closing reference too. Both callers take this
-# function's output as issue numbers in THIS repository — the epic check runs
-# `gh issue view N --repo <this repo>`, the merge rollup runs
-# auto-close-parent.sh on N — so a bare 42 from another repo names a
+# `Closes other/repo#42` is a closing reference too. The merge skill takes
+# this function's output as issue numbers in THIS repository and runs
+# auto-close-parent.sh on each, so a bare 42 from another repo names a
 # different, unrelated local issue, and the rollup can close ITS parent epic.
 
 # A gh shim that answers `pr view` from a JSON fixture the way the real gh

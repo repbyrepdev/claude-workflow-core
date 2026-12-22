@@ -499,11 +499,7 @@ else
 		commit_body=""
 	fi
 
-	# Resolved relative to THIS script's location. _lib/epic-completeness-
-	# check.sh resolves the same library from ${BASH_SOURCE[0]} — a
-	# different mechanism for the same idea, and necessarily so: a file
-	# cannot source the resolver it is trying to locate. What matters is
-	# that neither carries a copy of the PATTERN.
+	# Resolved relative to THIS script's location.
 	closed_nums=""
 	rollup_state="ok"
 	pr_src="github"

@@ -183,7 +183,6 @@ reviews:
     - '!.claude/_lib/cmd-prefix-regex.sh'
     - '!.claude/_lib/cr-thread-state.sh'
     - '!.claude/_lib/dogfood-fingerprint.sh'
-    - '!.claude/_lib/epic-completeness-check.sh'
     - '!.claude/_lib/event-frontmatter.sh'
     - '!.claude/_lib/fd-lock.sh'
     - '!.claude/_lib/gh-issue-classify.sh'
