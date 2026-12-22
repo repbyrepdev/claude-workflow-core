@@ -67,16 +67,17 @@ EOF
 	[ "$(yq -r '.reviews.labeling_instructions[-1].label' "$TMP/target/.coderabbit.yaml")" = "area:coalesce" ]
 }
 
-@test "github-checks tool is pinned in the composed config (#2270/#2271)" {
+@test "github-checks is on in the composed config, with no key the schema rejects (#2270/#2271, #2714)" {
 	# Value-pin github-checks (pr-test-analyzer): without this, a future base.yaml
-	# edit that drops the tool (or changes the timeout) passes every byte/hash
-	# gate (they just re-record) — only this asserts the tool + value land in the
-	# composed config consumers inherit.
+	# edit that drops the tool passes every byte/hash gate (they just re-record) —
+	# only this asserts the tool lands in the composed config consumers inherit.
+	# CodeRabbit's schema gives github-checks `enabled` and nothing else: the
+	# timeout_ms this once pinned was a key it never read (#2714).
 	mkdir -p "$TMP/gc"
 	run bash "$SCRIPT" "$TMP/gc"
 	[ "$status" -eq 0 ]
 	[ "$(yq -r '.reviews.tools."github-checks".enabled' "$TMP/gc/.coderabbit.yaml")" = "true" ]
-	[ "$(yq -r '.reviews.tools."github-checks".timeout_ms' "$TMP/gc/.coderabbit.yaml")" -eq 120000 ]
+	[ "$(yq -r '.reviews.tools."github-checks" | keys | join(",")' "$TMP/gc/.coderabbit.yaml")" = "enabled" ]
 }
 
 @test "--dry-run previews 'would compose' and writes NOTHING (#234 r1)" {
