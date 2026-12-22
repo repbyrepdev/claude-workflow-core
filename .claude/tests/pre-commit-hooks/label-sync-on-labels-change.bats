@@ -49,6 +49,8 @@ teardown() {
 	cd "$R/docs"
 	run "$HOOK"
 	[ "$status" -eq 0 ]
+	[[ $output == *"=== labels.yml changed — running label-sync --dry-run ==="* ]] || return 1
+	[[ $output == *"stub sync --dry-run"* ]] || return 1
 	[ "$(cat "$CALLS")" = "--dry-run" ]
 }
 
@@ -58,6 +60,8 @@ teardown() {
 	cd "$R"
 	run "$HOOK"
 	[ "$status" -eq 0 ]
+	# Silent: no preview header, no replica output, no warning.
+	[ -z "$output" ]
 	[ ! -s "$CALLS" ]
 }
 
@@ -88,7 +92,12 @@ teardown() {
 }
 
 @test "pre-commit runs it only for .github/labels.yml, in the published and the dogfood definitions" {
-	command -v yq >/dev/null 2>&1 || skip "yq required (mikefarah/yq v4+)"
+	# A skip would pass the suite without checking the trigger, so a missing
+	# yq fails the test instead.
+	command -v yq >/dev/null 2>&1 || {
+		echo "yq (mikefarah/yq v4+) is required to check the hook's trigger: brew install yq" >&2
+		return 1
+	}
 	published=$(yq -r '.[] | select(.id == "label-sync-on-labels-change") | .files' "$PLUGIN/.pre-commit-hooks.yaml")
 	dogfood=$(yq -r '.repos[].hooks[] | select(.id == "label-sync-on-labels-change") | .files' "$PLUGIN/.pre-commit-config.yaml")
 	[ "$published" = '^\.github/labels\.yml$' ]
