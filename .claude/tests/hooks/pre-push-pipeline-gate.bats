@@ -195,6 +195,12 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	tested hooks/x.sh 100 pass x 3
 	gate
 	[ "$status" -eq 0 ]
+	# Two modern ones do not stand in for each other either.
+	tested hooks/x.sh 90 fail x 4
+	tested hooks/x.sh 80 pass x 5
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "failed last: scripts/test.sh --shell bash .claude/tests/x.bats (bash 4)"
 }
 
 @test "the failure of a suite that is gone does not count, and is no pass" {
@@ -379,11 +385,22 @@ install_copy() {
 	assert_output_contains "branch-review.sh did not load"
 }
 
-@test "a symlink that points at itself does not hang the push (#2252)" {
-	ln -s pre-push "$BATS_TEST_TMPDIR/pre-push"
-	run bash -c 'SOURCED_FOR_TEST=1 source "$1" 2>/dev/null; echo REACHED' _ "$BATS_TEST_TMPDIR/pre-push"
-	[ "$status" -eq 0 ]
-	assert_output_contains REACHED
+@test "links that lead back to themselves do not hang the push (#2252)" {
+	install_copy
+	ln -s ../../real/hooks/pre-push-pipeline-gate.sh "$BATS_TEST_TMPDIR/link/deeper/pre-push"
+	# A readlink that names the link itself, up to its 100th call: without an
+	# end of its own, the hook fails here and does not run for ever.
+	mkdir "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/readlink" <<-EOF
+		#!/bin/sh
+		echo x >>"$BATS_TEST_TMPDIR/hops"
+		[ "\$(wc -l <"$BATS_TEST_TMPDIR/hops")" -lt 100 ] && echo pre-push
+	EOF
+	chmod +x "$BATS_TEST_TMPDIR/bin/readlink"
+	PATH="$BATS_TEST_TMPDIR/bin:$PATH" gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "branch-review.sh did not load"
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/hops")" -eq 40 ]
 }
 
 @test "outside a work tree it refuses (#2263)" {

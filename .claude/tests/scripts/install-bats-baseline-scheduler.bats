@@ -67,8 +67,15 @@ _in_repo() { # runs the script with $WORK as the git toplevel
 		return 1
 	}
 	# And the report still points HERE — a rename would recreate the defect.
-	grep -q 'scripts/install-bats-baseline-scheduler\.sh' "$REPO_ROOT/hooks/session-start-report.sh" || {
-		echo "hooks/session-start-report.sh no longer names this script"
+	_stub_scheduler
+	printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/gh" # nothing here asks GitHub
+	chmod +x "$WORK/bin/gh"
+	printf '{"ts":"2099-01-01T00:00:00Z","status":"pass","baseline":false}\n' >"$RUN_LOG"
+	run env HOME="$FAKEHOME" PATH="$WORK/bin:$PATH" \
+		bash -c 'cd "$1" && bash "$2" </dev/null 2>/dev/null' _ "$WORK" "$REPO_ROOT/hooks/session-start-report.sh"
+	[ "$status" -eq 0 ]
+	[[ $output == *"No bats baseline run recorded yet"*"install via scripts/install-bats-baseline-scheduler.sh"* ]] || {
+		echo "the session report does not name this script: $output"
 		return 1
 	}
 }

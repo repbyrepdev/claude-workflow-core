@@ -105,7 +105,7 @@ CR_THREAD_IS_CR_AUTHORED_JQ='((((.comments.nodes // [])[0].author.login) // "") 
 # Minor** · **Functional Correctness** · **Quick win**", earlier
 # "_⚠️ Potential issue_ | _🟠 Major_"), and the next bold line is its title. A
 # comment without a severity word says "unknown", never a guess, so that a
-# reader treats it as one that may matter.
+# reader treats it as one that may matter. Its first line is text like the rest.
 #
 # Plain splitting, because a lazy regex over a body of several KB can end in
 # "match-stack limit over".
@@ -118,10 +118,11 @@ def cr_lines: (. // "") | gsub("\r"; "") | cr_cut("<!--"; "-->") | cr_cut("<deta
 	| split("\n") | map(gsub("^[ \t]+|[ \t]+$"; "")) | map(select(. != ""));
 def cr_finding: cr_lines as $l
 	| ([($l[0] // "") | capture("(?<![a-z])(?<s>critical|major|minor|trivial|nitpick|info)(?![a-z])"; "i").s | ascii_downcase][0] // "unknown") as $severity
-	| ([$l | to_entries[] | select(.key > 0) | {key} + (.value | capture("^\\*\\*(?<title>.+?)\\*\\*[ \t]*(?<rest>.*)$"))][0]
-	   // {key: 1, title: ($l[1] // $l[0] // ""), rest: ""}) as $t
+	| (if $severity == "unknown" then 0 else 1 end) as $from
+	| ([$l | to_entries[] | select(.key >= $from) | {key} + (.value | capture("^\\*\\*(?<title>.+?)\\*\\*[ \t]*(?<rest>.*)$"))][0]
+	   // {key: $from, title: ($l[$from] // $l[0] // ""), rest: ""}) as $t
 	| {severity: $severity, title: ($t.title | .[0:160]),
-	   text: ([$t.rest] + $l[$t.key + 1:] | map(select(. != "")) | join("\n") | .[0:900])};
+	   text: ($l[$from:$t.key] + [$t.rest] + $l[$t.key + 1:] | map(select(. != "")) | join("\n") | .[0:900])};
 '
 
 # Each reviewer's latest decision, from one array of GitHub's review records.

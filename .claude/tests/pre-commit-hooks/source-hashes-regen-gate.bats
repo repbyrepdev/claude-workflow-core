@@ -29,7 +29,7 @@ setup() {
 		# manifest + its one declared file exercise the .github byte-SSOT
 		# read/validate/hash path instead of the NOTE-and-skip branch.
 		mkdir -p skills/ship-pr-cycle .github
-		printf '#!/bin/bash\nexit 0\n' >skills/ship-pr-cycle/run.sh
+		printf '#!/bin/bash\nexit 0\n' | tee skills/ship-pr-cycle/SKILL.md >skills/ship-pr-cycle/run.sh
 		chmod +x skills/ship-pr-cycle/run.sh
 		printf 'PR template stub\n' >.github/pull_request_template.md
 		cat >scripts/bootstrap-manifest.yml <<'M'

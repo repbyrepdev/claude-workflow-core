@@ -20,7 +20,7 @@ setup() {
 # The text the session is given. $1 is the hook to run; the default is the
 # plugin's.
 report() {
-	run bash -c 'bash "$1" </dev/null 2>/dev/null | jq -r .hookSpecificOutput.additionalContext' _ "${1:-$HOOK}"
+	run bash -c 'set -o pipefail; bash "$1" </dev/null 2>/dev/null | jq -r .hookSpecificOutput.additionalContext' _ "${1:-$HOOK}"
 	[ "$status" -eq 0 ]
 	# It got as far as saying something, so silence about the branch means that.
 	assert_output_contains "Meta-learning status"

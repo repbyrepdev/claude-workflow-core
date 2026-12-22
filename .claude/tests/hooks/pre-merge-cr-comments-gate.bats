@@ -123,7 +123,7 @@ _gh_returns() {
 	# What to do next must be spelled out — a refusal that does not say it is
 	# how #2540 and #2635 stalled. A consumer has only the skill.
 	[[ $output == *"in one commit and push once"* ]] || return 1
-	[[ $output == *"bash $TEST_TMP/.claude/skills/ship-pr-cycle/run.sh pr status 42"* ]]
+	[[ $output == *"bash $TEST_TMP/.claude/skills/ship-pr-cycle/run.sh pr status 42"* ]] || return 1
 }
 
 @test "the command the refusal names is there: in the plugin the script itself" {
@@ -131,6 +131,7 @@ _gh_returns() {
 	mkdir -p "$TEST_TMP/.claude/scripts/cr"
 	touch "$TEST_TMP/.claude/scripts/cr/pr-review.sh"
 	run _run_gate "gh pr merge 42 --squash"
+	[ "$status" -eq 0 ]
 	[[ $output == *"bash $TEST_TMP/.claude/scripts/cr/pr-review.sh status 42"* ]] || return 1
 	local plugin
 	plugin=$(cd "$(dirname "$REAL_SCRIPT")/.." && pwd)

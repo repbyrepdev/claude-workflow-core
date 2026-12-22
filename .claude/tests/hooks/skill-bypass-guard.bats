@@ -208,6 +208,7 @@ _assert_allowed() {
 		"sudo -u me git push --no-verify" "nohup git push --no-verify &" "timeout 600 git push --no-verify" \
 		"caffeinate -i git push --no-verify" "eval git push --no-verify" "/usr/bin/git push --no-verify" \
 		'git push "--no-verify"' "git push --no-verif" "git push --no-veri origin x" 'git -C "$REPO" push --no-verify' \
+		'git push --no-$"verify"' "git push --no-\$'ver\\x69fy' origin x" "git \$'pus\\x68' --no-verify" \
 		'git push --no-"veri"fy' 'git push --no\-verify' "git -c core.'hooksPath'=/x push" "git p'ush' --no-verify" \
 		'git -C "$REPO" -c core.hooksPath=/dev/null push' "git -c 'core.hooksPath=/a b' push" \
 		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push" \
@@ -231,6 +232,8 @@ _assert_allowed() {
 	unset SKILL_WRAPPER
 	# The gate that asks the owner reads no comment, so this one asks nobody.
 	_assert_denied "git push --no-verify origin feat/x # GH_SKILL_BYPASS_SKIP=1" || return 1
+	# Nor does one in front of another command, where the lexer gives up.
+	_assert_denied ": GH_SKILL_BYPASS_SKIP=1; eval eval eval eval git push --no-verify" || return 1
 	_assert_allowed "GH_SKILL_BYPASS_SKIP=1 git push --no-verify origin feat/x" || return 1
 	_assert_allowed "cd /tmp && GH_SKILL_BYPASS_SKIP=1 git push --no-verify" || return 1
 	export GH_SKILL_BYPASS_SKIP=1
@@ -246,7 +249,10 @@ _assert_allowed() {
 	GUARD="$TEST_TMP/tree/hooks/skill-bypass-guard.sh"
 	_assert_denied "git push --no-verify origin x" || return 1
 	_assert_allowed "git push origin x" || return 1
-	_assert_allowed "GH_SKILL_BYPASS_SKIP=1 git push --no-verify origin x"
+	# Nobody can say what the skip stands in front of, so it has to be exported.
+	_assert_denied "GH_SKILL_BYPASS_SKIP=1 git push --no-verify origin x" || return 1
+	export GH_SKILL_BYPASS_SKIP=1
+	_assert_allowed "git push --no-verify origin x"
 }
 
 @test "any other push, and talk of one, is not this guard's business (#2717)" {
@@ -259,5 +265,6 @@ _assert_allowed() {
 	_assert_allowed 'gh pr comment 5 --body "Please never run git push --no-verify here."' || return 1
 	_assert_allowed "git push origin feat/x # not with --no-verify" || return 1
 	_assert_allowed $'cat >notes.md <<\'EOF\'\nDon\'t run git push --no-verify.\nEOF\ngit push origin feat/x' || return 1
+	_assert_allowed "printf \$'say\\tno-verify\\n' && git push origin feat/x" || return 1
 	_assert_allowed "git config --get core.hooksPath && git push origin feat/x"
 }

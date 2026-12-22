@@ -59,6 +59,7 @@ setup() {
 	[ "$BRANCH_REVIEW_FREE_LINES" -eq 100 ]
 	[ "$BRANCH_REVIEW_FREE_PERCENT" -eq 25 ]
 	run tr -s ' \n' ' ' <"$SKILL_MD"
+	[ "$status" -eq 0 ]
 	assert_output_contains "may gain 100 changed lines, or a quarter of what the review read"
 }
 

@@ -9,6 +9,7 @@ load ../branch-review-fixture
 setup() {
 	branch_review_setup
 	HOOK="$BATS_TEST_DIRNAME/../../../hooks/branch-review-record.sh"
+	RUN="$BATS_TEST_DIRNAME/../../../skills/ship-pr-cycle/run.sh"
 	TRANSCRIPT="$BATS_TEST_TMPDIR/agent-a1.jsonl"
 	# Waiting for a late transcript is tested by what happens meanwhile.
 	mkdir -p "$BATS_TEST_TMPDIR/bin"
@@ -20,7 +21,7 @@ setup() {
 # Ask for a review of HEAD, and start the reviewer's transcript with its prompt
 # and what Claude Code itself adds after it.
 ask() {
-	bash "$BATS_TEST_DIRNAME/../../../skills/ship-pr-cycle/run.sh" start >/dev/null
+	bash "$RUN" start >/dev/null
 	DIR=$(branch_review_dir . feat/b)
 	ID=$(jq -r .id "$DIR/request.json")
 	jq -nc --arg p "$(jq -r .prompt "$DIR/request.json")" '{type: "attachment"},
@@ -54,13 +55,22 @@ hands_back() {
 	echo '{"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}' >>"$TRANSCRIPT"
 }
 
+# From now on, the <n>th wait is when the lines of <file> reach the transcript.
+arrives() {
+	cat >"$BATS_TEST_TMPDIR/bin/sleep" <<-EOF
+		#!/bin/sh
+		echo x >>"$BATS_TEST_TMPDIR/waits"
+		[ "\$(wc -l <"$BATS_TEST_TMPDIR/waits")" -ne $1 ] || cat "$2" >>"$TRANSCRIPT"
+	EOF
+}
+
 findings() {
 	jq -r '.findings[] | "\(.n) \(.level) \(.path):\(.line) \(.state) \(.text)"' "$DIR/record.json"
 }
 
 @test "a report becomes the record, and the review's lines become the ones seen" {
 	ask
-	cp "$DIR/request.patch" "$BATS_TEST_TMPDIR/asked"
+	cp "$DIR/request.$ID.patch" "$BATS_TEST_TMPDIR/asked"
 	echo 'an earlier report was cut off' >"$DIR/not-recorded"
 	record "BRANCH-REVIEW $ID
 b.sh:3 - [BLOCKER] It breaks when run twice.
@@ -115,15 +125,19 @@ FINDINGS: 1"
 FINDINGS: 0"
 	tail -1 "$TRANSCRIPT" >"$BATS_TEST_TMPDIR/late"
 	sed -i.bak '$d' "$TRANSCRIPT"
-	# The third wait is when the line arrives.
-	cat >"$BATS_TEST_TMPDIR/bin/sleep" <<-EOF
-		#!/bin/sh
-		echo x >>"$BATS_TEST_TMPDIR/waits"
-		[ "\$(wc -l <"$BATS_TEST_TMPDIR/waits")" -ne 3 ] || cat "$BATS_TEST_TMPDIR/late" >>"$TRANSCRIPT"
-	EOF
+	arrives 3 "$BATS_TEST_TMPDIR/late"
 	record ""
 	[ -e "$DIR/record.json" ]
 	[ "$(wc -l <"$BATS_TEST_TMPDIR/waits")" -eq 3 ]
+
+	# Its first lines, which say what the reviewer was told, can be late too.
+	rm "$DIR/record.json" "$BATS_TEST_TMPDIR/waits"
+	ask
+	mv "$TRANSCRIPT" "$BATS_TEST_TMPDIR/late"
+	arrives 2 "$BATS_TEST_TMPDIR/late"
+	record "BRANCH-REVIEW $ID
+FINDINGS: 0"
+	[ -e "$DIR/record.json" ]
 }
 
 @test "a second review adds to the first and keeps what was settled" {
@@ -138,6 +152,7 @@ FINDINGS: 1"
 2 blocker c.sh:5 open new" ]
 	[ "$(jq -r '.head' "$DIR/record.json")" = "$(git rev-parse HEAD)" ]
 	run branch_review_check . feat/b HEAD
+	[ "$status" -eq 1 ]
 	assert_output_contains "2  c.sh:5  new"
 	assert_output_lacks "old"
 }
@@ -235,17 +250,13 @@ FINDINGS: 1"
 	# The new one reaches the transcript on the second wait.
 	jq -nc --arg t "BRANCH-REVIEW $ID
 FINDINGS: 0" '{type: "assistant", message: {content: [{type: "tool_use", input: {message: $t}}]}}' >"$BATS_TEST_TMPDIR/late"
-	cat >"$BATS_TEST_TMPDIR/bin/sleep" <<-EOF
-		#!/bin/sh
-		echo x >>"$BATS_TEST_TMPDIR/waits"
-		[ "\$(wc -l <"$BATS_TEST_TMPDIR/waits")" -ne 2 ] || cat "$BATS_TEST_TMPDIR/late" >>"$TRANSCRIPT"
-	EOF
+	arrives 2 "$BATS_TEST_TMPDIR/late"
 	record ""
 	[ -z "$DECISION" ]
 	[ -e "$DIR/record.json" ]
 }
 
-@test "a missing count, a wrong count and a line that is no finding are named" {
+@test "a missing count, a wrong count, a line that is no finding and one below the count are named" {
 	local case
 	ask
 	for case in \
@@ -253,7 +264,9 @@ FINDINGS: 0" '{type: "assistant", message: {content: [{type: "tool_use", input: 
 		"b.sh:3 - [BLOCKER] one
 FINDINGS: 3|says FINDINGS: 3, and 1 of its lines" \
 		"[BLOCKER] without a place
-FINDINGS: 1|says FINDINGS: 1, and 0 of its lines"; do
+FINDINGS: 1|says FINDINGS: 1, and 0 of its lines" \
+		"FINDINGS: 0
+b.sh:3 - [BLOCKER] one|says FINDINGS: 0, and 1 of its lines"; do
 		rm -f "$DIR"/rejected.*
 		record "BRANCH-REVIEW $ID
 ${case%|*}"
@@ -320,6 +333,7 @@ FINDINGS: 0"
 FINDINGS: 0" '{"agent_type": "fork"}'
 	[ ! -e "$DIR/record.json" ]
 	run branch_review_check . feat/b HEAD
+	[ "$status" -eq 1 ]
 	assert_output_contains "not recorded: it is from a fork"
 }
 
@@ -338,11 +352,45 @@ FINDINGS: 0"
 	[ -e "$DIR/request.json" ]
 }
 
-@test "without a transcript, the report itself says whose it is" {
-	ask
-	record "BRANCH-REVIEW $ID
-FINDINGS: 0" '{"agent_transcript_path": ""}'
-	[ -e "$DIR/record.json" ]
+@test "a start that runs while a report is being recorded gets no credit from it" {
+	local during real
+	# Two programs that the hook runs in between: before it looks for the patch,
+	# and after. The first call of each is when somebody commits and starts anew.
+	for during in tail date; do
+		ask
+		hands_back "BRANCH-REVIEW $ID
+FINDINGS: 0"
+		real=$(command -v "$during")
+		cat >"$BATS_TEST_TMPDIR/bin/$during" <<-EOF
+			#!/bin/sh
+			[ -e "$BATS_TEST_TMPDIR/$during" ] || {
+				touch "$BATS_TEST_TMPDIR/$during"
+				cd "$RB_REPO" && git commit -q --allow-empty -m new && bash "$RUN" start >/dev/null
+			}
+			exec "$real" "\$@"
+		EOF
+		chmod +x "$BATS_TEST_TMPDIR/bin/$during"
+		record ""
+		rm "$BATS_TEST_TMPDIR/bin/$during"
+		# The new request waits for its own reviewer.
+		[ "$(jq -r .head "$DIR/request.json")" = "$(git rev-parse HEAD)" ]
+		run branch_review_check . feat/b HEAD
+		[ "$status" -ne 0 ]
+		assert_output_lacks "is reviewed"
+	done
+}
+
+@test "a reviewer whose transcript cannot be read is not recorded: nobody knows what it was told" {
+	local more
+	for more in '{"agent_transcript_path": ""}' '{"agent_transcript_path": "/nonexistent/x.jsonl"}'; do
+		ask
+		record "BRANCH-REVIEW $ID
+FINDINGS: 0" "$more"
+		[ ! -e "$DIR/record.json" ]
+		run branch_review_check . feat/b HEAD
+		[ "$status" -eq 1 ]
+		assert_output_contains "not recorded: the transcript of its reviewer could not be read"
+	done
 }
 
 @test "nothing asked for, another event, or no input: it does nothing" {

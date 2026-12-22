@@ -164,6 +164,8 @@ _two_threads() {
 		return 1
 		;;
 	esac
+	# By a path that works from any directory.
+	[ -x "$(grep -oE '/[^ ]*/resolve-stranded\.sh' <<<"$output")" ]
 }
 
 @test "--count reports UNADDRESSED only, not total unresolved" {
@@ -194,6 +196,8 @@ _calls() { grep -c -- "$1" "$GH_CALLS" || true; }
 	_stub_gh "$(_two_threads)"
 	_run_tr 7 --thread T_un --class rejected-by-design --body "why it stays" --keep-open
 	[ "$status" -eq 0 ]
+	assert_output_contains "replied to thread (rejected-by-design)"
+	assert_output_lacks "closed thread"
 	[ "$(_calls addPullRequestReviewThreadReply)" = "1" ]
 	[ "$(_calls resolveReviewThread)" = "0" ]
 }
@@ -251,8 +255,10 @@ _calls() { grep -c -- "$1" "$GH_CALLS" || true; }
 	[ "$status" -ne 0 ]
 	assert_output_contains "T_none is not an open CodeRabbit thread on PR #7"
 	_run_tr 7 --thread T_done --class false-positive --body "x"
+	[ "$status" -ne 0 ]
 	assert_output_contains "T_done is not an open CodeRabbit thread"
 	_run_tr 7 --thread T_person --class false-positive --body "x"
+	[ "$status" -ne 0 ]
 	assert_output_contains "T_person is not an open CodeRabbit thread"
 	[ "$(_calls 'addPullRequestReviewThreadReply\|resolveReviewThread')" = "0" ]
 }

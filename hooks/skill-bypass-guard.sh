@@ -143,15 +143,19 @@ fi
 _sbg_unseen_push() {
 	local plain="" runs="" run="" sep=$'\035'
 	# Nearly every command ends here, before the lexer. Quotes and backslashes
-	# can split a word, so the second look goes without them.
-	case "$CMD" in *p*u*s*h*) ;; *) return 1 ;; esac
-	plain=$(printf '%s' "$CMD" | tr -d "\"'\\\\\n" | tr '[:upper:]' '[:lower:]')
-	case "$plain" in *push*) ;; *) return 1 ;; esac
-	case "$plain" in *--no-veri* | *core.hookspath*) ;; *) return 1 ;; esac
+	# can split a word, so the second look goes without them. Text in $'...' can
+	# be written in codes, which only the lexer reads.
+	case "$CMD" in
+	*"\$'"*) ;;
+	*)
+		case "$CMD" in *p*u*s*h*) ;; *) return 1 ;; esac
+		plain=$(printf '%s' "$CMD" | tr -d "\"'\\\\\n\$" | tr '[:upper:]' '[:lower:]')
+		case "$plain" in *push*) ;; *) return 1 ;; esac
+		case "$plain" in *--no-veri* | *core.hookspath*) ;; *) return 1 ;; esac
+		;;
+	esac
+	# Without words to read, a skip in the text may be in front of anything.
 	if ! declare -F shell_runs >/dev/null 2>&1 || ! runs=$(printf '%s' "$CMD" | shell_runs git); then
-		if grep -qE '(^|[[:space:]])GH_SKILL_BYPASS_SKIP=1([[:space:]]|$)' <<<"$CMD"; then
-			return 1
-		fi
 		return 0
 	fi
 	while IFS= read -r run; do

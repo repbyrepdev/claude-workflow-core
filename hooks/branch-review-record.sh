@@ -13,7 +13,8 @@ set -uo pipefail
 # WHICH SUBAGENT. The one whose prompt carries the "(review ID)" of a review
 # that `ship-pr-cycle start` asked for. Its report counts only when that prompt
 # is all it was told: a reviewer that hears what the session believes tends to
-# agree. So a fork's report, which starts from all of it, does not count either.
+# agree. So a fork's report, which starts from all of it, does not count either,
+# nor does one whose prompt cannot be read.
 #
 # WHERE THE REPORT IS. In last_assistant_message, or, where the subagent
 # hands its report back through a tool call, in that call's `message` in the
@@ -52,16 +53,23 @@ last=$(field last_assistant_message)
 # reads later arrives as tool results, which are not text blocks. A fork's
 # transcript starts with the session's own messages.
 prompt=""
-if [ "$agent_type" != "fork" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; then
-	prompt=$(head -n 40 "$transcript" | jq -nrR '
-		first(inputs | fromjson? | select(.type == "user") | .message.content
-			| if type == "string" then . else map(.text? // empty) | join("\n") end)
-	' 2>/dev/null)
+if [ "$agent_type" != "fork" ] && [ -n "$transcript" ]; then
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		prompt=$(head -n 40 "$transcript" 2>/dev/null | jq -nrR '
+			first(inputs | fromjson? | select(.type == "user") | .message.content
+				| if type == "string" then . else map(.text? // empty) | join("\n") end)
+		' 2>/dev/null)
+		[ -z "$prompt" ] || break
+		sleep 0.5
+	done
 fi
 
-dir="" id=""
+# The request is read once, here. A `start` that runs meanwhile puts another one
+# in its place, for a commit that this reviewer was not given.
+dir="" id="" asked=""
 for request in "${requests[@]}"; do
-	id=$(jq -r '.id // empty' "$request" 2>/dev/null)
+	asked=$(cat "$request" 2>/dev/null)
+	id=$(jq -r '.id // empty' <<<"$asked" 2>/dev/null)
 	[ -n "$id" ] || continue
 	case "${prompt:-$last}" in
 	*"(review $id)"*) [ -z "$prompt" ] || dir=${request%/*} ;;
@@ -79,7 +87,11 @@ if [ "$agent_type" = "fork" ]; then
 	not_recorded "it is from a fork, which knows all that the session knows"
 	exit 0
 fi
-if [ -n "$prompt" ] && [ "$prompt" != "$(jq -r '.prompt // empty' "$dir/request.json")" ]; then
+if [ -z "$prompt" ]; then
+	not_recorded "the transcript of its reviewer could not be read, so nobody knows what it was told"
+	exit 0
+fi
+if [ "$prompt" != "$(jq -r '.prompt // empty' <<<"$asked")" ]; then
 	not_recorded "its reviewer was told more than the prompt that start printed"
 	exit 0
 fi
@@ -110,7 +122,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 
 # One finding per line. A line that follows one belongs to it, so a claim that
-# was wrapped keeps its end. The count must match, or a line was not read.
+# was wrapped keeps its end. The count must match, or a line was not read: a
+# finding below the count is counted too.
 # Prints {"found": [...]}, or {"why": "..."} for a report that cannot be read.
 parsed=$(jq -cRs --arg id "$id" '
 	def bare: gsub("^[\\s>*-]+|\\s+$"; "");
@@ -119,9 +132,9 @@ parsed=$(jq -cRs --arg id "$id" '
 	| (map(contains("BRANCH-REVIEW " + $id)) | rindex(true)) as $at
 	| if $at == null then {why: "its first line, \"BRANCH-REVIEW \($id)\", is missing"} else
 		reduce .[$at + 1:][] as $l ({found: [], count: null};
-			if .count != null then .
+			if ($l | test($finding)) then .found += [$l | capture($finding)]
+			elif .count != null then .
 			elif ($l | test("^\\W*FINDINGS:\\W*[0-9]+")) then .count = ($l | capture("FINDINGS:\\W*(?<n>[0-9]+)").n | tonumber)
-			elif ($l | test($finding)) then .found += [$l | capture($finding)]
 			elif (.found | length) > 0 and ($l | test("\\S")) then .found[-1].text += " " + ($l | bare)
 			else . end)
 		| (.found | length) as $n
@@ -145,22 +158,28 @@ if [ -n "$why" ]; then
 	exit 0
 fi
 
+patch="$dir/request.$id.patch"
+if [ ! -e "$patch" ]; then
+	echo "branch-review-record: review $id has been asked for again meanwhile, so its report is not recorded."
+	exit 0
+fi
+
 # The record goes in before seen.patch. If the second move fails, the check
 # finds no seen.patch, or one without the new lines, and refuses. The other
 # way round it could pass a branch whose findings were lost.
 earlier='{"reviews": [], "findings": []}'
 [ ! -e "$dir/record.json" ] || earlier=$(cat "$dir/record.json")
-if jq -n --argjson earlier "$earlier" --argjson parsed "$parsed" --slurpfile request "$dir/request.json" \
+if jq -n --argjson earlier "$earlier" --argjson parsed "$parsed" --argjson r "$asked" \
 	--arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg agent "$agent_id" --arg type "$agent_type" '
-	$request[0] as $r
-	| ([$earlier.findings[].n] | max // 0) as $last
+	([$earlier.findings[].n] | max // 0) as $last
 	| {branch: $r.branch, base: $r.base, head: $r.head, room: $r.room,
 		reviews: ($earlier.reviews + [{id: $r.id, at: $at, base: $r.base, head: $r.head, agent_id: $agent, agent_type: $type}]),
 		findings: ($earlier.findings + [$parsed.found | to_entries[] | {n: ($last + .key + 1)} + .value + {state: "open", evidence: null, review: $r.id}])}
 ' >"$dir/record.json.tmp" &&
 	mv -f "$dir/record.json.tmp" "$dir/record.json" &&
-	mv -f "$dir/request.patch" "$dir/seen.patch"; then
-	rm -f "$dir/request.json" "$dir/not-recorded" "$dir"/rejected.*
+	mv -f "$patch" "$dir/seen.patch"; then
+	[ "$(jq -r .id "$dir/request.json" 2>/dev/null)" != "$id" ] || rm -f "$dir/request.json"
+	rm -f "$dir/not-recorded" "$dir"/rejected.*
 	echo "branch-review-record: review $id recorded: $(jq -r '"blockers: \([.found[] | select(.level == "blocker")] | length), notes: \([.found[] | select(.level == "note")] | length)"' <<<"$parsed")"
 else
 	rm -f "$dir/record.json.tmp"

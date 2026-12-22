@@ -14,6 +14,12 @@ check() {
 	run branch_review_check . feat/b HEAD
 }
 
+# The changed lines of the files that need a review.
+lines() {
+	run branch_review_patch . origin/main HEAD "$(branch_review_files . origin/main HEAD)"
+	[ "$status" -eq 0 ]
+}
+
 # --- what the check answers ---------------------------------------------
 
 @test "a branch nobody reviewed may not be pushed" {
@@ -72,10 +78,11 @@ check() {
 		{"n": 2, "level": "note", "path": "b.sh", "line": 4, "text": "odd", "state": "open"}]'
 	check
 	[ "$status" -eq 0 ]
+	assert_output_contains "no blocker is open"
 }
 
 @test "a damaged record cannot be told apart from a bad one, so it refuses" {
-	local dir
+	local dir change
 	branch_review_reviewed
 	dir=$(branch_review_dir . feat/b)
 	cp "$dir/record.json" "$BATS_TEST_TMPDIR/good"
@@ -85,13 +92,19 @@ check() {
 	[ "$status" -eq 2 ]
 	assert_output_contains "damaged"
 
-	echo '{"room": 100}' >"$dir/record.json" # no findings is not "none"
-	check
-	[ "$status" -eq 2 ]
-
-	echo '{"findings": []}' >"$dir/record.json"
-	check
-	[ "$status" -eq 2 ]
+	# No findings is not "none", and a level or a state that nobody knows could
+	# be an open blocker.
+	for change in 'del(.findings)' '.findings = [1]' '.findings = [{level: "blocker", state: "opened"}]' \
+		'.findings = [{level: "BLOCKER", state: "open"}]' 'del(.head)' '.head = "HEAD"' \
+		'del(.room)' '.room = 0.5' '.room = -1' '.room = "100"'; do
+		jq "$change" "$BATS_TEST_TMPDIR/good" >"$dir/record.json"
+		check
+		[ "$status" -eq 2 ] || {
+			echo "not refused: $change"
+			return 1
+		}
+		assert_output_contains "is damaged"
+	done
 
 	cp "$BATS_TEST_TMPDIR/good" "$dir/record.json"
 	rm "$dir/seen.patch"
@@ -197,6 +210,7 @@ check() {
 	branch_review_commit
 	branch_review_reviewed
 	check
+	[ "$status" -eq 0 ]
 	assert_output_contains "0 of 260 allowed" # 40 lines of b.sh, 1000 of big.sh
 }
 
@@ -205,6 +219,7 @@ check() {
 	printf 'echo 1\necho 1\n' >c.sh
 	branch_review_commit
 	check
+	[ "$status" -eq 0 ]
 	assert_output_contains "new since: 2 of"
 }
 
@@ -236,6 +251,7 @@ check() {
 	echo 'echo old' >kept.sh
 	branch_review_commit
 	check
+	[ "$status" -eq 0 ]
 	assert_output_contains "new since: 1 of"
 }
 
@@ -262,11 +278,12 @@ check() {
 	} >b.sh
 	branch_review_commit
 	check
+	[ "$status" -eq 0 ]
 	assert_output_contains "new since: 1 of"
 }
 
 @test "a diff that git cannot make is a failure, not an empty change" {
-	run branch_review_patch . 0123456789012345678901234567890123456789 HEAD
+	run branch_review_patch . 0123456789012345678901234567890123456789 HEAD b.sh
 	[ "$status" -ne 0 ]
 }
 
@@ -284,6 +301,25 @@ check() {
 	yes '' | head -200 >blank.sh
 	mkdir docs
 	seq 1 200 >docs/guide.md
+	branch_review_commit
+	check
+	[ "$status" -eq 0 ]
+	assert_output_contains "new since: 0 of"
+}
+
+@test "nobody read an exempt file, so its lines vouch for nothing and use up nothing" {
+	mkdir docs
+	seq 1 150 | sed 's/^/echo doc /' >docs/guide.md
+	branch_review_commit
+	branch_review_reviewed
+	cp docs/guide.md c.sh
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "new since: 150, and 100"
+	# b.sh was read, also when a document in front of it quotes all of it.
+	git rm -q c.sh
+	cp b.sh README.md
 	branch_review_commit
 	check
 	[ "$status" -eq 0 ]
@@ -308,14 +344,19 @@ check() {
 
 @test "agent instructions need a review, though they are Markdown" {
 	git rm -q b.sh
-	mkdir -p skills/x
+	mkdir -p skills/x docs/y
 	echo x >CLAUDE.md
 	echo x >AGENTS.md
 	echo x >skills/x/SKILL.md
+	echo x >docs/AGENTS.md
+	echo x >docs/y/CLAUDE.md
 	branch_review_commit rules
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = "AGENTS.md
 CLAUDE.md
+docs/AGENTS.md
+docs/y/CLAUDE.md
 skills/x/SKILL.md" ]
 }
 
@@ -329,6 +370,7 @@ skills/x/SKILL.md" ]
 	git mv hooks/gate.sh docs/gate.md
 	branch_review_commit
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = "hooks/gate.sh" ]
 	git reset -q --hard origin/main
 	echo x >c.sh
@@ -347,21 +389,25 @@ skills/x/SKILL.md" ]
 	echo x >.coderabbit.yaml
 	branch_review_commit
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = ".coderabbit.yaml" ]
 	echo x >.coderabbit.base.yaml
 	branch_review_commit
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = ".coderabbit.base.yaml" ]
 }
 
 @test "a consumer's byte copy of a pinned plugin file is exempt, an edited one is not" {
 	branch_review_consumer
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = ".pre-commit-config.yaml
 b.sh" ]
 	echo 'echo changed here' >>.claude/hooks/x.sh
 	branch_review_commit
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	assert_output_contains ".claude/hooks/x.sh"
 }
 
@@ -369,6 +415,7 @@ b.sh" ]
 	branch_review_consumer
 	rm -r "$HOME/.claude/plugins"
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	assert_output_contains ".claude/hooks/x.sh"
 }
 
@@ -377,7 +424,7 @@ b.sh" ]
 @test "lines that look like diff headers are taken for lines" {
 	printf '%s\n' '+++ b/evil.sh' '--- a/evil.sh' '@@ -1 +1 @@' 'last' >c.sh
 	branch_review_commit
-	run branch_review_patch . origin/main HEAD
+	lines
 	assert_output_contains "c.sh	++++ b/evil.sh"
 	assert_output_contains "c.sh	+--- a/evil.sh"
 	assert_output_contains "c.sh	+@@ -1 +1 @@"
@@ -392,7 +439,7 @@ b.sh" ]
 	git fetch -q origin
 	echo new >c.sh
 	branch_review_commit
-	run branch_review_patch . origin/main HEAD
+	lines
 	[ "$output" = "c.sh	--- a/evil.sh
 c.sh	+new" ]
 }
@@ -406,11 +453,12 @@ c.sh	+new" ]
 	git rm -q gone.sh
 	git mv keep.sh "kept here.sh"
 	branch_review_commit
-	run branch_review_patch . origin/main HEAD
+	lines
 	[ "$output" = "gone.sh	-gone
 keep.sh	-keep
 kept here.sh	+keep" ]
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	[ "$output" = "gone.sh
 keep.sh
 kept here.sh" ]
@@ -423,7 +471,7 @@ kept here.sh" ]
 	check
 	[ "$status" -eq 0 ]
 	assert_output_contains "new since: 0 of"
-	run branch_review_patch . origin/main HEAD
+	lines
 	[ "$(printf '%s\n' "$output" | LC_ALL=C grep -c '^c\.sh')" -eq 2 ]
 }
 
@@ -434,7 +482,7 @@ kept here.sh" ]
 	git fetch -q origin
 	printf 'one\nthree\nfour\n' >c.sh
 	branch_review_commit
-	run branch_review_patch . origin/main HEAD
+	lines
 	[ "$output" = "c.sh	-two
 c.sh	+three
 c.sh	+four" ]
@@ -444,17 +492,18 @@ c.sh	+four" ]
 	echo x >'odd"name.sh'
 	branch_review_commit
 	run branch_review_files . origin/main HEAD
+	[ "$status" -eq 0 ]
 	assert_output_contains 'odd\"name.sh'
 	assert_output_lacks '"odd'
-	run branch_review_patch . origin/main HEAD
+	lines
 	assert_output_contains 'odd\"name.sh	+x'
 }
 
 @test "a user's diff settings change nothing" {
-	local plain
+	local plain files=$'base.txt\nmoved.txt'
 	git mv base.txt moved.txt
 	branch_review_commit
-	plain=$(branch_review_patch . origin/main HEAD && branch_review_names . origin/main HEAD)
+	plain=$(branch_review_patch . origin/main HEAD "$files" && branch_review_names . origin/main HEAD)
 	git config diff.renames copies
 	git config diff.noprefix true
 	git config diff.mnemonicPrefix true
@@ -462,7 +511,7 @@ c.sh	+four" ]
 	git config diff.interHunkContext 9
 	git config color.diff always
 	git config diff.external false
-	[ "$(branch_review_patch . origin/main HEAD && branch_review_names . origin/main HEAD)" = "$plain" ]
+	[ "$(branch_review_patch . origin/main HEAD "$files" && branch_review_names . origin/main HEAD)" = "$plain" ]
 }
 
 # --- where the record is ------------------------------------------------

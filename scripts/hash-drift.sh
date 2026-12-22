@@ -305,6 +305,10 @@ if [ "$MODE" = "generate" ]; then
 		fi
 		if [ -f skills/ship-pr-cycle/SKILL.md ]; then
 			_emit_hashed_entry skills/ship-pr-cycle/SKILL.md
+		elif [ -f .claude-plugin/plugin.json ]; then
+			echo "hash-drift: skills/ship-pr-cycle/SKILL.md missing in plugin — refusing a coverage hole (#2717)" >&2
+			rm -f "$tmp" "$entries_tmp"
+			exit 2
 		fi
 		# .github byte-SSOT files (manifest `hashed: true`), validated above.
 		# Iterate the materialized list; emit alongside hooks/_lib so the

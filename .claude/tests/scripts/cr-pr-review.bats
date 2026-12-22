@@ -47,7 +47,10 @@ setup() {
 			jq '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: .threads}}}}}' "$scene"
 			;;
 		*"/pulls/7/reviews"*) jq .reviews "$scene" ;;
-		*"/check-runs"*) jq '{check_runs: .runs}' "$scene" ;;
+		# Two pages, the second one only for who asks for all of them.
+		"api --paginate "*"/check-runs"*) jq '{check_runs: .runs[:1]}, {check_runs: .runs[1:]}' "$scene" ;;
+		*"/check-runs"*) jq '{check_runs: .runs[:1]}' "$scene" ;;
+		*"/status?"*) jq '{statuses}' "$scene" ;;
 		*"/issues/7/comments"*)
 			touch "$SCENES/posted"
 			jq --slurpfile posted "$SCENES/posted" '.comments + $posted' "$scene"
@@ -95,7 +98,7 @@ _scene() {
 			originalLine: 12, comments: {nodes: [{author: {login: "coderabbitai"},
 				body: "**<picture><img alt=\"\($severity)\"></picture> \($severity)** · **Functional Correctness**\n\n**\($title)**\n\nThe reason."}]}};
 		{pr: {merged: false, state: "open", mergeable: true, head: {sha: $head}}, down: false,
-		 reviews: [], runs: [cr({})], comments: [], threads: []} | '"$1" >"$SCENES/$N.json"
+		 reviews: [], runs: [cr({})], statuses: [], comments: [], threads: []} | '"$1" >"$SCENES/$N.json"
 }
 
 # $1 = jq on the first scene that gives a time → the clock time it is printed as.
@@ -224,6 +227,7 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	_play
 	_scene '.runs = [limited(60)] | .comments = [note("Please wait **11 minutes and 47 seconds** before requesting another review."; 600)]'
 	run "$CMD" status 7
+	[ "$status" -eq 3 ]
 	assert_output_contains "The next can start at $(_clock '.comments[0].updated_at | fromdate + 11 * 60 + 47 + 15')."
 }
 
@@ -261,12 +265,28 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 		| .runs += [run("pr-lint"; {id: 12}), run("pr-lint"; {id: 11, conclusion: "failure"})]'
 	run "$CMD" status 7
 	[ "$status" -eq 0 ]
+	assert_output_lacks "Check failed"
 	# And the other way around.
 	_play
 	_scene '.reviews = [review("APPROVED"; $head; 60)]
 		| .runs += [run("pr-lint"; {id: 11}), run("pr-lint"; {id: 12, conclusion: "failure"})]'
 	run "$CMD" status 7
 	[ "$status" -eq 1 ]
+	assert_output_contains "Check failed: pr-lint"
+}
+
+@test "a commit status counts like a check, but for CodeRabbit's own" {
+	local state
+	for state in '1|Check failed: scan (error)|{context: "scan", state: "error"}' \
+		'3|Still running: scan.|{context: "scan", state: "pending"}' \
+		'0|nothing is open|{context: "scan", state: "success"}, {context: "CodeRabbit", state: "failure"}'; do
+		_play
+		_scene '.reviews = [review("APPROVED"; $head; 60)] | .statuses = ['"${state#*|*|}]"
+		run "$CMD" status 7
+		[ "$status" -eq "${state%%|*}" ]
+		state=${state#*|}
+		assert_output_contains "${state%%|*}"
+	done
 }
 
 @test "a check still running holds back the merge" {
@@ -394,13 +414,16 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 }
 
 @test "status never writes, whatever the state" {
-	for state in '.runs = [cr({conclusion: "skipped", output: {title: "Review paused", summary: ""}})]' \
-		'.runs = [limited(9000)] | .threads = [thread("T1"; "Major"; "x")]' \
-		'.reviews = [review("CHANGES_REQUESTED"; $head; 60)] | .threads = [thread("T1"; "Minor"; "x")]'; do
+	local state
+	for state in '3|paused its reviews|.runs = [cr({conclusion: "skipped", output: {title: "Review paused", summary: ""}})]' \
+		'3|no review left|.runs = [limited(9000)] | .threads = [thread("T1"; "Major"; "x")]' \
+		'1|asked for changes|.reviews = [review("CHANGES_REQUESTED"; $head; 60)] | .threads = [thread("T1"; "Minor"; "x")]'; do
 		_play
-		_scene "$state"
+		_scene "${state#*|*|}"
 		run "$CMD" status 7
-		[ "$status" -ne 2 ]
+		[ "$status" -eq "${state%%|*}" ]
+		state=${state#*|}
+		assert_output_contains "${state%%|*}"
 		[ "$(grep -c 'pr comment\|mutation' "$SCENES/calls" || true)" = "0" ]
 	done
 }
@@ -563,5 +586,13 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	run "$CMD" wait 7 --timeout 3
 	[ "$status" -eq 3 ]
 	assert_output_contains "Not done after 3 minutes"
-	[ "$(wc -l <"$SCENES/slept" | tr -d ' ')" = "3" ]
+	[ "$(tr '\n' ' ' <"$SCENES/slept")" = "60 60 60 " ]
+	# The last pause is only as long as what is left.
+	_play
+	_scene '.runs = [cr({completed_at: ago(5)})]'
+	_scene '.runs = [cr({status: "in_progress", conclusion: null, completed_at: null})]'
+	run "$CMD" wait 7 --timeout 1
+	[ "$status" -eq 3 ]
+	assert_output_contains "Not done after 1 minutes"
+	[ "$(tr '\n' ' ' <"$SCENES/slept")" = "30 30 " ]
 }

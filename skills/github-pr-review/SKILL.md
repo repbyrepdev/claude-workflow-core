@@ -141,7 +141,9 @@ gh api repos/$REPO/pulls/$PR/comments \
 ```
 
 A CodeRabbit thread is answered and closed in one call with
-`scripts/cr/thread-reply.sh PR --thread ID --class CLASS --body TEXT`.
+`scripts/cr/thread-reply.sh PR --thread ID --class CLASS --body TEXT`. `ID` is
+the thread's own, which `scripts/cr/thread-reply.sh PR --list` prints, not the
+comment ID above.
 
 #### Non-inline comments (CodeRabbit review body)
 

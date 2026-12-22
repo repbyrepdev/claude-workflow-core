@@ -46,9 +46,9 @@ branch_review_reviewed() {
 	base=$(branch_review_base . HEAD) || return 1
 	files=$(branch_review_files . "$base" HEAD) || return 1
 	mkdir -p "$dir"
-	branch_review_patch . "$base" HEAD >"$dir/seen.patch" || return 1
+	branch_review_patch . "$base" HEAD "$files" >"$dir/seen.patch" || return 1
 	jq -n --arg branch "$branch" --arg base "$base" --arg head "$(git rev-parse HEAD)" \
-		--argjson room "$(branch_review_room "$dir/seen.patch" "$files")" --argjson findings "${1:-[]}" \
+		--argjson room "$(branch_review_room "$dir/seen.patch")" --argjson findings "${1:-[]}" \
 		'{branch: $branch, base: $base, head: $head, room: $room, reviews: [], findings: $findings}' \
 		>"$dir/record.json"
 }

@@ -119,7 +119,7 @@ _make_consumer() {
 	run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
 	[ "$status" -eq 0 ]
 	[[ $output == *"clean"* ]] || return 1
-	[[ $output == *"5 files match"* ]]
+	[[ $output == *"5 files match"* ]] || return 1
 }
 
 @test "--verify reports skills wrapper drift at .claude/skills path, NOT repo-root (#2237)" {
@@ -145,10 +145,15 @@ _make_consumer() {
 	mkdir -p "$PRODUCER/.claude-plugin"
 	_make_producer "$PRODUCER"
 	echo '{"name":"x","version":"9.9.9"}' >"$PRODUCER/.claude-plugin/plugin.json"
-	# Deliberately NO skills/ship-pr-cycle/run.sh.
-	run bash -c "cd '$PRODUCER' && bash '$SCRIPT' --generate"
-	[ "$status" -eq 2 ]
-	[[ $output == *"refusing a coverage hole"* ]]
+	# Deliberately NO skills/ship-pr-cycle/run.sh, then no text beside it.
+	local missing
+	for missing in run.sh SKILL.md; do
+		run bash -c "cd '$PRODUCER' && bash '$SCRIPT' --generate"
+		[ "$status" -eq 2 ]
+		[[ $output == *"$missing missing in plugin"*"refusing a coverage hole"* ]] || return 1
+		mkdir -p "$PRODUCER/skills/ship-pr-cycle"
+		echo x >"$PRODUCER/skills/ship-pr-cycle/run.sh"
+	done
 }
 
 @test "--generate SKIPS the wrapper for a minimal producer (no plugin.json), no abort (#2238 CR)" {
@@ -370,7 +375,7 @@ _make_consumer_gh() {
 	run bash -c "cd '$CONSUMER' && bash '$SCRIPT' --verify --plugin-cache '$CONSUMER/plugin-cache' 2>&1"
 	[ "$status" -eq 0 ]
 	[[ $output == *"clean"* ]] || return 1
-	[[ $output == *"5 files match"* ]]
+	[[ $output == *"5 files match"* ]] || return 1
 }
 
 @test "--verify .github drift → exit 1, reports repo-root path NOT .claude/.github (#232)" {
@@ -809,6 +814,7 @@ _make_release() {
 	printf 'echo hook2\n' >"$root/hooks/bar.sh"
 	printf 'echo lib1\n' >"$root/_lib/baz.sh"
 	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
+	printf '# the text\n' >"$root/skills/ship-pr-cycle/SKILL.md"
 	cp "$SCRIPT" "$root/scripts/hash-drift.sh"
 	# The plugin-pin reader hash-drift.sh shares with every pin check (#2664).
 	cp "$(dirname "$SCRIPT")/../_lib/resolve-plugin-pin.sh" \
@@ -934,8 +940,8 @@ _hd() { # args → hash-drift.sh
 	git -C "$TEST_TMP/consumer" rm -q .claude/hooks/bar.sh
 	_hd --verify --gate
 	[ "$status" -eq 0 ] || return 1
-	# bar.sh plus the skill wrapper this fixture consumer never mirrored.
-	assert_output_contains "2 not-installed"
+	# bar.sh plus the skill's two files, which this consumer never mirrored.
+	assert_output_contains "3 not-installed"
 }
 
 @test "--gate (#2664): a declared local override still lets a staged mirror edit through" {

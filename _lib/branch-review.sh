@@ -19,13 +19,14 @@
 # branch that keeps growing does. Lines are matched by their text, wherever
 # they sit: code moved to another file has been read. A renamed file is one
 # removed and one added. A mode change has no lines, so it needs a review but
-# never outgrows one.
+# never outgrows one. Lines of a file that needs no review count on neither
+# side: nobody was asked to read them.
 #
 # WHERE. $HOME/.claude/branch-review/<repo>/<branch>/, keyed by the
 # repository's common git directory, so every worktree of a repository finds
 # the same record, and nothing lands in a working tree.
 #   request.json  a review that has been asked for and not yet reported
-#   request.patch the changed lines that review was given
+#   request.<id>.patch  the changed lines that review was given
 #   brief.md      what the reviewer reads
 #   record.json   the result: when, by whom, and each finding with its state
 #   seen.patch    the changed lines the record covers
@@ -37,13 +38,13 @@
 #   branch_review_names <repo> <base> <head> [--diff-filter=...]
 #                                             changed files, one per line
 #   branch_review_files <repo> <base> <head>  those of them that need a review
-#   branch_review_patch <repo> <base> <head>  every changed line, one record
-#                                             per line: <path> TAB <+|-><text>
-#   branch_review_unseen <seen> <patch> <files>
-#                                             <count> TAB <path>, per file in
-#                                             <files> with lines not in <seen>
-#   branch_review_room <patch> <files>        how many changed lines may follow
-#                                             a review of <files>
+#   branch_review_patch <repo> <base> <head> <files>
+#                                             every changed line of <files>, one
+#                                             record each: <path> TAB <+|-><text>
+#   branch_review_unseen <seen> <patch>       <count> TAB <path>, per file with
+#                                             lines not in <seen>
+#   branch_review_room <patch>                how many changed lines may follow
+#                                             a review of <patch>
 #   branch_review_open <record>               the open blockers, one per line
 #   branch_review_has_record <repo> <branch> <base> <head>
 #                                             is there a record, and is it this
@@ -147,6 +148,7 @@ branch_review_is_copy() {
 _branch_review_exempt() {
 	local repo="$1" head="$2" path="$3" plugin="$4"
 	case "$path" in
+	CLAUDE.md | */CLAUDE.md | AGENTS.md | */AGENTS.md | SKILL.md | */SKILL.md) ;;
 	openwiki/* | docs/*.md | README*.md | */README*.md | CHANGELOG*.md | LICENSE*) return 0 ;;
 	*.png | *.jpg | *.jpeg | *.gif | *.svg | *.webp | *.ico | *.pdf) return 0 ;;
 	.claude/.source-hashes.json | package-lock.json | */package-lock.json) return 0 ;;
@@ -188,11 +190,12 @@ branch_review_patch() (
 	# "+++ b/x" is never taken for a file header.
 	git -C "${1:-.}" -c core.quotePath=false diff --no-renames --text -U0 --inter-hunk-context=0 \
 		--no-color --no-ext-diff --no-textconv --submodule=short --diff-algorithm=myers \
-		--src-prefix=a/ --dst-prefix=b/ "$2" "$3" -- | LC_ALL=C tr -d '\000' | LC_ALL=C awk '
+		--src-prefix=a/ --dst-prefix=b/ "$2" "$3" -- | LC_ALL=C tr -d '\000' | BRANCH_REVIEW_FILES="$4" LC_ALL=C awk '
 		function name(s) { sub(/\t$/, "", s); sub(/^"/, "", s); sub(/"$/, "", s); return substr(s, 3) }
 		function count(s,  a) { return split(s, a, ",") > 1 ? a[2] + 0 : 1 }
+		BEGIN { n = split(ENVIRON["BRANCH_REVIEW_FILES"], f, "\n"); for (i = 1; i <= n; i++) want[f[i]] = 1 }
 		/^\\/ { next }
-		left > 0 { left--; print path "\t" $0; next }
+		left > 0 { left--; if (path in want) print path "\t" $0; next }
 		/^--- / { old = substr($0, 5); next }
 		/^\+\+\+ / { new = substr($0, 5); path = name(new == "/dev/null" ? old : new); next }
 		/^@@ / { left = count($2) + count($3); next }
@@ -201,13 +204,12 @@ branch_review_patch() (
 
 # Blank lines are left out here and below: they match anything and say nothing.
 branch_review_unseen() {
-	BRANCH_REVIEW_FILES="$3" LC_ALL=C awk -F '\t' '
-		BEGIN { n = split(ENVIRON["BRANCH_REVIEW_FILES"], f, "\n"); for (i = 1; i <= n; i++) want[f[i]] = 1; n = 0 }
+	LC_ALL=C awk -F '\t' '
 		{ line = substr($0, length($1) + 2) }
 		substr(line, 2) ~ /^[[:space:]]*$/ { next }
 		FILENAME == ARGV[1] { seen[line]++; next }
 		seen[line] > 0 { seen[line]--; next }
-		$1 in want { if (!($1 in new)) order[++n] = $1; new[$1]++ }
+		{ if (!($1 in new)) order[++n] = $1; new[$1]++ }
 		END { for (i = 1; i <= n; i++) print new[order[i]] "\t" order[i] }
 	' "$1" "$2"
 }
@@ -215,18 +217,21 @@ branch_review_unseen() {
 # The lines of a binary file have control characters in them. Nobody read those,
 # so they earn no room.
 branch_review_room() {
-	BRANCH_REVIEW_FILES="$2" LC_ALL=C awk -F '\t' -v floor="$BRANCH_REVIEW_FREE_LINES" -v pct="$BRANCH_REVIEW_FREE_PERCENT" '
-		BEGIN { n = split(ENVIRON["BRANCH_REVIEW_FILES"], f, "\n"); for (i = 1; i <= n; i++) want[f[i]] = 1 }
+	LC_ALL=C awk -F '\t' -v floor="$BRANCH_REVIEW_FREE_LINES" -v pct="$BRANCH_REVIEW_FREE_PERCENT" '
 		{ line = substr($0, length($1) + 2) }
 		line ~ /[\001-\010\016-\037]/ { next }
-		$1 in want && line ~ /^\+/ && substr(line, 2) !~ /^[[:space:]]*$/ { added++ }
+		line ~ /^\+/ && substr(line, 2) !~ /^[[:space:]]*$/ { added++ }
 		END { a = int(added * pct / 100); print (a > floor ? a : floor) }
 	' "$1"
 }
 
+# Fails for findings that no program here wrote: a level or a state that nobody
+# knows could hide a blocker.
 branch_review_open() {
 	jq -r '
-		if (.findings | type) != "array" then error("no findings") else .findings[] end
+		if (.findings | type) == "array"
+			and all(.findings[]; (.level | IN("blocker", "note")) and (.state | IN("open", "fixed", "wrong")))
+		then .findings[] else error("damaged") end
 		| select(.level == "blocker" and .state == "open")
 		| "  \(.n)  \(.path):\(.line)  \(.text)"
 	' "$1" 2>/dev/null
@@ -304,8 +309,8 @@ branch_review_check() {
 		fi
 		return 1
 	fi
-	if ! open=$(branch_review_open "$rec") || ! room=$(jq -er '.room | numbers' "$rec" 2>/dev/null) ||
-		[ ! -r "$dir/seen.patch" ]; then
+	if ! open=$(branch_review_open "$rec") || [ ! -r "$dir/seen.patch" ] ||
+		! room=$(jq -er 'select(.head | test("^[0-9a-f]{40,64}$")) | .room | select(type == "number" and . >= 0 and . == floor)' "$rec" 2>/dev/null); then
 		echo "Cannot check the review: its record in $dir is damaged. Have the branch reviewed again: $cmd start --again"
 		return 2
 	fi
@@ -320,8 +325,8 @@ branch_review_check() {
 		echo "Cannot check the review: no temporary file."
 		return 2
 	}
-	if ! branch_review_patch "$repo" "$base" "$head" >"$patch" ||
-		! unseen=$(branch_review_unseen "$dir/seen.patch" "$patch" "$files"); then
+	if ! branch_review_patch "$repo" "$base" "$head" "$files" >"$patch" ||
+		! unseen=$(branch_review_unseen "$dir/seen.patch" "$patch"); then
 		rm -f "$patch"
 		echo "Cannot check the review: comparing $branch with what was reviewed failed."
 		return 2

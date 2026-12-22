@@ -106,11 +106,14 @@ state() {
 	echo x >c.sh
 	branch_review_commit
 	run "$RUN" status
+	[ "$status" -eq 0 ]
 	assert_output_contains "Next: git push -u origin feat/b"
 }
 
 @test "start writes the brief, the request, and one prompt that carries the review's id" {
 	local id
+	echo 'a document' >README.md
+	branch_review_commit
 	run bash "$RUN" start
 	[ "$status" -eq 0 ]
 	assert_output_contains "Files to review: 1."
@@ -120,7 +123,8 @@ state() {
 	[ "$(jq -r .head "$DIR/request.json")" = "$(git rev-parse HEAD)" ]
 	[ "$(jq -r .branch "$DIR/request.json")" = "feat/b" ]
 	[ "$(jq -r .room "$DIR/request.json")" -eq 100 ]
-	[ "$(grep -c . "$DIR/request.patch")" -eq 40 ]
+	# The lines the reviewer is given: those of b.sh, not of the document.
+	[ "$(cut -f1 "$DIR/request.$id.patch" | sort | uniq -c | tr -s ' ')" = " 40 b.sh" ]
 	run cat "$DIR/brief.md"
 	assert_output_contains "BRANCH-REVIEW $id"
 	assert_output_contains "- b.sh (+40 -0)"
@@ -317,6 +321,21 @@ state() {
 	run bash "$RUN" settle 1 fixed --in c.sh
 	[ "$status" -eq 0 ]
 	[ "$(jq -r '.findings[0].evidence' "$DIR/record.json")" = "c.sh changed, commit $(git rev-parse HEAD)" ]
+}
+
+@test "the fix can be in a document, which the review did not cover" {
+	mkdir docs
+	echo one >docs/a.md
+	branch_review_commit
+	branch_review_reviewed "$BLOCKER"
+	run bash "$RUN" settle 1 fixed --in docs/a.md
+	[ "$status" -eq 2 ]
+	assert_output_contains "docs/a.md has not changed since the review"
+	echo two >docs/a.md
+	branch_review_commit
+	run bash "$RUN" settle 1 fixed --in docs/a.md
+	[ "$status" -eq 0 ]
+	[ "$(state 1)" = "fixed" ]
 }
 
 @test "taking the change back out of the branch fixes it too" {

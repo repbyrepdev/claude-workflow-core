@@ -92,16 +92,17 @@ BATS_PASS_SECONDS=86400
 
 # What the log of scripts/test.sh says of <path> at <hash>: "recent" for a pass
 # since <epoch>, and "red", the suite and its bash for every suite whose LAST
-# run at that content failed. An earlier pass does not outweigh that: something
-# the script depends on may have changed in between.
+# run at that content failed, for each major version of bash by itself. An
+# earlier pass does not outweigh that: something the script depends on may have
+# changed in between. A row that names no version ran the current one.
 _test_results() {
 	jq -nRr --arg path "$2" --arg hash "$3" --argjson since "$4" '
 		[inputs | fromjson? | select(type == "object")
 			| select(try (.tested_files | any(.path == $path and .hash == $hash)) catch false)
-			| {suite: (.file // ""), old: ((.shell_major | type) == "number" and .shell_major < 4),
+			| {suite: (.file // ""), bash: (.shell_major // 5),
 				pass: (.status == "pass"), at: ((.ts // "" | fromdateiso8601?) // 0)}]
-		| group_by([.suite, .old])[] | max_by(.at)
-		| if .pass | not then "red\t\(.suite)\t\(if .old then "/bin/bash" else "bash" end)"
+		| group_by([.suite, .bash])[] | max_by(.at)
+		| if .pass | not then "red\t\(.suite)\t\(.bash)"
 		  elif .at > $since then "recent" else empty end
 	' "$1" 2>/dev/null
 }
@@ -111,7 +112,7 @@ _test_results() {
 # be told.
 _untested_scripts() {
 	local base="$1" sha="$2" log="$REPO_ROOT/.claude/logs/bats-run.jsonl"
-	local changed="" path="" hash="" now="" plugin="" word="" suite="" shell="" recent="" red=""
+	local changed="" path="" hash="" now="" plugin="" word="" suite="" major="" recent="" red=""
 	# An empty scope reads as "nothing to check", which would pass every push.
 	if ! _have bats_in_scope; then
 		echo "  _lib/bats-scope.sh did not load, so which scripts need tests is unknown. Fix the plugin install." >&2
@@ -139,12 +140,12 @@ _untested_scripts() {
 		hash=$(compute_semantic_hash_blob "$sha:$path") || hash=""
 		recent="" red=""
 		if [ -n "$hash" ] && [ -r "$log" ]; then
-			while IFS=$'\t' read -r word suite shell; do
+			while IFS=$'\t' read -r word suite major; do
 				if [ "$word" = "recent" ]; then
 					recent=1
 				elif [ "$word" = "red" ] && git cat-file -e "$sha:$suite" 2>/dev/null; then
 					# A suite that is gone cannot pass again, so it does not count.
-					red="$red; failed last: scripts/test.sh --shell $shell $suite"
+					red="$red; failed last: scripts/test.sh --shell $([ "$major" != 3 ] || echo /bin/)bash $suite (bash $major)"
 				fi
 			done < <(_test_results "$log" "$path" "$hash" "$((now - BATS_PASS_SECONDS))")
 			if [ -z "$red" ]; then

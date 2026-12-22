@@ -108,8 +108,8 @@ prune() {
 	done
 }
 
-# The files of the brief with their size, for the reviewer to plan by. For a
-# second review, $2 is what branch_review_unseen printed.
+# The files of the brief with their size, for the reviewer to plan by. $3 is the
+# patch. For a second review, $2 is what branch_review_unseen printed.
 list_files() {
 	if [ -n "$2" ]; then
 		awk -F '\t' 'FNR == NR { new[$2] = $1; next } $0 != "" { printf "- %s (%d new lines)\n", $0, new[$0] }' \
@@ -118,7 +118,7 @@ list_files() {
 		LC_ALL=C awk -F '\t' '
 			FNR == NR { if (substr($0, length($1) + 2, 1) == "+") plus[$1]++; else minus[$1]++; next }
 			$0 != "" { printf "- %s (+%d -%d)\n", $0, plus[$0], minus[$0] }
-		' "$DIR/request.patch" <(printf '%s\n' "$1")
+		' "$3" <(printf '%s\n' "$1")
 	fi
 }
 
@@ -167,7 +167,7 @@ EOF
 	git -C "$REPO" log --reverse --format='- %h %s' "$base..$HEAD_SHA"
 	if [ -n "$here" ]; then
 		printf '\n## Files to read\n\n'
-		list_files "$here" "$unseen"
+		list_files "$here" "$unseen" "$DIR/request.$id.patch"
 	fi
 	if [ -n "$gone" ]; then
 		cat <<EOF
@@ -220,7 +220,7 @@ EOF
 }
 
 cmd_start() {
-	local again=0 asked="" base="" files="" since="" unseen="" id="" prompt="" room=""
+	local again=0 asked="" base="" files="" since="" unseen="" id="" patch="" prompt="" room=""
 	case "${1:-}" in
 	'') ;;
 	--again) again=1 ;;
@@ -249,18 +249,20 @@ cmd_start() {
 		branch_review_check "$REPO" "$BRANCH" "$HEAD_SHA" || true
 		die "settle the open blockers first. The next reviewer then reads the fixes too."
 	fi
-	# From here on an earlier request counts for nothing: its reviewer was not
-	# given the lines that request.patch is about to hold.
-	rm -f "$DIR/request.json" "$DIR/not-recorded" "$DIR"/rejected.*
-	branch_review_patch "$REPO" "$base" "$HEAD_SHA" >"$DIR/request.patch" || die "git could not diff $BRANCH."
-	room=$(branch_review_room "$DIR/request.patch" "$files")
+	# From here on an earlier request counts for nothing. Its patch goes too: a
+	# recorder that is about to store its report then finds none, and does not
+	# store it as a review of this commit.
+	rm -f "$DIR"/request.* "$DIR/not-recorded" "$DIR"/rejected.*
+	id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+	patch="$DIR/request.$id.patch"
+	branch_review_patch "$REPO" "$base" "$HEAD_SHA" "$files" >"$patch" || die "git could not diff $BRANCH."
+	room=$(branch_review_room "$patch")
 	if [ -e "$RECORD" ]; then
 		since=$(jq -er '.head | strings' "$RECORD") || die "$RECORD is damaged. Run: $CMD start --again"
-		unseen=$(branch_review_unseen "$DIR/seen.patch" "$DIR/request.patch" "$files") ||
+		unseen=$(branch_review_unseen "$DIR/seen.patch" "$patch") ||
 			die "$DIR/seen.patch is damaged. Run: $CMD start --again"
 		files=$(cut -f2- <<<"$unseen")
 	fi
-	id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 	write_brief "$id" "$base" "$files" "$since" "$unseen" >"$DIR/brief.md" || die "git could not list what $BRANCH deletes."
 	prompt="Read $DIR/brief.md (review $id) and do exactly what it says."
 	jq -n --arg id "$id" --arg branch "$BRANCH" --arg base "$base" --arg head "$HEAD_SHA" \
@@ -302,11 +304,6 @@ cmd_status() {
 	return "$rc"
 }
 
-# The changed lines of one file, from a patch on stdin.
-section() {
-	BRANCH_REVIEW_PATH="$1" LC_ALL=C awk -F '\t' '$1 == ENVIRON["BRANCH_REVIEW_PATH"]'
-}
-
 cmd_settle() {
 	local n="${1:-}" how="${2:-}" path="" base="" before="" now="" evidence="" state=""
 	case "$n" in '' | *[!0-9]*) die "settle needs the number of a blocker: $CMD status" ;; esac
@@ -324,8 +321,11 @@ cmd_settle() {
 		[ $# -eq 0 ] || die "settle $n fixed takes --in PATH or nothing."
 		need_commits "a fix counts once it is committed."
 		base=$(base_or_die)
-		before=$(section "$path" <"$DIR/seen.patch") || die "$DIR/seen.patch is damaged. Run: $CMD start --again"
-		now=$(branch_review_patch "$REPO" "$base" "$HEAD_SHA" | section "$path") || die "git could not diff $BRANCH."
+		# From git, not from seen.patch: that has no lines of an exempt file, and
+		# the fix may be in one.
+		before=$(branch_review_patch "$REPO" "$(jq -r .base "$RECORD")" "$(jq -r .head "$RECORD")" "$path") ||
+			die "git could not diff what was reviewed. Run: $CMD start --again"
+		now=$(branch_review_patch "$REPO" "$base" "$HEAD_SHA" "$path") || die "git could not diff $BRANCH."
 		if [ "$before" = "$now" ]; then
 			die "$path has not changed since the review. If the fix is in another file: $CMD settle $n fixed --in PATH"
 		fi

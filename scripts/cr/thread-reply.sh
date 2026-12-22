@@ -339,7 +339,7 @@ if [ "$MODE" != "reply" ]; then
 		echo "  $0 $PR --thread <id> --class rejected-by-design --body '...'"
 		if [ "$STRANDED" -gt 0 ]; then
 			echo "Stranded: the code changed since. Check that the finding is fixed. To close them"
-			echo "all without an answer: scripts/cr/resolve-stranded.sh $PR"
+			echo "all without an answer: $SCRIPT_DIR/resolve-stranded.sh $PR"
 		fi
 		;;
 	esac

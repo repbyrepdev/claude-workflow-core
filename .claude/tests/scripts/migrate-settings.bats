@@ -252,7 +252,7 @@ EOF
 	log=$(cat "$TEST_TMP/register-hook.log")
 	[[ $log == *"cr-auto-parse-poll"* ]] || return 1
 	[[ $log == *"symlink-write-guard"* ]] || return 1
-	[[ $log == *"monitor-misuse-block"* ]]
+	[[ $log == *"monitor-misuse-block"* ]] || return 1
 }
 
 @test "missing register-hook.sh sibling → exit 2" {

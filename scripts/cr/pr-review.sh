@@ -81,8 +81,9 @@ fi
 
 # --- what GitHub says -----------------------------------------------------
 
-# Everything `status` and `wait` decide on, from four reads. `line` is the state
-# in words. Of several runs of one check, the newest counts.
+# Everything `status` and `wait` decide on, from five reads. `line` is the state
+# in words. Of several runs of one check, the newest counts. Some services report
+# by a commit status instead, which GitHub shows among the checks too.
 # shellcheck disable=SC2016
 STATE_JQ="$CR_DEFS_JQ"'
 def cr: .user.login | cr_login;
@@ -92,7 +93,9 @@ def clock: strflocaltime("%H:%M");
 $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
 | ([$runs[].check_runs[]] | group_by([.app.slug, .name]) | map(max_by(.id))) as $checks
 | ([$checks[] | select(.app.slug == "coderabbitai")] | max_by(.id)) as $run
-| [$checks[] | select(.app.slug != "coderabbitai")] as $others
+| ([$checks[] | select(.app.slug != "coderabbitai")]
+	+ [$statuses[].statuses[] | select(.context | cr_login | not)
+		| {name: .context, html_url: .target_url, conclusion: .state, status: (if .state == "pending" then .state else "completed" end)}]) as $others
 | [$others[] | select(.status != "completed") | .name] as $running
 | ([$reviews[][]] | '"$PR_LATEST_DECISIONS_JQ"') as $decisions
 | ([$decisions[] | select(cr)][0]) as $verdict
@@ -150,10 +153,12 @@ _look() {
 	gh api "$api/pulls/$PR" >"$WORK/pr.json" 2>"$WORK/err" || return 1
 	head=$(jq -er .head.sha "$WORK/pr.json" 2>"$WORK/err") || return 1
 	gh api --paginate "$api/pulls/$PR/reviews?per_page=100" >"$WORK/reviews.json" 2>"$WORK/err" || return 1
-	gh api "$api/commits/$head/check-runs?per_page=100" >"$WORK/runs.json" 2>"$WORK/err" || return 1
+	gh api --paginate "$api/commits/$head/check-runs?per_page=100" >"$WORK/runs.json" 2>"$WORK/err" || return 1
+	gh api --paginate "$api/commits/$head/status?per_page=100" >"$WORK/statuses.json" 2>"$WORK/err" || return 1
 	gh api --paginate "$api/issues/$PR/comments?per_page=100" >"$WORK/comments.json" 2>"$WORK/err" || return 1
 	jq -n --slurpfile pr "$WORK/pr.json" --slurpfile reviews "$WORK/reviews.json" \
-		--slurpfile runs "$WORK/runs.json" --slurpfile comments "$WORK/comments.json" \
+		--slurpfile runs "$WORK/runs.json" --slurpfile statuses "$WORK/statuses.json" \
+		--slurpfile comments "$WORK/comments.json" \
 		"$STATE_JQ" >"$WORK/look.json" 2>"$WORK/err"
 }
 
@@ -368,10 +373,12 @@ while :; do
 		fi
 	fi
 
-	if [ "$WAITED" -ge $((MINUTES * 60)) ]; then
+	UNTIL=$((MINUTES * 60 - WAITED))
+	if [ "$UNTIL" -le 0 ]; then
 		echo "Not done after $MINUTES minutes. Run the same command again to go on waiting."
 		exit 3
 	fi
+	[ "$PAUSE" -le "$UNTIL" ] || PAUSE=$UNTIL
 	sleep "$PAUSE"
 	WAITED=$((WAITED + PAUSE))
 	STILL=$((STILL + PAUSE))

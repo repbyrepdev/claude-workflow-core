@@ -299,31 +299,42 @@ _finding() { jq -c "$CR_DEFS_JQ"' cr_finding'; }
 
 @test "a finding in the older layout, its title sharing a line with the text" {
 	run _finding <<<'"_\u26a0\ufe0f Potential issue_ | _\ud83d\udfe0 Major_ | _Quick win_\n\n**Fail closed.** A read error passes as clean."'
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"severity":"major","title":"Fail closed.","text":"A read error passes as clean."}' ]
 }
 
 @test "no severity word means unknown, and one inside another word is none" {
 	run _finding <<<'"An uncritical case in a majority of files.\nSee below."'
-	[ "$output" = '{"severity":"unknown","title":"See below.","text":""}' ]
+	[ "$status" -eq 0 ]
+	[ "$output" = '{"severity":"unknown","title":"An uncritical case in a majority of files.","text":"See below."}' ]
 	run _finding <<<'"One line."'
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"severity":"unknown","title":"One line.","text":""}' ]
 	run _finding <<<'null'
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"severity":"unknown","title":"","text":""}' ]
+	# A bold line is still the title, and nothing in front of it is lost.
+	run _finding <<<'"A label.\n\n**Fail closed.** The reason.\nMore."'
+	[ "$status" -eq 0 ]
+	[ "$output" = '{"severity":"unknown","title":"Fail closed.","text":"A label.\nThe reason.\nMore."}' ]
 }
 
 @test "a severity word in the text does not make one" {
 	run _finding <<<'"Something is off.\n\nThis is a critical path."'
+	[ "$status" -eq 0 ]
 	[ "$(jq -r .severity <<<"$output")" = "unknown" ]
 }
 
 @test "a long body does not overrun the matcher" {
 	jq -n '"<!-- " + ("a" * 200000) + " -->\n**Minor**\n\n**T.**\n\n<details>" + ("b <!-- c --> " * 20000) + "</details>\nend"' >"$BATS_TEST_TMPDIR/long.json"
 	run _finding <"$BATS_TEST_TMPDIR/long.json"
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"severity":"minor","title":"T.","text":"end"}' ]
 }
 
 @test "CodeRabbit's login is matched whole" {
 	run jq -nc "$CR_DEFS_JQ"'["coderabbitai", "coderabbitai[bot]", "CodeRabbit", "coderabbit-fan", "my-coderabbitai", "", null] | map(cr_login)'
+	[ "$status" -eq 0 ]
 	[ "$output" = '[true,true,true,false,false,false,false]' ]
 }
 
