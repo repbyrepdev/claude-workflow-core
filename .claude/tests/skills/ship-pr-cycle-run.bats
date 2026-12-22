@@ -125,7 +125,7 @@ state() {
 	assert_output_contains "BRANCH-REVIEW $id"
 	assert_output_contains "- b.sh (+40 -0)"
 	assert_output_contains "$(git log -1 --format='- %h %s')"
-	assert_output_contains "diff -M $RB_MB $(git rev-parse HEAD) -- PATH"
+	assert_output_contains "diff -M --text $RB_MB $(git rev-parse HEAD) -- PATH"
 	run bash "$RUN" status
 	[ "$status" -eq 1 ]
 }
@@ -136,8 +136,8 @@ state() {
 	[ "$(ls -ld "$DIR" | cut -c1-10)" = "drwx------" ]
 }
 
-@test "deleted files are listed apart, to be checked and not read" {
-	git rm -q base.txt
+@test "deleted and moved files are listed apart, to be checked and not read" {
+	git mv base.txt moved.txt
 	branch_review_commit
 	bash "$RUN" start
 	run sed -n '/^## Files to read/,/^## What to look for/p' "$DIR/brief.md"
@@ -145,6 +145,8 @@ state() {
 	assert_output_contains "## Deleted files"
 	assert_output_contains "- base.txt"
 	assert_output_lacks "- base.txt ("
+	assert_output_contains "- moved.txt (+"
+	assert_output_contains "here under its old name"
 }
 
 @test "uncommitted changes stop it: the reviewer reads commits" {
@@ -159,17 +161,21 @@ state() {
 	local first
 	bash "$RUN" start
 	first=$(jq -r .id "$DIR/request.json")
+	echo 'it was told more' >"$DIR/not-recorded"
 	run bash "$RUN" start
 	[ "$status" -eq 0 ]
 	assert_output_contains "asked for already"
 	assert_output_contains "(review $first)"
+	[ ! -e "$DIR/not-recorded" ]
 	[ "$(jq -r .id "$DIR/request.json")" = "$first" ]
 	echo x >c.sh
 	branch_review_commit
+	echo 'it was told more' >"$DIR/not-recorded"
 	run bash "$RUN" start
 	[ "$status" -eq 0 ]
 	assert_output_contains "Files to review: 2."
 	[ "$(jq -r .id "$DIR/request.json")" != "$first" ]
+	[ ! -e "$DIR/not-recorded" ]
 }
 
 @test "a branch that needs no review, or still has one, gets no brief" {
@@ -197,21 +203,32 @@ state() {
 	[ "$status" -eq 0 ]
 	assert_output_contains "Files to review: 1, and in them only what is new"
 	run cat "$DIR/brief.md"
-	assert_output_contains "diff -M $first $(git rev-parse HEAD) -- PATH"
+	assert_output_contains "diff -M --text $first $(git rev-parse HEAD) -- PATH"
 	assert_output_contains "- c.sh (150 new lines)"
 	assert_output_lacks "- b.sh"
 }
 
-@test "when the reviewed commit is gone, the brief shows the whole change" {
-	branch_review_reviewed
-	jq '.head = "0123456789012345678901234567890123456789"' "$DIR/record.json" >"$DIR/x"
-	mv "$DIR/x" "$DIR/record.json"
-	seq 1 150 >c.sh
+@test "an earlier branch of the same name left nothing: no notes, no blockers, no head start" {
+	branch_review_reviewed "$BLOCKER"
+	git checkout -q --detach
+	git branch -q -D feat/b
+	git checkout -q --no-track -b feat/b origin/main
+	seq 1 50 >c.sh
 	branch_review_commit
-	bash "$RUN" start
+	run bash "$RUN" status
+	[ "$status" -eq 1 ]
+	assert_output_contains "feat/b has not been reviewed"
+	assert_output_lacks "b.sh:"
+	run bash "$RUN" settle 1 wrong "b.sh:12 already handles this case"
+	[ "$status" -eq 2 ]
+	assert_output_contains "no review of feat/b to settle"
+	run bash "$RUN" start
+	[ "$status" -eq 0 ]
+	assert_output_contains "Files to review: 1."
+	[ ! -e "$DIR/record.json" ]
 	run cat "$DIR/brief.md"
-	assert_output_contains "a commit that no longer exists"
-	assert_output_contains "diff -M $RB_MB $(git rev-parse HEAD) -- PATH"
+	assert_output_contains "- c.sh (+50 -0)"
+	assert_output_contains "diff -M --text $RB_MB $(git rev-parse HEAD) -- PATH"
 }
 
 @test "open blockers come before a second review" {

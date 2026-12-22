@@ -24,20 +24,24 @@ gate() {
 	run bash -c 'printf "%s\n" "$1" | bash "$2" origin url 2>&1' _ "$lines" "${GATE:-$HOOK}"
 }
 
-# A row of scripts/test.sh's log: <path> passed at its content in HEAD, <seconds> ago.
+# A row of scripts/test.sh's log: .claude/tests/<suite>.bats ran <path> at its
+# content in HEAD, <seconds> ago, under bash <major>.
 tested() {
-	local path="$1" ago="${2:-60}" status="${3:-pass}" hash
+	local path="$1" ago="${2:-60}" status="${3:-pass}" suite="${4:-x}" major="${5:-5}" hash
 	hash=$(compute_semantic_hash_blob "HEAD:$path")
 	mkdir -p .claude/logs
 	jq -nc --arg path "$path" --arg hash "$hash" --arg status "$status" --argjson ago "$ago" \
-		'{ts: (now - $ago | todateiso8601), status: $status, tested_files: [{path: $path, hash: $hash}]}' \
+		--arg suite ".claude/tests/$suite.bats" --argjson major "$major" \
+		'{ts: (now - $ago | todateiso8601), file: $suite, status: $status, shell_major: $major,
+			tested_files: [{path: $path, hash: $hash}]}' \
 		>>.claude/logs/bats-run.jsonl
 }
 
-# A change to a script in test scope, reviewed.
+# A change to a script in test scope, with two suites, reviewed.
 script_change() {
-	mkdir -p hooks
+	mkdir -p hooks .claude/tests
 	printf '#!/bin/bash\n%s\n' "${1:-echo hi}" >hooks/x.sh
+	touch .claude/tests/x.bats .claude/tests/y.bats
 	branch_review_commit
 	branch_review_reviewed
 }
@@ -114,7 +118,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	script_change
 	gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "no recorded test pass"
+	assert_output_contains "no test pass at the content being pushed"
 	assert_output_contains "  hooks/x.sh"
 	assert_output_contains "scripts/test-touched.sh"
 	assert_output_lacks "b.sh" # at the root, so out of test scope
@@ -122,7 +126,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 
 @test "a pass is found in the log that scripts/test.sh writes" {
 	script_change
-	mkdir -p .claude/tests _lib
+	mkdir -p _lib
 	cp "$BATS_TEST_DIRNAME/../../../_lib/semantic-hash.sh" _lib/
 	cat >.claude/tests/x.bats <<-'EOF'
 		#!/usr/bin/env bats
@@ -151,10 +155,59 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	script_change
 	tested hooks/x.sh
 	script_change 'echo changed'
-	tested hooks/x.sh 60 fail
 	gate
 	[ "$status" -eq 1 ]
 	assert_output_contains "  hooks/x.sh"
+	tested hooks/x.sh 60 fail
+	gate
+	[ "$status" -eq 1 ]
+}
+
+@test "a suite's last result decides: a failure after a pass is refused" {
+	script_change
+	tested hooks/x.sh 18000 pass
+	tested hooks/x.sh 300 fail
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  hooks/x.sh; failed last: scripts/test.sh --shell bash .claude/tests/x.bats"
+	# Another suite's pass does not make up for it.
+	tested hooks/x.sh 200 pass y
+	gate
+	[ "$status" -eq 1 ]
+	tested hooks/x.sh 100 pass
+	gate
+	[ "$status" -eq 0 ]
+}
+
+@test "a failure under one bash is not made up for by the other, or by the baseline" {
+	local major row
+	script_change
+	tested hooks/x.sh 300 fail x 3
+	tested hooks/x.sh 200 pass x 5
+	for major in 3 5; do
+		tested hooks/x.sh 400 pass y "$major"
+		row=$(tail -n 1 .claude/logs/bats-run.jsonl)
+		jq -c '. + {baseline: true}' <<<"$row" >>.claude/logs/bats-run.jsonl
+	done
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "failed last: scripts/test.sh --shell /bin/bash .claude/tests/x.bats"
+	tested hooks/x.sh 100 pass x 3
+	gate
+	[ "$status" -eq 0 ]
+}
+
+@test "the failure of a suite that is gone does not count, and is no pass" {
+	script_change
+	tested hooks/x.sh 300 fail
+	git rm -q .claude/tests/x.bats
+	branch_review_commit
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_lacks "failed last"
+	tested hooks/x.sh 400 pass y
+	gate
+	[ "$status" -eq 0 ]
 }
 
 @test "the weekly baseline counts, once it passed under both kinds of bash" {
@@ -173,7 +226,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 @test "damaged lines in the test log are passed over" {
 	script_change
 	mkdir -p .claude/logs
-	printf 'not json\n[1]\n{"status": "pass"}\n' >.claude/logs/bats-run.jsonl
+	printf 'not json\n[1]\n{"status": "pass"}\n{"status": "pass", "tested_files": "x"}\n' >.claude/logs/bats-run.jsonl
 	gate
 	[ "$status" -eq 1 ]
 	assert_output_contains "  hooks/x.sh"
@@ -196,6 +249,28 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	branch_review_reviewed
 	gate
 	[ "$status" -eq 0 ]
+}
+
+@test "a consumer's byte copy of a pinned plugin script was tested there, an edited one was not" {
+	branch_review_consumer
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 0 ]
+	echo 'echo changed here' >>.claude/hooks/x.sh
+	branch_review_commit
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  .claude/hooks/x.sh"
+}
+
+@test "a script whose name is not ASCII is asked for like any other" {
+	mkdir -p hooks
+	echo 'echo hi' >"hooks/prüfen.sh"
+	branch_review_commit
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  hooks/prüfen.sh"
 }
 
 @test "the default branch's own scripts are not this branch's to test (#2665)" {

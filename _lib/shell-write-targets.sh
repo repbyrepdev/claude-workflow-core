@@ -1,17 +1,20 @@
 #!/bin/bash
 set -u
 # _lib/shell-write-targets.sh — which paths does a shell command WRITE, and
-# where does it cd? (#2660). A quote-, heredoc- and substitution-aware
-# tokenizer for PreToolUse guards, so that a guard reasons about the
-# command's real write targets instead of grepping its raw text. The raw-text
-# approach it replaced read quoted prose and heredoc bodies as redirects and
-# cut a quoted target at its first space.
+# where does it cd? (#2660) And does it run a given program, with which words?
+# (#2717) A quote-, heredoc- and substitution-aware tokenizer for PreToolUse
+# guards, so that a guard reasons about what the command really does instead of
+# grepping its raw text. The raw-text approach it replaced read quoted prose and
+# heredoc bodies as redirects and cut a quoted target at its first space.
 #
 # Usage:
 #   source "$LIB/shell-write-targets.sh"
 #   printf '%s' "$cmd" | shell_write_targets "$HOME"
 # rc 0 with records on stdout; non-zero only when awk itself failed (a caller
 # that guards something must then fail CLOSED).
+#   printf '%s' "$cmd" | shell_runs git
+# one line per simple command that runs git, as in the R record below; see the
+# function for its rc.
 #
 # Records, one per line (TAB after the kind):
 #   A  NAME=value  a leading assignment of the FIRST simple command (the
@@ -53,6 +56,11 @@ set -u
 #                  ${...} expansion that holds a substitution
 #   E  incomplete  the input ends inside a quote, substitution, arithmetic
 #                  or heredoc: what came before is reported, the rest is not
+#   R  words       only with -v run=NAME: a simple command that runs NAME, by
+#                  any path, in command position or anywhere after a wrapper.
+#                  All its words, assignments and wrappers included, each one
+#                  followed by \035; a newline in a word is \036, an expansion
+#                  \034
 #
 # What counts as a write: > >> >| <> &> &>> >& N>... (with a file, not an fd
 # number), zsh's >! >>! >>| &>|, every operand of a `tee` in command position
@@ -405,7 +413,8 @@ function is_reserved(w) {
 }
 function is_wrapper(b) {
 	return (b == "sudo" || b == "doas" || b == "env" || b == "command" || b == "exec" || \
-		b == "nohup" || b == "nice" || b == "ionice" || b == "stdbuf" || b == "timeout" || b == "xargs")
+		b == "nohup" || b == "nice" || b == "ionice" || b == "stdbuf" || b == "timeout" || b == "xargs" || \
+		b == "gtimeout" || b == "caffeinate" || b == "noglob")
 }
 function is_shell(b) {
 	return (b == "bash" || b == "sh" || b == "zsh" || b == "dash" || b == "ksh" || b == "mksh")
@@ -421,11 +430,21 @@ function flush_eval(   t, i, tmp) {
 	}
 	in_eval = 0; evn[sp] = 0
 }
+# The R record. The words are kept per nesting level, as for eval; cmdreset()
+# clears them.
+function flush_run(   i, w) {
+	if (hit[sp]) {
+		printf "R\t"
+		for (i = 1; i <= rwn[sp]; i++) { w = rw[sp, i]; gsub(/\n/, "\036", w); printf "%s\035", w }
+		print ""
+	}
+}
 # Every per-command flag, so <SUB can save them all and >SUB restore them.
 function cmdreset() {
 	expect = ""; cmdpos = 1; in_tee = 0; in_dd = 0; in_cd = 0; past_ddash = 0; wrapped = 0; in_test = 0
 	in_shell = 0; shell_optarg = 0; want_code = 0; code_seen = 0; in_eval = 0; evn[sp] = 0
 	is_shcmd = 0; sh_script = 0; sh_s = 0; sh_endopt = 0
+	hit[sp] = 0; rwn[sp] = 0
 }
 function cmdsave() {
 	S_expect[sp] = expect; S_cmdpos[sp] = cmdpos; S_tee[sp] = in_tee; S_dd[sp] = in_dd
@@ -532,6 +551,7 @@ END {
 			if (o == ">SUB") {
 				if (in_cd) print "C\t" home
 				flush_eval()
+				flush_run()
 				hd_flush(o)
 				if (sp > 0) { sp--; cmdrestore() }
 				continue
@@ -541,6 +561,7 @@ END {
 			if (o == "NL" || o == ";" || o == ";;" || o == "&" || o == "&&" || o == "||" || o == "|" || o == "|&" || o == "(" || o == ")") {
 				if (in_cd) print "C\t" home
 				flush_eval()
+				flush_run()
 				hd_flush(o)
 				cmdreset()
 				if (seen) first = 0
@@ -562,6 +583,7 @@ END {
 		if (expect == "skip") { expect = ""; continue }
 		if (expect == "hstr") { hpk[sp, ++hpn[sp]] = "W"; hpv[sp, hpn[sp]] = wv; expect = ""; continue }
 		seen = 1
+		if (run != "") rw[sp, ++rwn[sp]] = wv
 		if (cmdpos && is_assign(k)) {
 			if (first) { v = wv; gsub(/\n/, "\036", v); gsub(/\034/, "*", v); print "A\t" v }
 			continue
@@ -605,6 +627,7 @@ END {
 		}
 		nb = split(wv, bp, "/"); base = (nb > 0) ? bp[nb] : wv
 		if (atcmd || wrapped) {
+			if (run != "" && base == run) hit[sp] = 1
 			if (base == "tee") { in_tee = 1; past_ddash = 0; continue }
 			if (base == "dd") { in_dd = 1; continue }
 			if (is_shell(base)) { in_shell = 1; is_shcmd = 1; wrapped = 0; continue }
@@ -616,10 +639,28 @@ END {
 	}
 	if (in_cd) print "C\t" home
 	flush_eval()
+	flush_run()
 	hd_flush("END")
 	if (incomplete) print "E\tincomplete"
 }'
 
 shell_write_targets() { # $1 = home dir for ~ and $HOME; stdin = the command
 	LC_ALL=C awk -v home="${1:-}" "$_SHELL_WRITE_TARGETS_AWK"
+}
+
+# Every simple command that runs the program $1, code in strings included, one
+# line each as in the R record. stdin = the command. rc 1 when it could not be
+# read to its end (an open quote, code nested more than three strings deep): a
+# guard then refuses what it cannot judge.
+shell_runs() {
+	local code="" recs=""
+	code=$(cat) || return 1
+	for _ in 0 1 2 3; do
+		[ -n "$code" ] || return 0
+		recs=$(printf '%s\n' "$code" | LC_ALL=C awk -v run="$1" "$_SHELL_WRITE_TARGETS_AWK") || return 1
+		printf '%s\n' "$recs" | sed -n $'s/^R\t//p'
+		case $'\n'"$recs" in *$'\nE\t'*) return 1 ;; esac
+		code=$(printf '%s\n' "$recs" | sed -n $'s/^S\t//p' | tr '\036' '\n')
+	done
+	[ -z "$code" ]
 }

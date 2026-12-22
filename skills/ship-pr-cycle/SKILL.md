@@ -53,10 +53,12 @@ request).
   changed lines, or a quarter of what the review read if that is more, so fixes
   for CodeRabbit need no second review. Past that, `run.sh start` asks for one
   of the new lines only;
-- every changed script passed its tests at the content being pushed.
+- every changed script has a test pass at the content being pushed, from the last
+  day, and no suite of it failed last.
 
-An amend, a squash or a rebase keeps the review. Prose, pictures, generated
-files and a consumer's copies of plugin files need none.
+An amend, a squash or a rebase keeps the review. Prose, pictures and generated
+files need none, and a consumer's copies of plugin files need neither a review
+nor a test: they had both in the plugin.
 `PIPELINE_GATE_SKIP=1` skips the gate. It is for an emergency, takes the
 owner's yes for that one push, and is logged.
 

@@ -25,7 +25,9 @@ set -euo pipefail
 #   thread-reply.sh PR --thread ID --class CLASS --body TEXT [--path FILE]
 #                      [--keep-open] [--dry-run]
 #   thread-reply.sh PR --thread ID --resolve [--dry-run]
-#                      Closes a thread that has an answer, or whose code is gone.
+#                      Closes a thread that has an answer, or that is outdated.
+#                      Outdated says that its line changed, not that the finding
+#                      is fixed: check that first.
 #
 # Exit: 0 done, 2 wrong use or GitHub could not be read, 3 refused because the
 # evidence is missing.
@@ -260,9 +262,12 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
 #
 #   unaddressed          only CodeRabbit has spoken, or it spoke last
 #   replied-awaiting-CR  answered, and still open
-#   stranded             open, but the code it was about has changed. It counts
-#                        at the merge gate too; what it needs is closing, not
-#                        an answer, so it is not part of `unaddressed`.
+#   stranded             open, but the code it was about has changed, which
+#                        does not mean that the finding is fixed. It counts at
+#                        the merge gate too. It is not part of `unaddressed`:
+#                        once the fix is checked it needs closing, no answer.
+#
+# `answered` says for each of them whether somebody else spoke last.
 #
 # CodeRabbit's own threads only, by the same shared test as the merge gate: a
 # person's thread is not a finding to answer with evidence.
@@ -278,6 +283,7 @@ _classify() {
 		path: ($t.path // "?"),
 		line: ($t.line // $t.originalLine // 0),
 		outdated: $t.isOutdated,
+		answered: ($human > 0),
 		reply_state: (
 		  if $t.isOutdated then "stranded"
 		  elif $human > 0 then "replied-awaiting-CR"
@@ -332,7 +338,8 @@ if [ "$MODE" != "reply" ]; then
 		echo "  $0 $PR --thread <id> --class false-positive --body '...'"
 		echo "  $0 $PR --thread <id> --class rejected-by-design --body '...'"
 		if [ "$STRANDED" -gt 0 ]; then
-			echo "Stranded threads need no answer. Close them all: scripts/cr/resolve-stranded.sh $PR"
+			echo "Stranded: the code changed since. Check that the finding is fixed. To close them"
+			echo "all without an answer: scripts/cr/resolve-stranded.sh $PR"
 		fi
 		;;
 	esac

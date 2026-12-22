@@ -129,6 +129,7 @@ _two_threads() {
 	[ "$(printf '%s' "$output" | jq -r '.unresolved')" = "2" ]
 	[ "$(printf '%s' "$output" | jq -r '.threads[] | select(.id=="T_un") | .reply_state')" = "unaddressed" ]
 	[ "$(printf '%s' "$output" | jq -r '.threads[] | select(.id=="T_rep") | .reply_state')" = "replied-awaiting-CR" ]
+	[ "$(printf '%s' "$output" | jq -c '[.threads[] | {(.id): .answered}] | add')" = '{"T_un":false,"T_rep":true}' ]
 }
 
 @test "a STRANDED thread gets its own bucket, not 'unaddressed'" {
@@ -142,6 +143,7 @@ _two_threads() {
 	[ "$(printf '%s' "$output" | jq -r '.stranded')" = "1" ]
 	[ "$(printf '%s' "$output" | jq -r '.unaddressed')" = "0" ]
 	[ "$(printf '%s' "$output" | jq -r '.threads[0].reply_state')" = "stranded" ]
+	[ "$(printf '%s' "$output" | jq -r '.threads[0].answered')" = "false" ]
 	# ...and --count must not include it, since replying is not the remedy.
 	_run_tr 7 --count
 	[ "$status" -eq 0 ]
@@ -156,7 +158,7 @@ _two_threads() {
 	_run_tr 7 --list
 	[ "$status" -eq 0 ]
 	case "$output" in
-	*resolve-stranded.sh*) ;;
+	*"Check that the finding is fixed"*resolve-stranded.sh*) ;;
 	*)
 		echo "expected the stranded remedy to be named; got: $output"
 		return 1

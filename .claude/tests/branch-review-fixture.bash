@@ -9,6 +9,9 @@
 #   writes. <findings> is a JSON array; the default is none.
 # branch_review_commit [<message>]
 #   Commits everything in the working tree.
+# branch_review_consumer
+#   Makes the clone a consumer that pins plugin v9.9.9, with that release in the
+#   plugin cache, and commits a byte copy of its hooks/x.sh.
 
 branch_review_setup() {
 	export HOME="$BATS_TEST_TMPDIR/home"
@@ -22,6 +25,18 @@ branch_review_setup() {
 
 branch_review_commit() {
 	git add -A && git commit -q -m "${1:-more}"
+}
+
+branch_review_consumer() {
+	local root
+	root="$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core/9.9.9"
+	mkdir -p "$root/.claude-plugin" "$root/hooks" .claude/hooks
+	echo '{"name": "claude-workflow-core", "version": "9.9.9"}' >"$root/.claude-plugin/plugin.json"
+	echo 'echo from the plugin' >"$root/hooks/x.sh"
+	cp "$root/hooks/x.sh" .claude/hooks/x.sh
+	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v9.9.9\n    hooks:\n      - id: lint-gate\n' \
+		>.pre-commit-config.yaml
+	branch_review_commit consumer
 }
 
 branch_review_reviewed() {

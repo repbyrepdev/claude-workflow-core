@@ -31,6 +31,27 @@ check() {
 	assert_output_contains "no report has come back"
 }
 
+@test "why a report was not recorded is said, before a first review and after one" {
+	local dir
+	dir=$(branch_review_dir . feat/b)
+	mkdir -p "$dir"
+	echo '{}' >"$dir/request.json"
+	echo 'it was told more' >"$dir/not-recorded"
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "its report was not recorded: it was told more"
+	assert_output_contains "run.sh start"
+	branch_review_reviewed
+	check
+	[ "$status" -eq 0 ]
+	seq 1 150 >c.sh
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "outgrown its review"
+	assert_output_contains "was not recorded: it was told more"
+}
+
 @test "a reviewed branch may be pushed" {
 	branch_review_reviewed
 	check
@@ -85,6 +106,35 @@ check() {
 	run branch_review_check . feat/alone HEAD
 	[ "$status" -eq 2 ]
 	assert_output_contains "git fetch origin"
+}
+
+# --- whose record it is --------------------------------------------------
+
+@test "a new branch with the name of a merged and deleted one is not reviewed" {
+	branch_review_reviewed
+	git checkout -q --detach origin/main
+	git merge -q --squash feat/b
+	git commit -q -m 'b, squashed'
+	git push -q origin HEAD:main
+	git fetch -q origin
+	git branch -q -D feat/b
+	git checkout -q --no-track -b feat/b origin/main
+	echo 'echo nobody read this' >c.sh
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "feat/b has not been reviewed"
+}
+
+@test "a branch that goes on after its merge is not reviewed" {
+	branch_review_reviewed
+	git push -q origin HEAD:main # no squash: the reviewed commit is in main now
+	git fetch -q origin
+	echo 'echo nobody read this' >c.sh
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "feat/b has not been reviewed"
 }
 
 # --- what a review still covers -----------------------------------------
@@ -189,6 +239,46 @@ check() {
 	assert_output_contains "new since: 1 of"
 }
 
+@test "neither .gitattributes nor a NUL byte hides changed lines" {
+	branch_review_reviewed
+	seq 1 200 | sed 's/^/echo more /' >>b.sh
+	echo '*.sh -diff' >.gitattributes
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "new since: 201, and 100"
+	git rm -q .gitattributes
+	cp b.sh "$BATS_TEST_TMPDIR/plain"
+	printf '# \0one\n' >>b.sh
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "new since: 201, and 100"
+	# Nor does it hide a change in the rest of its line.
+	branch_review_reviewed
+	{
+		cat "$BATS_TEST_TMPDIR/plain"
+		printf '# \0two\n'
+	} >b.sh
+	branch_review_commit
+	check
+	assert_output_contains "new since: 1 of"
+}
+
+@test "a diff that git cannot make is a failure, not an empty change" {
+	run branch_review_patch . 0123456789012345678901234567890123456789 HEAD
+	[ "$status" -ne 0 ]
+}
+
+@test "a binary file earns no room, since nobody read it" {
+	LC_ALL=C awk 'BEGIN { for (i = 0; i < 2000; i++) printf "\001\002 %d\n", i }' >data.bin
+	branch_review_commit
+	branch_review_reviewed
+	check
+	[ "$status" -eq 0 ]
+	assert_output_contains "0 of 100 allowed"
+}
+
 @test "blank lines and exempt files do not use up the limit" {
 	branch_review_reviewed
 	yes '' | head -200 >blank.sh
@@ -229,6 +319,29 @@ CLAUDE.md
 skills/x/SKILL.md" ]
 }
 
+@test "a hook that moves to an exempt name needs a review, and is counted" {
+	git rm -q b.sh
+	mkdir -p hooks docs
+	seq 1 150 | sed 's/^/echo /' >hooks/gate.sh
+	branch_review_commit
+	git push -q origin HEAD:main
+	git fetch -q origin
+	git mv hooks/gate.sh docs/gate.md
+	branch_review_commit
+	run branch_review_files . origin/main HEAD
+	[ "$output" = "hooks/gate.sh" ]
+	git reset -q --hard origin/main
+	echo x >c.sh
+	branch_review_commit
+	branch_review_reviewed
+	mkdir -p docs
+	git mv hooks/gate.sh docs/gate.md
+	branch_review_commit
+	check
+	[ "$status" -eq 1 ]
+	assert_output_contains "new since: 150, and 100"
+}
+
 @test "a composed .coderabbit.yaml is exempt only where its base is kept" {
 	git rm -q b.sh
 	echo x >.coderabbit.yaml
@@ -241,21 +354,8 @@ skills/x/SKILL.md" ]
 	[ "$output" = ".coderabbit.base.yaml" ]
 }
 
-# A consumer that pins plugin v9.9.9, with that release in the plugin cache.
-consumer() {
-	local root
-	root="$HOME/.claude/plugins/cache/claude-workflow-core/claude-workflow-core/9.9.9"
-	mkdir -p "$root/.claude-plugin" "$root/hooks" .claude/hooks
-	echo '{"name": "claude-workflow-core", "version": "9.9.9"}' >"$root/.claude-plugin/plugin.json"
-	echo 'echo from the plugin' >"$root/hooks/x.sh"
-	cp "$root/hooks/x.sh" .claude/hooks/x.sh
-	printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: v9.9.9\n    hooks:\n      - id: lint-gate\n' \
-		>.pre-commit-config.yaml
-	branch_review_commit
-}
-
 @test "a consumer's byte copy of a pinned plugin file is exempt, an edited one is not" {
-	consumer
+	branch_review_consumer
 	run branch_review_files . origin/main HEAD
 	[ "$output" = ".pre-commit-config.yaml
 b.sh" ]
@@ -266,7 +366,7 @@ b.sh" ]
 }
 
 @test "without that release in the cache, a copy is reviewed like any file" {
-	consumer
+	branch_review_consumer
 	rm -r "$HOME/.claude/plugins"
 	run branch_review_files . origin/main HEAD
 	assert_output_contains ".claude/hooks/x.sh"
@@ -297,21 +397,22 @@ b.sh" ]
 c.sh	+new" ]
 }
 
-@test "a deleted file keeps its own name, and a renamed one has the new name" {
-	seq 1 20 >keep.sh
+@test "a deleted file keeps its name, and one that moved has both of its names" {
 	echo gone >gone.sh
+	echo keep >keep.sh
 	branch_review_commit
 	git push -q origin HEAD:main
 	git fetch -q origin
 	git rm -q gone.sh
 	git mv keep.sh "kept here.sh"
-	echo 21 >>"kept here.sh"
 	branch_review_commit
 	run branch_review_patch . origin/main HEAD
 	[ "$output" = "gone.sh	-gone
-kept here.sh	+21" ]
+keep.sh	-keep
+kept here.sh	+keep" ]
 	run branch_review_files . origin/main HEAD
 	[ "$output" = "gone.sh
+keep.sh
 kept here.sh" ]
 }
 
@@ -351,14 +452,17 @@ c.sh	+four" ]
 
 @test "a user's diff settings change nothing" {
 	local plain
-	plain=$(branch_review_patch . origin/main HEAD)
+	git mv base.txt moved.txt
+	branch_review_commit
+	plain=$(branch_review_patch . origin/main HEAD && branch_review_names . origin/main HEAD)
+	git config diff.renames copies
 	git config diff.noprefix true
 	git config diff.mnemonicPrefix true
 	git config diff.context 9
 	git config diff.interHunkContext 9
 	git config color.diff always
 	git config diff.external false
-	[ "$(branch_review_patch . origin/main HEAD)" = "$plain" ]
+	[ "$(branch_review_patch . origin/main HEAD && branch_review_names . origin/main HEAD)" = "$plain" ]
 }
 
 # --- where the record is ------------------------------------------------

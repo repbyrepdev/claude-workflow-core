@@ -18,13 +18,16 @@ set -euo pipefail
 # The verdict is CodeRabbit's latest decision on the pull request's LAST commit.
 # Its green check alone is no verdict: a review it skipped, paused or had no
 # allowance for ends as a finished check too. A change request from anybody else
-# holds back the merge as well, so it is listed with the findings.
+# holds back the merge as well, so it is listed with the findings. CodeRabbit's
+# own on an earlier commit is only named: it reads every new commit again, and
+# the merge step asks it for the approval that takes the request back.
 #
 # Exit:
 #   0  ready for github-pr-merge, or merged already
-#   1  something to fix or to answer; it is listed
+#   1  something to fix, to answer or to decide; it is listed
 #   2  wrong use, or GitHub could not be read
-#   3  not done: the review, its verdict or a check is still to come
+#   3  not done: the review, its verdict, a check or GitHub's own answer about
+#      conflicts is still to come
 #   4  no review will come by itself; the reason is printed
 
 HERE=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
@@ -105,6 +108,7 @@ $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
 | "\($run.output.title // "") \($run.output.summary // "")" as $said
 | (if $pr.merged then "merged"
    elif $pr.state == "closed" then "closed"
+   elif $pr.draft then "draft"
    elif $verdict.state == "APPROVED" and $verdict.commit_id == $head then "approved"
    elif $run == null then "absent"
    elif $run.status != "completed" then "reviewing"
@@ -117,6 +121,7 @@ $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
    else "reviewed" end) as $state
 | {merged: "It is merged.",
    closed: "It was closed without a merge.",
+   draft: "It is a draft. CodeRabbit leaves drafts alone, and nobody can merge one.",
    approved: "CodeRabbit approved commit \($commit).",
    absent: "CodeRabbit has not started on commit \($commit).",
    reviewing: "CodeRabbit is reviewing commit \($commit).",
@@ -127,7 +132,10 @@ $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
    settling: "CodeRabbit finished with commit \($commit) a moment ago; its verdict can follow within three minutes.",
    skipped: "CodeRabbit did not review commit \($commit): \($said | gsub("\\s+"; " ") | .[0:200])",
    reviewed: "CodeRabbit reviewed commit \($commit) and left no verdict."} as $lines
-| {state: $state, line: $lines[$state], due: $due, conflict: ($pr.mergeable == false), running: $running,
+# GitHub works out whether it conflicts after every push, and says null until then.
+| {state: $state, line: $lines[$state], due: $due, conflict: ($pr.mergeable == false), unsure: ($pr.mergeable == null),
+   running: $running,
+   earlier: (if $verdict.state == "CHANGES_REQUESTED" and $verdict.commit_id != $head then $verdict.commit_id[0:8] else null end),
    # One on an earlier commit stands, but a check that still runs may be the
    # same reviewer reading the new one.
    requests: [$decisions[] | select((cr | not) and .state == "CHANGES_REQUESTED" and (.commit_id == $head or $running == []))
@@ -190,7 +198,7 @@ _list() {
 
 _advice() {
 	local serious
-	serious=$(jq '[.threads[] | select(.reply_state == "unaddressed" and (.severity | IN("critical", "major", "unknown")))] | length' "$WORK/threads.json")
+	serious=$(jq '[.threads[] | select((.answered | not) and (.severity | IN("critical", "major", "unknown")))] | length' "$WORK/threads.json")
 	echo
 	if [ "$serious" -gt 0 ] || [ -s "$WORK/other.txt" ] || [ "$(_get '.requests != []')" = "true" ] || _blocked; then
 		echo "Next: check each finding against the code. Fix the real ones, the small ones"
@@ -202,7 +210,8 @@ _advice() {
 		echo "every thread is closed:"
 	fi
 	echo "  $REPLY $PR --thread ID --class false-positive|rejected-by-design|verified-fixed --body TEXT [--path FILE]"
-	echo "  $REPLY $PR --thread ID --resolve        answered already, or its code is gone"
+	echo "  $REPLY $PR --thread ID --resolve        answered already, or stranded and checked:"
+	echo "      a thread is stranded once its line changed, which does not mean that it is fixed"
 	if grep -q '^=== CR walkthrough' "$WORK/other.txt"; then
 		echo "A pre-merge check reads the text of the pull request and of its issue. Correct"
 		echo "that, then comment: @coderabbitai run pre-merge checks"
@@ -221,6 +230,10 @@ _report() {
 	case "$state" in
 	merged) return 0 ;;
 	closed) return 4 ;;
+	draft)
+		echo "Next, when it is ready: gh pr ready $PR"
+		return 1
+		;;
 	esac
 	_left || return 2
 	_list
@@ -262,7 +275,15 @@ _report() {
 		_next_wait
 		return 3
 	fi
-	[ "$state" = "approved" ] || echo "The merge step asks for its approval."
+	if [ "$(_get .unsure)" = "true" ]; then
+		echo "GitHub has not worked out yet whether it conflicts with its base branch."
+		_next_wait
+		return 3
+	fi
+	if [ "$state" != "approved" ]; then
+		_get '.earlier | strings | "It asked for changes on commit \(.) and has not taken that back."'
+		echo "The merge step asks for its approval."
+	fi
 	echo "Next: nothing is open. Merge it with the github-pr-merge skill."
 }
 

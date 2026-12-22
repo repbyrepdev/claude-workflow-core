@@ -105,21 +105,17 @@ if [ -f "$_SBG_LIB_CALL_REPO" ]; then
 	source "$_SBG_LIB_CALL_REPO"
 fi
 
-# _sbg_runs_git <subcommand> <command> [<text>]: does a segment of the command,
-# split where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
-# subcommand? <subcommand> is a regex, matched from the subcommand on, so it can
-# ask for arguments too. With <text>, a regex, the segment must match that as
-# well: git's own options stand in front of the subcommand. Only segments that
-# name git are read.
+# _sbg_runs_git <subcommand> <command>: does a segment of the command, split
+# where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
+# subcommand? Only segments that name git are read.
 _sbg_runs_git() {
-	local want=$1 rest=$2 text=${3:-} seg sub
+	local want=$1 rest=$2 seg sub
 	declare -f call_repo_git_subcommand >/dev/null 2>&1 || return 1
 	while :; do
 		seg=${rest%%[;&|$'\n']*}
 		case $seg in
 		*git*)
-			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]] &&
-				{ [ -z "$text" ] || [[ $seg =~ $text ]]; }; then
+			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]]; then
 				return 0
 			fi
 			;;
@@ -128,6 +124,51 @@ _sbg_runs_git() {
 		rest=${rest:$((${#seg} + 1))}
 	done
 }
+
+# (#2717) A push that runs no pre-push hook: hooks/pre-push-pipeline-gate.sh
+# would never be asked, and no log would say so. The command is read by the
+# lexer of _lib/shell-write-targets.sh, so a wrapper, a subshell, a string that
+# a shell runs or quotes around the option hide nothing, and text about such a
+# push is no push. What cannot be read counts as one. git takes the option
+# shortened as well: --no-veri.
+#
+# Asked before the markers below, because any caller can set SKILL_WRAPPER
+# (#2548) and no wrapper pushes this way. GH_SKILL_BYPASS_SKIP in front of the
+# push itself lets it through: the owner is asked for that one each time.
+_SBG_LIB_LEXER="$(dirname "${BASH_SOURCE[0]}")/../_lib/shell-write-targets.sh"
+if [ -f "$_SBG_LIB_LEXER" ]; then
+	# shellcheck source=../_lib/shell-write-targets.sh
+	source "$_SBG_LIB_LEXER"
+fi
+_sbg_unseen_push() {
+	local plain="" runs="" run="" sep=$'\035'
+	# Nearly every command ends here, before the lexer. Quotes and backslashes
+	# can split a word, so the second look goes without them.
+	case "$CMD" in *p*u*s*h*) ;; *) return 1 ;; esac
+	plain=$(printf '%s' "$CMD" | tr -d "\"'\\\\\n" | tr '[:upper:]' '[:lower:]')
+	case "$plain" in *push*) ;; *) return 1 ;; esac
+	case "$plain" in *--no-veri* | *core.hookspath*) ;; *) return 1 ;; esac
+	if ! declare -F shell_runs >/dev/null 2>&1 || ! runs=$(printf '%s' "$CMD" | shell_runs git); then
+		if grep -qE '(^|[[:space:]])GH_SKILL_BYPASS_SKIP=1([[:space:]]|$)' <<<"$CMD"; then
+			return 1
+		fi
+		return 0
+	fi
+	while IFS= read -r run; do
+		run=$sep$run
+		case "$run" in *"${sep}GH_SKILL_BYPASS_SKIP=1$sep"*) continue ;; esac
+		case "$run" in *"${sep}push$sep"*) ;; *) continue ;; esac
+		case "$run" in *"${sep}--no-veri$sep"* | *"${sep}--no-verif$sep"* | *"${sep}--no-verify$sep"*) return 0 ;; esac
+		case "$run" in *[Cc][Oo][Rr][Ee].[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh]*) return 0 ;; esac
+	done <<<"$runs"
+	return 1
+}
+if [ "${GH_SKILL_BYPASS_SKIP:-0}" != "1" ] && _sbg_unseen_push; then
+	deny "BLOCKED: this push would run without the pre-push gate, and nothing would record it.
+Command: ${CMD:0:120}...
+Push without --no-verify or core.hooksPath. If the gate refuses, it says what is missing: usually the branch's one review (the ship-pr-cycle skill) or a test run (scripts/test-touched.sh).
+If the owner wants this push anyway, the gate has a skip of its own, PIPELINE_GATE_SKIP, which is logged and needs their approval each time."
+fi
 
 # Env override — check process env first, then command-string prefix
 # (v4.17.O). Both return the same exit-0 bypass; the bypass_var tag
@@ -324,20 +365,5 @@ To proceed (in order of preference):
 Emergency override (user-facing — audit-logged): GH_SKILL_BYPASS_SKIP=1 bats <file>"
 	deny "$BATS_DIRECTIVE"
 fi
-
-# git push --no-verify, or a push with another hooks directory, runs no
-# pre-push hook: hooks/pre-push-pipeline-gate.sh would never be asked, and no
-# log would say so (#2717). The gate's own skip is logged, and the owner is
-# asked for it.
-for _c in "$CMD" "$WRAPPED_CMD"; do
-	[ -n "$_c" ] || continue
-	if _sbg_runs_git 'push([[:space:]].*)?[[:space:]]--no-verify' "$_c" ||
-		_sbg_runs_git push "$_c" '[Cc][Oo][Rr][Ee]\.[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh]'; then
-		deny "BLOCKED: this push would run without the pre-push gate, and nothing would record it.
-Command: $(printf '%s' "$CMD" | head -c 120)...
-Push without --no-verify or core.hooksPath. If the gate refuses, it says what is missing: usually the branch's one review (the ship-pr-cycle skill) or a test run (scripts/test-touched.sh).
-If the owner wants this push anyway, the gate has a skip of its own, PIPELINE_GATE_SKIP, which is logged and needs their approval each time."
-	fi
-done
 
 exit 0

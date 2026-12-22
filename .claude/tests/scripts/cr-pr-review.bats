@@ -151,6 +151,23 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	assert_output_lacks "in ONE commit"
 }
 
+@test "a serious finding that GitHub calls outdated is serious until somebody answers it" {
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)]
+		| .threads = [thread("T1"; "Critical"; "Fail closed.") | .isOutdated = true]'
+	run "$CMD" status 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "T1  stranded"
+	assert_output_contains "in ONE commit"
+	assert_output_contains "does not mean that it is fixed"
+	_play
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)]
+		| .threads = [thread("T1"; "Critical"; "Fail closed.") | .isOutdated = true
+			| .comments.nodes += [{author: {login: "someone"}, body: "Fixed in a.sh:14."}]]'
+	run "$CMD" status 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "nothing here is serious"
+}
+
 @test "a finding without a severity counts as a serious one" {
 	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)]
 		| .threads = [thread("T1"; "Minor"; "x") | .comments.nodes[0].body = "Something is off here."]'
@@ -174,6 +191,19 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	[ "$status" -eq 0 ]
 	assert_output_contains "reviewed commit 11111111 and left no verdict."
 	assert_output_contains "The merge step asks for its approval."
+}
+
+@test "CodeRabbit's own older request is named when it left no verdict on the last commit" {
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $old; 900)]'
+	run "$CMD" status 7
+	[ "$status" -eq 0 ]
+	assert_output_contains "It asked for changes on commit 22222222 and has not taken that back."
+	assert_output_contains "The merge step asks for its approval."
+	_play
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $old; 900), review("APPROVED"; $head; 60)]'
+	run "$CMD" status 7
+	[ "$status" -eq 0 ]
+	assert_output_lacks "has not taken that back"
 }
 
 @test "a check that finished a moment ago is no verdict yet" {
@@ -258,6 +288,34 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	run "$CMD" status 7
 	[ "$status" -eq 1 ]
 	assert_output_contains "It conflicts with its base branch"
+}
+
+@test "until GitHub knows whether it conflicts, it is not ready" {
+	_scene '.reviews = [review("APPROVED"; $head; 60)] | .pr.mergeable = null'
+	run "$CMD" status 7
+	[ "$status" -eq 3 ]
+	assert_output_contains "GitHub has not worked out yet whether it conflicts"
+	assert_output_lacks "github-pr-merge"
+	_scene '.reviews = [review("APPROVED"; $head; 60)]'
+	run "$CMD" wait 7
+	[ "$status" -eq 0 ]
+	assert_output_contains "has not worked out yet"
+	assert_output_contains "Merge it with the github-pr-merge skill"
+}
+
+@test "a draft is not ready, whatever CodeRabbit said, and nobody waits for it" {
+	_scene '.reviews = [review("APPROVED"; $head; 60)] | .pr.draft = true'
+	run "$CMD" status 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "It is a draft."
+	assert_output_contains "gh pr ready 7"
+	assert_output_lacks "github-pr-merge"
+	_play
+	_scene '.pr.draft = true | .runs = []'
+	run "$CMD" wait 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "gh pr ready 7"
+	[ ! -e "$SCENES/slept" ]
 }
 
 @test "a finding outside the diff has no thread, and is shown all the same" {

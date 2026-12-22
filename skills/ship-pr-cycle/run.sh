@@ -88,6 +88,13 @@ need_commits() {
 		die "commit your changes first: $1"
 }
 
+# As in branch_review_check: an earlier branch of this name left no record here.
+has_record() {
+	local base
+	base=$(branch_review_base "$REPO" "$HEAD_SHA") &&
+		branch_review_has_record "$REPO" "$BRANCH" "$base" "$HEAD_SHA"
+}
+
 # Drop the directories of branches this repository no longer has.
 prune() {
 	local d f b
@@ -135,21 +142,16 @@ comments anywhere. Do the reading yourself; do not hand it to other agents.
 - Branch: $BRANCH, commit $HEAD_SHA
 - Read a file as reviewed with: git -C "$REPO" show $HEAD_SHA:PATH
 EOF
-	if [ -n "$since" ] && git -C "$REPO" cat-file -e "$since^{commit}" 2>/dev/null; then
+	if [ -n "$since" ]; then
 		cat <<EOF
-- The change: git -C "$REPO" diff -M $since $HEAD_SHA -- PATH
+- The change: git -C "$REPO" diff -M --text $since $HEAD_SHA -- PATH
 
 An earlier review covered this branch up to $since. Report only on what is
 new since then.
 EOF
 	else
 		cat <<EOF
-- The change: git -C "$REPO" diff -M $base $HEAD_SHA -- PATH
-EOF
-		[ -z "$since" ] || cat <<EOF
-
-An earlier review covered this branch up to a commit that no longer exists,
-so this shows the whole change. Look for the new lines counted below.
+- The change: git -C "$REPO" diff -M --text $base $HEAD_SHA -- PATH
 EOF
 	fi
 	cat <<EOF
@@ -168,7 +170,15 @@ EOF
 		list_files "$here" "$unseen"
 	fi
 	if [ -n "$gone" ]; then
-		printf '\n## Deleted files\n\nYou need not read these. Check that nothing still uses them.\n\n'
+		cat <<EOF
+
+## Deleted files
+
+You need not read these. Check that nothing still uses them. A file that moved
+is here under its old name: with both names as PATH, the command above shows
+only what changed in it.
+
+EOF
 		awk '{ print "- " $0 }' <<<"$gone"
 	fi
 	cat <<EOF
@@ -228,22 +238,23 @@ cmd_start() {
 	prune
 	if [ "$again" -eq 0 ] && asked=$(jq -er --arg base "$base" --arg head "$HEAD_SHA" \
 		'select(.base == $base and .head == $head) | .prompt' "$DIR/request.json" 2>/dev/null); then
-		echo "This review has been asked for already, and no report has come back."
+		echo "This review has been asked for already, and no report is recorded."
+		rm -f "$DIR/not-recorded"
 		say_prompt "$asked"
 		return 0
 	fi
-	if [ "$again" -eq 0 ] && [ -e "$RECORD" ] && [ -n "$(branch_review_open "$RECORD")" ]; then
+	if [ "$again" -eq 1 ] || ! has_record; then
+		rm -f "$RECORD" "$DIR/seen.patch"
+	elif [ -n "$(branch_review_open "$RECORD")" ]; then
 		branch_review_check "$REPO" "$BRANCH" "$HEAD_SHA" || true
 		die "settle the open blockers first. The next reviewer then reads the fixes too."
 	fi
 	# From here on an earlier request counts for nothing: its reviewer was not
 	# given the lines that request.patch is about to hold.
-	rm -f "$DIR/request.json" "$DIR"/rejected.*
+	rm -f "$DIR/request.json" "$DIR/not-recorded" "$DIR"/rejected.*
 	branch_review_patch "$REPO" "$base" "$HEAD_SHA" >"$DIR/request.patch" || die "git could not diff $BRANCH."
 	room=$(branch_review_room "$DIR/request.patch" "$files")
-	if [ "$again" -eq 1 ]; then
-		rm -f "$RECORD" "$DIR/seen.patch"
-	elif [ -e "$RECORD" ]; then
+	if [ -e "$RECORD" ]; then
 		since=$(jq -er '.head | strings' "$RECORD") || die "$RECORD is damaged. Run: $CMD start --again"
 		unseen=$(branch_review_unseen "$DIR/seen.patch" "$DIR/request.patch" "$files") ||
 			die "$DIR/seen.patch is damaged. Run: $CMD start --again"
@@ -277,7 +288,7 @@ EOF
 cmd_status() {
 	local rc=0 notes=""
 	branch_review_check "$REPO" "$BRANCH" "$HEAD_SHA" || rc=$?
-	if [ -e "$RECORD" ]; then
+	if has_record; then
 		notes=$(jq -r '.findings[]? | select(.level == "note") | "  \(.n)  \(.path):\(.line)  \(.text)"' "$RECORD" 2>/dev/null) || notes=""
 		[ -z "$notes" ] || printf 'Notes, which do not block:\n%s\n' "$notes"
 	fi
@@ -299,7 +310,7 @@ section() {
 cmd_settle() {
 	local n="${1:-}" how="${2:-}" path="" base="" before="" now="" evidence="" state=""
 	case "$n" in '' | *[!0-9]*) die "settle needs the number of a blocker: $CMD status" ;; esac
-	[ -e "$RECORD" ] || die "there is no review of $BRANCH to settle. Run: $CMD start"
+	has_record || die "there is no review of $BRANCH to settle. Run: $CMD start"
 	path=$(jq -er --argjson n "$n" '.findings[] | select(.n == $n and .level == "blocker") | .path' "$RECORD") ||
 		die "the review has no blocker $n. Run: $CMD status"
 	shift 2 2>/dev/null || die "say how blocker $n was settled: fixed, or wrong \"EVIDENCE\"."

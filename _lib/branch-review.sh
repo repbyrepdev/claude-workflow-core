@@ -17,8 +17,9 @@
 # that are not among them. So an amend, a squash, or a rebase onto a moved
 # base keeps the review, a small fix does not ask for another one, and a
 # branch that keeps growing does. Lines are matched by their text, wherever
-# they sit: code moved to another file has been read. A binary file or a mode
-# change has no lines, so it needs a review but never outgrows one.
+# they sit: code moved to another file has been read. A renamed file is one
+# removed and one added. A mode change has no lines, so it needs a review but
+# never outgrows one.
 #
 # WHERE. $HOME/.claude/branch-review/<repo>/<branch>/, keyed by the
 # repository's common git directory, so every worktree of a repository finds
@@ -28,6 +29,7 @@
 #   brief.md      what the reviewer reads
 #   record.json   the result: when, by whom, and each finding with its state
 #   seen.patch    the changed lines the record covers
+#   not-recorded  why the report that came back last was not recorded
 #
 # API (<repo> is any directory inside the repository):
 #   branch_review_dir <repo> <branch>         the branch's directory
@@ -43,8 +45,14 @@
 #   branch_review_room <patch> <files>        how many changed lines may follow
 #                                             a review of <files>
 #   branch_review_open <record>               the open blockers, one per line
+#   branch_review_has_record <repo> <branch> <base> <head>
+#                                             is there a record, and is it this
+#                                             branch's?
 #   branch_review_plugin_root <repo> <head>   the plugin release that a consumer
 #                                             pins, in the plugin cache
+#   branch_review_is_copy <repo> <head> <path> <plugin root>
+#                                             is the file a byte copy of one in
+#                                             that release?
 #   branch_review_check <repo> <branch> <head>
 #       rc 0  the branch may be pushed
 #       rc 1  it may not: not reviewed, a blocker is open, or it has outgrown
@@ -122,11 +130,22 @@ branch_review_plugin_root() {
 	printf '%s\n' "$root"
 }
 
+# A consumer's byte copy of a plugin file was reviewed and tested in the plugin.
+branch_review_is_copy() {
+	local repo="$1" head="$2" path="$3" plugin="$4" oid="" copy=""
+	[ -n "$plugin" ] || return 1
+	oid=$(git -C "$repo" rev-parse --verify --quiet "$head:$path") || return 1
+	for copy in "$plugin/${path#.claude/}" "$plugin/$path"; do
+		[ -f "$copy" ] && [ "$oid" = "$(git hash-object --no-filters -- "$copy")" ] && return 0
+	done
+	return 1
+}
+
 # Prose, pictures and generated files: nothing in them can break a push.
 # Agent instructions (CLAUDE.md, AGENTS.md, SKILL.md) do change behaviour, so
 # they are not on the list.
 _branch_review_exempt() {
-	local repo="$1" head="$2" path="$3" plugin="$4" oid="" copy=""
+	local repo="$1" head="$2" path="$3" plugin="$4"
 	case "$path" in
 	openwiki/* | docs/*.md | README*.md | */README*.md | CHANGELOG*.md | LICENSE*) return 0 ;;
 	*.png | *.jpg | *.jpeg | *.gif | *.svg | *.webp | *.ico | *.pdf) return 0 ;;
@@ -136,20 +155,16 @@ _branch_review_exempt() {
 		git -C "$repo" cat-file -e "$head:.coderabbit.base.yaml" 2>/dev/null && return 0
 		;;
 	esac
-	# A consumer's byte copy of a plugin file was reviewed in the plugin.
-	[ -n "$plugin" ] || return 1
-	oid=$(git -C "$repo" rev-parse --verify --quiet "$head:$path") || return 1
-	for copy in "$plugin/${path#.claude/}" "$plugin/$path"; do
-		[ -f "$copy" ] && [ "$oid" = "$(git hash-object --no-filters -- "$copy")" ] && return 0
-	done
-	return 1
+	branch_review_is_copy "$repo" "$head" "$path" "$plugin"
 }
 
 # Git puts quotes around a name with a tab, a quote or a backslash in it. They
-# are dropped here and in branch_review_patch, so that both give one name.
+# are dropped here and in branch_review_patch, so that both give one name. A
+# file that moved is listed under both of its names: a hook moved into docs/ is
+# a hook that is gone.
 branch_review_names() {
 	local names=""
-	names=$(git -C "${1:-.}" -c core.quotePath=false diff --name-only -M ${4:+"$4"} "$2" "$3" --) || return 1
+	names=$(git -C "${1:-.}" -c core.quotePath=false diff --name-only --no-renames ${4:+"$4"} "$2" "$3" --) || return 1
 	[ -z "$names" ] || printf '%s\n' "$names" | sed -e 's/^"//' -e 's/"$//'
 }
 
@@ -163,15 +178,17 @@ branch_review_files() {
 	done <<<"$all"
 }
 
-branch_review_patch() {
-	local repo="${1:-.}" base="$2" head="$3" raw=""
-	# Every option that a user's git config could change is given.
-	raw=$(git -C "$repo" -c core.quotePath=false diff -M -U0 --inter-hunk-context=0 \
-		--no-color --no-ext-diff --no-textconv --submodule=short --diff-algorithm=myers \
-		--src-prefix=a/ --dst-prefix=b/ "$base" "$head" -- && printf x) || return 1
+branch_review_patch() (
+	set -o pipefail
+	# Every option that a user's git config could change is given. --text: a
+	# line in .gitattributes, or one NUL byte in a script, would else hide what
+	# the branch changes in it.
+	#
 	# Hunk headers carry the line counts, so an added line that itself reads
 	# "+++ b/x" is never taken for a file header.
-	printf '%s' "${raw%x}" | LC_ALL=C awk '
+	git -C "${1:-.}" -c core.quotePath=false diff --no-renames --text -U0 --inter-hunk-context=0 \
+		--no-color --no-ext-diff --no-textconv --submodule=short --diff-algorithm=myers \
+		--src-prefix=a/ --dst-prefix=b/ "$2" "$3" -- | LC_ALL=C tr -d '\000' | LC_ALL=C awk '
 		function name(s) { sub(/\t$/, "", s); sub(/^"/, "", s); sub(/"$/, "", s); return substr(s, 3) }
 		function count(s,  a) { return split(s, a, ",") > 1 ? a[2] + 0 : 1 }
 		/^\\/ { next }
@@ -180,7 +197,7 @@ branch_review_patch() {
 		/^\+\+\+ / { new = substr($0, 5); path = name(new == "/dev/null" ? old : new); next }
 		/^@@ / { left = count($2) + count($3); next }
 	'
-}
+)
 
 # Blank lines are left out here and below: they match anything and say nothing.
 branch_review_unseen() {
@@ -195,10 +212,13 @@ branch_review_unseen() {
 	' "$1" "$2"
 }
 
+# The lines of a binary file have control characters in them. Nobody read those,
+# so they earn no room.
 branch_review_room() {
 	BRANCH_REVIEW_FILES="$2" LC_ALL=C awk -F '\t' -v floor="$BRANCH_REVIEW_FREE_LINES" -v pct="$BRANCH_REVIEW_FREE_PERCENT" '
 		BEGIN { n = split(ENVIRON["BRANCH_REVIEW_FILES"], f, "\n"); for (i = 1; i <= n; i++) want[f[i]] = 1 }
 		{ line = substr($0, length($1) + 2) }
+		line ~ /[\001-\010\016-\037]/ { next }
 		$1 in want && line ~ /^\+/ && substr(line, 2) !~ /^[[:space:]]*$/ { added++ }
 		END { a = int(added * pct / 100); print (a > floor ? a : floor) }
 	' "$1"
@@ -210,6 +230,26 @@ branch_review_open() {
 		| select(.level == "blocker" and .state == "open")
 		| "  \(.n)  \(.path):\(.line)  \(.text)"
 	' "$1" 2>/dev/null
+}
+
+# A branch that takes the name of a merged or deleted one finds that one's
+# record. The commit that was reviewed tells them apart: a branch has it in its
+# history, past its base, or in its reflog, where an amend and a rebase leave
+# what they replace.
+branch_review_has_record() {
+	local repo="${1:-.}" branch="$2" base="$3" head="$4" rec="" was="" log=""
+	rec=$(branch_review_dir "$repo" "$branch")/record.json || return 1
+	[ -e "$rec" ] || return 1
+	# A damaged one is there, and the caller has to say that it is damaged.
+	was=$(jq -er '.head | strings' "$rec" 2>/dev/null) || return 0
+	if git -C "$repo" merge-base --is-ancestor "$was" "$base" 2>/dev/null; then
+		return 1
+	fi
+	if git -C "$repo" merge-base --is-ancestor "$was" "$head" 2>/dev/null; then
+		return 0
+	fi
+	log=$(git -C "$repo" reflog show --format=%H "refs/heads/$branch" -- 2>/dev/null) || return 1
+	grep -qx -- "$was" <<<"$log"
 }
 
 # The command to name in a message: the skill beside this lib, in the plugin
@@ -224,7 +264,7 @@ _branch_review_cmd() {
 
 branch_review_check() {
 	local repo="${1:-.}" branch="${2:-}" head="${3:-HEAD}"
-	local base="" files="" dir="" rec="" open="" room="" patch="" unseen="" cmd="" total=0
+	local base="" files="" dir="" rec="" open="" room="" patch="" unseen="" cmd="" lost="" total=0
 	cmd=$(_branch_review_cmd)
 	if [ "$(type -t review_base_sha 2>/dev/null)" != "function" ]; then
 		echo "Cannot check the review: _lib/review-base.sh did not load. Fix the plugin install."
@@ -251,8 +291,12 @@ branch_review_check() {
 		return 2
 	}
 	rec="$dir/record.json"
-	if [ ! -e "$rec" ]; then
-		if [ -e "$dir/request.json" ]; then
+	[ ! -s "$dir/not-recorded" ] || lost=$(head -n 1 "$dir/not-recorded")
+	if ! branch_review_has_record "$repo" "$branch" "$base" "$head"; then
+		if [ -n "$lost" ]; then
+			echo "The review of $branch has been asked for, and its report was not recorded: $lost"
+			echo "Ask again, with a new agent: $cmd start"
+		elif [ -e "$dir/request.json" ]; then
 			echo "The review of $branch has been asked for, and no report has come back."
 			echo "If its reviewer is not running, ask again: $cmd start"
 		else
@@ -286,6 +330,7 @@ branch_review_check() {
 	total=$(printf '%s\n' "$unseen" | awk '{ t += $1 } END { print t + 0 }')
 	if [ "$total" -gt "$room" ]; then
 		echo "$branch has outgrown its review. Changed lines that are new since: $total, and $room are allowed."
+		[ -z "$lost" ] || echo "The report on them was not recorded: $lost"
 		echo "The next review reads only those. Run: $cmd start"
 		return 1
 	fi

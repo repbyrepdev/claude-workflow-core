@@ -11,8 +11,9 @@ set -uo pipefail
 # left alone.
 #
 # WHICH SUBAGENT. The one whose prompt carries the "(review ID)" of a review
-# that `ship-pr-cycle start` asked for. A fork is skipped: it carries
-# the session's context, that prompt included, so it is not a fresh reader.
+# that `ship-pr-cycle start` asked for. Its report counts only when that prompt
+# is all it was told: a reviewer that hears what the session believes tends to
+# agree. So a fork's report, which starts from all of it, does not count either.
 #
 # WHERE THE REPORT IS. In last_assistant_message, or, where the subagent
 # hands its report back through a tool call, in that call's `message` in the
@@ -21,7 +22,8 @@ set -uo pipefail
 #
 # A report that cannot be read goes back to the reviewer once, with the
 # reason. If the second one cannot be read either, nothing is recorded, and
-# the push gate keeps refusing.
+# the push gate keeps refusing. Why a report was not recorded is kept beside the
+# request, where the gate finds it.
 #
 # Never exits non-zero: a broken recorder must not trap a subagent.
 
@@ -41,33 +43,46 @@ field() { jq -r --arg k "$1" '.[$k] // empty | tostring' <<<"$input" 2>/dev/null
 
 [ "$(field hook_event_name)" = "SubagentStop" ] || exit 0
 agent_type=$(field agent_type)
-[ "$agent_type" != "fork" ] || exit 0
 agent_id=$(field agent_id)
 transcript=$(field agent_transcript_path)
 [ "${transcript#\~/}" = "$transcript" ] || transcript="$HOME/${transcript#\~/}"
 last=$(field last_assistant_message)
 
-# What the subagent was told: the text at the start of its transcript. What
-# it reads later arrives as tool results, which are not text blocks.
+# What the subagent was told: the first message in its transcript. What it
+# reads later arrives as tool results, which are not text blocks. A fork's
+# transcript starts with the session's own messages.
 prompt=""
-if [ -n "$transcript" ] && [ -r "$transcript" ]; then
-	prompt=$(head -n 40 "$transcript" | jq -rR '
-		fromjson? | select(.type == "user") | .message.content
-		| if type == "string" then . else map(.text? // empty) | join("\n") end
-	' 2>/dev/null | head -c 4000)
+if [ "$agent_type" != "fork" ] && [ -n "$transcript" ] && [ -r "$transcript" ]; then
+	prompt=$(head -n 40 "$transcript" | jq -nrR '
+		first(inputs | fromjson? | select(.type == "user") | .message.content
+			| if type == "string" then . else map(.text? // empty) | join("\n") end)
+	' 2>/dev/null)
 fi
 
 dir="" id=""
 for request in "${requests[@]}"; do
 	id=$(jq -r '.id // empty' "$request" 2>/dev/null)
 	[ -n "$id" ] || continue
-	case "$prompt" in *"(review $id)"*) dir=${request%/*} ;; esac
-	if [ -z "$prompt" ]; then
-		case "$last" in *"BRANCH-REVIEW $id"*) dir=${request%/*} ;; esac
-	fi
+	case "${prompt:-$last}" in
+	*"(review $id)"*) [ -z "$prompt" ] || dir=${request%/*} ;;
+	*"BRANCH-REVIEW $id"*) [ -n "$prompt" ] || dir=${request%/*} ;;
+	esac
 	[ -z "$dir" ] || break
 done
 [ -n "$dir" ] || exit 0
+
+not_recorded() {
+	echo "branch-review-record: the report of review $id was not recorded: $1"
+	printf '%s\n' "$1" >"$dir/not-recorded"
+}
+if [ "$agent_type" = "fork" ]; then
+	not_recorded "it is from a fork, which knows all that the session knows"
+	exit 0
+fi
+if [ -n "$prompt" ] && [ "$prompt" != "$(jq -r '.prompt // empty' "$dir/request.json")" ]; then
+	not_recorded "its reviewer was told more than the prompt that start printed"
+	exit 0
+fi
 
 # The last text of the reviewer that holds the report's first line.
 find_report() {
@@ -99,7 +114,7 @@ done
 # Prints {"found": [...]}, or {"why": "..."} for a report that cannot be read.
 parsed=$(jq -cRs --arg id "$id" '
 	def bare: gsub("^[\\s>*-]+|\\s+$"; "");
-	"^[\\s>*-]*`?(?<path>[^`:]+):(?<line>[0-9]+)(-[0-9]+)?`?\\**\\s*[-\\x{2013}\\x{2014}:]*\\s*\\**\\[(?<level>BLOCKER|NOTE)\\]\\**:?\\s*(?<text>\\S.*)$" as $finding
+	"^[\\s>*-]*(?:[0-9]+[.)]\\s+)?[\\s>*-]*`?(?<path>[^`:]+):(?<line>[0-9]+)(-[0-9]+)?`?\\**\\s*[-\\x{2013}\\x{2014}:]*\\s*\\**\\[(?<level>BLOCKER|NOTE)\\]\\**:?\\s*(?<text>\\S.*)$" as $finding
 	| split("\n")
 	| (map(contains("BRANCH-REVIEW " + $id)) | rindex(true)) as $at
 	| if $at == null then {why: "its first line, \"BRANCH-REVIEW \($id)\", is missing"} else
@@ -112,15 +127,17 @@ parsed=$(jq -cRs --arg id "$id" '
 		| (.found | length) as $n
 		| if .count == null then {why: "it does not end with a line \"FINDINGS: <number>\""}
 			elif .count != $n then {why: "it says FINDINGS: \(.count), and \($n) of its lines have the form of a finding"}
-			else {found: (.found | map({level: (.level | ascii_downcase), path: (.path | bare), line: (.line | tonumber), text: (.text | bare)}))} end
+			else {found: (.found | map({level: (.level | ascii_downcase), path: (.path | bare | sub("^(\\./)+"; "")), line: (.line | tonumber), text: (.text | bare)}))} end
 	end
 ' <<<"$report" 2>/dev/null) || parsed='{"why": "it could not be read"}'
 why=$(jq -r '.why // empty' <<<"$parsed")
 
 if [ -n "$why" ]; then
-	echo "branch-review-record: the report of review $id was not recorded: $why"
 	# Once only, or a reviewer that cannot do it would never end.
-	if [ ! -e "$rejected" ] && printf '%s\n' "$report" >"$rejected"; then
+	if [ -e "$rejected" ] || ! printf '%s\n' "$report" >"$rejected"; then
+		not_recorded "$why"
+	else
+		echo "branch-review-record: the report of review $id was not recorded: $why. Asked for it again."
 		jq -nc --arg why "$why" --arg id "$id" '{"decision": "block", "reason":
 			("Your review report could not be recorded: " + $why + ". Send the whole report again as your final message, in exactly this form, one line per finding:\n\n"
 			+ "BRANCH-REVIEW " + $id + "\npath/to/file:LINE - [BLOCKER] What is wrong, and the case that shows it.\npath/to/file:LINE - [NOTE] What is wrong.\nFINDINGS: 2")}' >&3
@@ -143,10 +160,10 @@ if jq -n --argjson earlier "$earlier" --argjson parsed "$parsed" --slurpfile req
 ' >"$dir/record.json.tmp" &&
 	mv -f "$dir/record.json.tmp" "$dir/record.json" &&
 	mv -f "$dir/request.patch" "$dir/seen.patch"; then
-	rm -f "$dir/request.json" "$dir"/rejected.*
+	rm -f "$dir/request.json" "$dir/not-recorded" "$dir"/rejected.*
 	echo "branch-review-record: review $id recorded: $(jq -r '"blockers: \([.found[] | select(.level == "blocker")] | length), notes: \([.found[] | select(.level == "note")] | length)"' <<<"$parsed")"
 else
 	rm -f "$dir/record.json.tmp"
-	echo "branch-review-record: writing the record of review $id in $dir failed. It is not recorded."
+	not_recorded "writing it in $dir failed"
 fi
 exit 0

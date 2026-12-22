@@ -349,3 +349,55 @@ _expect() { # $1 = command, $2 = expected records (newline-separated)
 		return 1
 	}
 }
+
+# --- shell_runs: which commands run a program (#2717) --------------------------
+
+_runs() { # $1 = command, $2 = expected lines, words joined by " | "; rc 0 or $3
+	local got rc=0
+	got=$(printf '%s' "$1" | shell_runs git) || rc=$?
+	got=$(printf '%s' "$got" | sed $'s/\035$//; s/\035/ | /g; s/\036/<NL>/g; s/\034/<DYN>/g')
+	if [ "$got" != "$2" ] || [ "$rc" -ne "${3:-0}" ]; then
+		printf 'command:  %s\nexpected: %s (rc %s)\ngot:      %s (rc %s)\n' "$1" "$2" "${3:-0}" "$got" "$rc"
+		return 1
+	fi
+}
+
+@test "shell_runs: one line per command that runs it, with all its words" {
+	_runs 'git push -u origin x' 'git | push | -u | origin | x' || return 1
+	_runs 'cd /a && git add . ; git push' $'git | add | .\ngit | push' || return 1
+	_runs 'A=1 B="x y" git push' 'A=1 | B=x y | git | push' || return 1
+	_runs '/usr/bin/git push' '/usr/bin/git | push' || return 1
+	_runs 'git -C "$D" log "a
+b"' 'git | -C | <DYN> | log | a<NL>b' || return 1
+	_runs 'ls -l' '' || return 1
+	_runs '' ''
+}
+
+@test "shell_runs: a wrapper, a substitution, a group and a string that a shell runs hide nothing" {
+	_runs 'timeout 600 git push' 'timeout | 600 | git | push' || return 1
+	_runs 'env -i A=1 git push' 'env | -i | A=1 | git | push' || return 1
+	_runs 'gtimeout 5 git push' 'gtimeout | 5 | git | push' || return 1
+	_runs 'caffeinate -i git push' 'caffeinate | -i | git | push' || return 1
+	_runs 'noglob git push' 'noglob | git | push' || return 1
+	_runs '(git a); { git b; }; ! git c' $'git | a\n{ | git | b\n! | git | c' || return 1
+	_runs 'x=$(git a) git b "$(git c d)" e' $'git | a\ngit | c | d\nx=<DYN> | git | b | <DYN> | e' || return 1
+	_runs "bash -c 'git a; sh -c \"git b\"'" $'git | a\ngit | b' || return 1
+	_runs $'bash <<EOF\ngit a\nEOF' 'git | a'
+}
+
+@test "shell_runs: the name as an argument, in quotes, in a comment or in a heredoc is no run" {
+	_runs 'echo git push' '' || return 1
+	_runs "echo 'x; git push'" '' || return 1
+	_runs 'ls # git push' '' || return 1
+	_runs $'cat <<EOF\ngit push\nEOF' '' || return 1
+	_runs 'git log > git' 'git | log'
+}
+
+@test "shell_runs: rc 1 when the command cannot be read to its end" {
+	_runs "git push 'x" 'git | push | x<NL>' 1 || return 1
+	# Three strings deep is read, a fourth is not.
+	local deep='git push'
+	for _ in 1 2 3; do deep="eval $(printf '%q' "$deep")"; done
+	_runs "$deep" 'git | push' || return 1
+	_runs "eval $(printf '%q' "$deep")" '' 1
+}

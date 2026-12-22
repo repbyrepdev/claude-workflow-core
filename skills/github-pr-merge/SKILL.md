@@ -141,9 +141,12 @@ the command that answers it. Never close a thread without an answer.
 
 ### 4a. Change requests
 
-`run.sh pr status` also lists every change request that still stands, whoever
-made it. It stands until that reviewer approves or the request is dismissed.
-Halt on any, and do not dismiss one to get past it.
+`run.sh pr status` also lists the change requests that still stand. One stands
+until that reviewer approves or the request is dismissed. Halt on any, and do
+not dismiss one to get past it. The exception is CodeRabbit's own request on an
+earlier commit, when it has read the last one and nothing is open: status names
+it and still exits 0, because the gate below asks CodeRabbit for the approval
+that takes it back.
 
 ### 4b. Approving-review gate (#2567) — `_approval-gate.sh`
 
