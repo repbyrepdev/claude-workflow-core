@@ -9,6 +9,9 @@ set -euo pipefail
 # Part of v3.19 meta-learning infrastructure (complements session-start skill
 # which is user-invoked; this is passive boot-time context).
 
+# Before any cd: the hook may have been started by a relative path.
+_SSR_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 # Compact/resume may set cwd outside repo root. If cwd doesn't have a
 # .claude/ child, navigate to the script's resolved repo root. Tests that
 # pre-cd into an isolated tmpdir-with-.claude/ keep their isolation.
@@ -19,10 +22,12 @@ if [ ! -d ".claude" ]; then
 	cd "$REPO_ROOT" || exit 2
 fi
 
-# Telemetry: log hook run at exit (from _lib.sh)
+# Telemetry: log hook run at exit (from _lib.sh). By its full path: after the
+# cd above a relative one is wrong, and bash 3.2 ends a `set -e` script at a
+# file that is not there, `|| true` or not.
 _HOOK_START=$(date +%s)
 # shellcheck source=/dev/null
-source "$(dirname "$0")/_lib.sh" 2>/dev/null || true
+source "$_SSR_DIR/_lib.sh" 2>/dev/null || true
 trap 'hook_log_run "$0" "$?" "$_HOOK_START" 2>/dev/null || true' EXIT
 
 LOG_FILE=".claude/session-log.jsonl"
@@ -154,39 +159,6 @@ if [ -d "$MAINTAIN_LOG_DIR" ]; then
 	else
 		bits="$bits
 • maintain-logs/ exists but has no log files — nightly cron likely never fired. Run \`scripts/install-cron.sh\`."
-	fi
-fi
-
-# 5c. CR budget state (v4.3.G #374). Surface count in last rolling hour so
-# operator knows whether Phase 2 CR CLI is safe to invoke without hitting
-# the shared 5/hour rate limit.
-if [ -x .claude/hooks/cr-budget-check.sh ]; then
-	# `|| echo ""` on the cr-budget-check call: under set -euo pipefail, a
-	# rate-limit / jq-internal / log-race failure inside cr-budget-check.sh
-	# would propagate and abort the entire SessionStart hook.
-	cr_state=$(.claude/hooks/cr-budget-check.sh --json 2>/dev/null || echo "")
-	if [ -n "$cr_state" ]; then
-		# `|| true` on each jq read: cr_state is JSON FROM cr-budget-check.sh,
-		# but a partial/corrupted output would make jq exit 2 and abort the hook.
-		cr_used=$(echo "$cr_state" | jq -r '.used' || true)
-		cr_status=$(echo "$cr_state" | jq -r '.status' || true)
-		# Limit comes from .claude/cr-config.yml — read it from the same JSON
-		# instead of hardcoding `/5` (avoids drift if the config changes).
-		cr_limit=$(echo "$cr_state" | jq -r '.limit' || true)
-		if [ "${cr_used:-0}" -gt 0 ] 2>/dev/null; then
-			cr_next=$(echo "$cr_state" | jq -r '.next_slot_free // ""' || true)
-			# Show denominator only when cr_limit was successfully read from
-			# the SSOT — hardcoding `/5` would drift if .claude/cr-config.yml
-			# rate_limit_per_hour changes.
-			if [ -n "${cr_limit:-}" ]; then
-				cr_line="• CR budget: ${cr_used}/${cr_limit} used in last hour (${cr_status})"
-			else
-				cr_line="• CR budget: ${cr_used} used in last hour (${cr_status})"
-			fi
-			[ -n "$cr_next" ] && cr_line="$cr_line · next slot frees at $cr_next"
-			bits="$bits
-$cr_line"
-		fi
 	fi
 fi
 
@@ -339,13 +311,7 @@ $drift_out" ;;
 	esac
 fi
 
-# 8. Pending local review for HEAD (v4.11 #456/#457). The pre-push gate at
-# .claude/hooks/pre-push-pipeline-gate.sh (v4.3.F #372) refuses push if HEAD
-# has no converged review-log entry. Surfacing at session start means I run
-# Phase 1 + Phase 2 BEFORE hitting the wall, not after — AND now emits the
-# exact skill invocations to fire (not just "run Phase 1") so I can auto-
-# execute rather than re-derive the list each time. Only flags on branches
-# that can actually be pushed (skip if HEAD==main).
+# 8. What is left to do on this branch and on the board.
 HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
 CUR_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
 # 8b. Un-triaged open issues (v4.11 #457). During Actions cap, ai-triage.yml
@@ -370,29 +336,16 @@ else
 • ⚠ untriaged-issue check skipped — gh issue list failed (rate limit / auth / network?)"
 fi
 
-if [ -n "$HEAD_SHA" ] && [ "$CUR_BRANCH" != "main" ] && [ "$CUR_BRANCH" != "HEAD" ]; then
-	REVIEW_LOG=".claude/review-log/${HEAD_SHA}.jsonl"
-	if [ ! -f "$REVIEW_LOG" ]; then
-		SHORT_SHA=$(git rev-parse --short HEAD 2>/dev/null)
-		# Derive the exact agent list from review-config.yml so the suggestion
-		# stays accurate when agents are added/removed. Empty list = no-op.
-		agent_list=""
-		if [ -x .claude/hooks/list-phase1-agents.sh ]; then
-			agent_list=$(.claude/hooks/list-phase1-agents.sh main 2>/dev/null | paste -sd, - 2>/dev/null || true)
-		fi
-		bits="$bits
-• ⚠ HEAD ($SHORT_SHA) on branch \`${CUR_BRANCH}\` has no review-log — pre-push gate will block push.
-  Run in order:
-  1. Phase 0 (auto) — security-guidance hook already fires on Edit/Write
-  2. Phase 1 LOCAL parallel — agents for this diff: ${agent_list:-unknown, run list-phase1-agents.sh}
-     • pr-review-toolkit: launch each agent via Agent tool subagent_type=pr-review-toolkit:<name>
-     • /security-review skill (Skill tool: security-review)
-     • semgrep: \`semgrep scan --config=auto --error\` or mcp__plugin_semgrep_semgrep__semgrep_scan
-     Iterate ≤3 rounds, log via \`.claude/hooks/review-log.sh phase1 <round> <agent> <findings> ok\`
-  3. Phase 2 LOCAL — \`coderabbit review --agent -t committed --base main\` ONCE after Phase 1 clean
-     Log via \`.claude/hooks/review-log.sh phase2 <findings> clean\`
-  4. Phase 3 REMOTE — CR-in-CI runs on PR-open (required gate, shares bucket with Phase 2)"
-	fi
+# 8c. (#2717) The branch's one local review. The push gate refuses a branch
+# without it, so say so here first, with the command that comes next. It is the
+# gate's own function, so the two cannot disagree. main and a detached HEAD are
+# not pushed.
+if [ -n "$HEAD_SHA" ] && [ "$CUR_BRANCH" != "main" ] && [ "$CUR_BRANCH" != "HEAD" ] &&
+	[ -r "$_SSR_DIR/../_lib/branch-review.sh" ]; then
+	# shellcheck source=../_lib/branch-review.sh
+	. "$_SSR_DIR/../_lib/branch-review.sh"
+	review=$(branch_review_check . "$CUR_BRANCH" "$HEAD_SHA" 2>/dev/null) || bits="$bits
+• Before the next push: $review"
 fi
 
 # 9. Orphan audit (v4.11.1). User 2026-04-20: "ensure local matches main
@@ -462,7 +415,7 @@ else
 	if [ "$dash_rc" -ne 0 ]; then
 		bits="$bits
 • ⚠ Dashboard #24 unreachable ($(printf '%s' "$dash_out" | head -c 80)) — check gh auth / rate limit"
-	elif ! printf '%s\n' "$dash_out" | grep -q '^## Pending Approval'; then
+	elif ! grep -q '^## Pending Approval' <<<"$dash_out"; then
 		# Format canary: if the "## Pending Approval" header ever disappears
 		# upstream (Renovate renames it), awk silently returns 0 and majors
 		# float by unnoticed. Flag the format drift loudly so the fix comes
@@ -506,18 +459,15 @@ if [ -n "${latest_log:-}" ] && [ -f "$latest_log" ]; then
 	fi
 fi
 
-# 12. v4.23-O (#561): flag PIPELINE_GATE_SKIP overuse. Gate is an
-# emergency bypass, not a routine — >3/day suggests the gate's
-# thresholds are wrong OR Phase 1 discipline slipped systematically.
+# 12. v4.23-O (#561): flag PIPELINE_GATE_SKIP overuse. A skip is for an
+# emergency, not a routine: more than 3 a day means that the gate asks for
+# something nobody can give it, which is a fault to fix.
 SKIP_LOG="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/logs/pipeline-skip.jsonl"
 if [ -f "$SKIP_LOG" ]; then
 	today=$(date -u +%Y-%m-%d)
-	# #2545: the log carries rows from TWO producers (pre-push bypasses and
-	# phase2 round-cap overrides — distinguished by the `gate` field; rows
-	# predating the field were all written by the pre-push hook), so the
-	# warning segments by gate rather than conflating them. ONE jq pass
-	# yields both the total and the breakdown (phase2 r2: a grep count plus
-	# a second jq scan re-read the file for numbers one pass provides);
+	# #2545: a row names the gate that was skipped, so the warning counts
+	# them apart; rows older than that field are all from the pre-push hook.
+	# ONE jq pass yields both the total and the breakdown;
 	# `(.ts // "")` keeps a legacy ts-less row from breaking the filter.
 	# jq absent/failing degrades to the original grep total, un-segmented
 	# (`|| true`, NOT `|| echo 0`: grep -c no-match outputs '0' AND exits 1,
@@ -534,7 +484,7 @@ if [ -f "$SKIP_LOG" ]; then
 	fi
 	if [ "${today_count:-0}" -gt 3 ] 2>/dev/null; then
 		bits="$bits
-• ⚠ PIPELINE_GATE_SKIP used $today_count time(s) today${gate_breakdown:+ ($gate_breakdown)} — emergency bypass is running routine. Review whether gate thresholds need adjustment (see v4.23-A scaler) or Phase 1 discipline slipped."
+• ⚠ PIPELINE_GATE_SKIP used $today_count time(s) today${gate_breakdown:+ ($gate_breakdown)} — a skip has become the routine. Find out why the gate keeps refusing, and fix that."
 	fi
 fi
 
@@ -555,7 +505,7 @@ if [ -f "$BATS_LOG" ] && command -v jq >/dev/null 2>&1; then
 	# recent match. If there's no match, the pipeline emits empty and the
 	# final jq turns that into "". Prior `grep -q && _reverse | ...`
 	# double-scanned the file for the same signal.
-	latest_baseline_ts=$(_reverse "$BATS_LOG" 2>/dev/null | grep -m1 '"baseline":true' | jq -r '.ts // ""' 2>/dev/null || echo "")
+	latest_baseline_ts=$(grep -m1 '"baseline":true' < <(_reverse "$BATS_LOG" 2>/dev/null) | jq -r '.ts // ""' 2>/dev/null || echo "")
 	if [ -z "$latest_baseline_ts" ]; then
 		bits="$bits
 • ⚠ No bats baseline run recorded yet — install via scripts/install-bats-baseline-scheduler.sh (weekly cron for v4.23-V)."

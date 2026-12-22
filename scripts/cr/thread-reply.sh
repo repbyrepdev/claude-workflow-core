@@ -1,48 +1,41 @@
 #!/bin/bash
 set -euo pipefail
-# (#2548) Classify unresolved CodeRabbit review threads and REPLY to them.
+# (#2548, #2718) A pull request's open CodeRabbit threads: list them, answer
+# one with evidence, and close it.
 #
-# The cycle has a stage for FIXING a CR finding (cr-autofix → coderabbit:autofix)
-# and no stage for the other three outcomes. When a thread is verified-fixed, a
-# false positive, or a deliberate rejection, the standing rule says do NOT
-# resolve it by hand — but nothing said what to do instead, so the cycle stalled
-# at merge-gate with non-zero threads and no defined next action. Observed on
-# PR #2540 (5 threads, only 1 fixable by writing code) and again on #2635, where
-# the operator posted both replies by hand.
+# A finding is fixed in the code, or it is answered here as one of these:
 #
-# The gap this closes: the rule says don't resolve; this says reply, with
-# evidence, and let CR resolve.
+#   verified-fixed      The fix is in the commit under review. Needs --path, and
+#                       `git show HEAD:<path>` must work: a commit message once
+#                       claimed a fix that the tree did not have (#2540).
+#   false-positive      The finding is wrong. Show what disproves it.
+#   rejected-by-design  The finding is right and stays as it is. Say why.
 #
-#   actionable       → NOT handled here. Back to coderabbit:autofix.
-#   verified-fixed   → reply citing the commit + the line range, GATED on
-#                      `git show HEAD:<path>` actually succeeding.
-#   false-positive   → reply with the disproof (command + output).
-#   rejected-by-design → reply with the rationale + where it is recorded.
+# The answer closes the thread too (#2718). CodeRabbit writes back but leaves a
+# declined finding open, and it approves a commit only once every thread on the
+# pull request is closed. It may still object after that. What it wrote last in
+# a thread that it did not close itself is listed under "answers", because
+# nothing else reads a closed thread.
 #
-# NEVER fires resolveReviewThread. The reply is the action; CR resolving is the
-# outcome. That is the whole point — see resolve-stranded.sh for the one place
-# manual resolution IS correct (stranded = isResolved:false + isOutdated:true).
-#
-# reply_state is read SERVER-SIDE, not from a local log: a thread counts as
-# `replied-awaiting-CR` when a non-coderabbitai comment follows CR's first one.
-# Server state survives a session reset and cannot drift from the real PR.
+# Whether a thread has an answer is read from GitHub each time, never from a
+# local log, so it survives a session and cannot drift from the pull request.
 #
 # Usage:
-#   scripts/cr/thread-reply.sh <pr>                    # human-readable table
-#   scripts/cr/thread-reply.sh <pr> --list             # same, explicit
-#   scripts/cr/thread-reply.sh <pr> --count            # unaddressed count only
-#   scripts/cr/thread-reply.sh <pr> --json             # buckets + per-thread
-#   scripts/cr/thread-reply.sh <pr> --thread <node-id> \
-#       --class <verified-fixed|false-positive|rejected-by-design> \
-#       --body <text> [--path <p>]        # --path REQUIRED for verified-fixed
-#   ... --dry-run                                      # read + print, no mutation
+#   thread-reply.sh PR [--list | --count | --json]
+#   thread-reply.sh PR --thread ID --class CLASS --body TEXT [--path FILE]
+#                      [--keep-open] [--dry-run]
+#   thread-reply.sh PR --thread ID --resolve [--dry-run]
+#                      Closes a thread that has an answer, or that is outdated.
+#                      Outdated says that its line changed, not that the finding
+#                      is fixed: check that first.
 #
-# Exit: 0 ok · 2 usage/precondition · 3 reply refused (evidence gate failed)
+# Exit: 0 done, 2 wrong use or GitHub could not be read, 3 refused because the
+# evidence is missing.
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-# Both sources are guarded, matching the sibling hooks: an absent lib would
-# otherwise leave the predicate variable empty, and `select( == 0)` is a jq
-# syntax error at runtime — a confusing crash in place of a clear refusal.
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+# Both sources are guarded: an absent lib would leave the predicate variables
+# empty, and `select( == 0)` is a jq syntax error at runtime, a confusing crash
+# in place of a clear refusal.
 for _dep in "$SCRIPT_DIR/../_common.sh" "$SCRIPT_DIR/../../_lib/cr-thread-state.sh"; do
 	if [ ! -r "$_dep" ]; then
 		echo "thread-reply: required lib not readable: $_dep" >&2
@@ -51,9 +44,8 @@ for _dep in "$SCRIPT_DIR/../_common.sh" "$SCRIPT_DIR/../../_lib/cr-thread-state.
 done
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"
-# (#2548) SSOT for the replied/unaddressed predicate — shared with
-# hooks/_pr-cr-findings.sh so the STAGE and the MERGE GATE cannot disagree
-# about whether a thread has been answered.
+# (#2548) How a thread reads, shared with hooks/_pr-cr-findings.sh so that this
+# list and the merge gate cannot disagree.
 # shellcheck source=../../_lib/cr-thread-state.sh
 source "$SCRIPT_DIR/../../_lib/cr-thread-state.sh"
 
@@ -67,6 +59,8 @@ THREAD_ID=""
 CLASS=""
 BODY=""
 SUBJECT_PATH=""
+KEEP_OPEN=0
+RESOLVE_ONLY=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -107,6 +101,14 @@ while [ "$#" -gt 0 ]; do
 		SUBJECT_PATH="$2"
 		shift 2
 		;;
+	--keep-open)
+		KEEP_OPEN=1
+		shift
+		;;
+	--resolve)
+		RESOLVE_ONLY=1
+		shift
+		;;
 	-h | --help)
 		grep '^#' "$0" | sed 's/^# \?//'
 		exit 0
@@ -137,13 +139,52 @@ if [ "$MODE" != "reply" ]; then
 	[ -n "$CLASS" ] && _stray="$_stray --class"
 	[ -n "$BODY" ] && _stray="$_stray --body"
 	[ -n "$SUBJECT_PATH" ] && _stray="$_stray --path"
+	[ "$KEEP_OPEN" = "1" ] && _stray="$_stray --keep-open"
+	[ "$RESOLVE_ONLY" = "1" ] && _stray="$_stray --resolve"
 	[ -z "$_stray" ] ||
 		scm_fail "reply-only option(s)$_stray given in --$MODE mode; add --thread <id> to post a reply, or drop them to read"
+fi
+
+# --- wrong use, before any network call -----------------------------------
+if [ "$MODE" = "reply" ] && [ "$RESOLVE_ONLY" = "1" ]; then
+	if [ -n "$CLASS$BODY$SUBJECT_PATH" ] || [ "$KEEP_OPEN" = "1" ]; then
+		scm_fail "--resolve closes a thread as it is; to answer it, use --class and --body instead"
+	fi
+elif [ "$MODE" = "reply" ]; then
+	[ -n "$CLASS" ] || scm_fail "--thread requires --class"
+	[ -n "$BODY" ] || scm_fail "--thread requires --body"
+	case "$CLASS" in
+	actionable)
+		# An actionable finding is closed by CHANGING THE CODE. An answer here
+		# would let a real defect leave with prose attached.
+		echo "thread-reply: class 'actionable' is not repliable — fix it in the code instead." >&2
+		echo "  Commit the fix and push it together with the others of this round; the" >&2
+		echo "  next review confirms it. The reply classes are for findings that need" >&2
+		echo "  EVIDENCE, not a code change." >&2
+		exit 2
+		;;
+	verified-fixed)
+		[ -n "$SUBJECT_PATH" ] || scm_fail "--class verified-fixed requires --path (the file whose fix is being claimed)"
+		;;
+	false-positive | rejected-by-design) ;;
+	*)
+		scm_fail "--class must be one of: actionable | verified-fixed | false-positive | rejected-by-design"
+		;;
+	esac
 fi
 
 # Separate stderr so a warning on the success path cannot pollute the value.
 TMPERR=$(mktemp) || scm_fail "mktemp failed"
 trap 'rm -f "$TMPERR"' EXIT
+
+if [ "$CLASS" = "verified-fixed" ] && ! git show "HEAD:$SUBJECT_PATH" >/dev/null 2>"$TMPERR"; then
+	echo "thread-reply: REFUSING the verified-fixed reply." >&2
+	echo "  git show HEAD:$SUBJECT_PATH failed — that path is not in the" >&2
+	echo "  committed tree at HEAD, so the fix being claimed is not there." >&2
+	echo "  $(head -c 300 "$TMPERR" 2>/dev/null || echo "")" >&2
+	exit 3
+fi
+
 if ! OWNER_REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>"$TMPERR"); then
 	scm_fail "gh repo view failed: $(cat "$TMPERR" 2>/dev/null || echo "")"
 fi
@@ -152,9 +193,8 @@ REPO="${OWNER_REPO#*/}"
 
 # --- read: every review thread, paginated ---------------------------------
 #
-# Paginated rather than first:100 like resolve-stranded.sh, because this
-# feeds the MERGE GATE: a PR whose 101st thread is unaddressed must not read
-# as clean. Truncation here would be a fail-open.
+# Paginated, because the merge depends on it: a PR whose 101st thread is
+# unaddressed must not read as clean. Truncation here would be a fail-open.
 _fetch_threads() {
 	local cursor="" page all="[]" has_next page_n=0
 	while :; do
@@ -171,8 +211,10 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
           id
           isResolved
           isOutdated
+          resolvedBy { login }
           path
           line
+          originalLine
           comments(first: 100) {
             nodes { author { login } body }
           }
@@ -190,10 +232,8 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
 		# valid but empty response — `{}` — passes the .errors check above,
 		# and then `$a + null` in jq is the IDENTITY, not an error: the page
 		# merges cleanly, `hasNextPage` reads as null so pagination stops, and
-		# on page 1 the whole function returns []. `--count` prints 0, the
-		# stage advances, and the merge gate is told there is nothing to
-		# answer. That is the fail-open this script exists to prevent, hidden
-		# behind an operator that quietly does nothing.
+		# on page 1 the whole function returns []: nothing to answer, said of
+		# a pull request that was never read.
 		printf '%s' "$page" |
 			jq -e '(.data.repository.pullRequest.reviewThreads.nodes | type) == "array"' >/dev/null 2>&1 ||
 			scm_fail "reviewThreads page $page_n has no .data.repository.pullRequest.reviewThreads.nodes ARRAY — refusing to read that as zero threads"
@@ -218,57 +258,59 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
 	printf '%s' "$all"
 }
 
-# Classify: unresolved threads only. `replied-awaiting-CR` when any comment
-# AFTER CR's first is authored by someone other than coderabbitai.
+# The open threads that CodeRabbit began, worst first, each with its state:
 #
-# WHAT `stranded` IS AND IS NOT, for whoever reads the --json output next:
-# it is a reported reply_state and a top-level count, and it is deliberately
-# NOT part of `unaddressed`. That is a classification boundary, not a
-# statement that stranded threads are harmless — they ARE counted by
-# hooks/_pr-cr-findings.sh (STRANDED_COUNT), and ship-pr-cycle holds the
-# cr-thread-reply stage on a non-zero stranded count in its own arm. They are
-# separate because the REMEDY is opposite: a stranded thread is the one case
-# where manual resolution is correct and a reply is refused. A consumer
-# deciding whether anything blocks must read both counts, never `unaddressed`
-# alone.
+#   unaddressed          only CodeRabbit has spoken, or it spoke last
+#   replied-awaiting-CR  answered, and still open
+#   stranded             open, but the code it was about has changed, which
+#                        does not mean that the finding is fixed. It counts at
+#                        the merge gate too. It is not part of `unaddressed`:
+#                        once the fix is checked it needs closing, no answer.
+#
+# `answered` says for each of them whether somebody else spoke last.
+#
+# CodeRabbit's own threads only, by the same shared test as the merge gate: a
+# person's thread is not a finding to answer with evidence.
 _classify() {
-	jq -c '
+	jq -c "$CR_DEFS_JQ"'
 	  [ .[]
 	    | select(.isResolved == false)
-	    # CR-authored threads only, from the SAME shared fragment the MERGE
-	    # GATE uses (hooks/_pr-cr-findings.sh). Without this the stage counted
-	    # human-opened review threads as CR findings, held the cycle on them,
-	    # and told the operator to reply with evidence to their own comment.
 	    | select( '"$CR_THREAD_IS_CR_AUTHORED_JQ"' )
 	    | . as $t
-	    | ($t.comments.nodes // []) as $c
 	    | ( '"$CR_THREAD_HUMAN_REPLY_COUNT_JQ"' ) as $human
 	    | {
 		id: $t.id,
 		path: ($t.path // "?"),
-		line: ($t.line // 0),
+		line: ($t.line // $t.originalLine // 0),
 		outdated: $t.isOutdated,
-		author: ($c[0].author.login // "unknown"),
-		excerpt: (($c[0].body // "") | gsub("\r"; "") | split("\n")[0] | .[0:90]),
+		answered: ($human > 0),
 		reply_state: (
-		  # THREE states, not two. A stranded thread (isResolved=false AND
-		  # isOutdated=true) was bucketed as `unaddressed`, so the stage held
-		  # and told the operator to REPLY to it — while the header above,
-		  # the merge gate, and the gate deny text all say a stranded thread
-		  # is the ONE case where manual resolution IS correct, via
-		  # scripts/cr/resolve-stranded.sh. Wrong remedy, and the same
-		  # stall-with-no-defined-action this stage exists to remove.
-		  # (No apostrophes here: the jq program is single-quoted.)
 		  if $t.isOutdated then "stranded"
 		  elif $human > 0 then "replied-awaiting-CR"
 		  else "unaddressed" end)
-	      }
+	      } + ($t.comments.nodes[0].body | cr_finding)
+	  ]
+	  | sort_by({critical: 0, major: 1, unknown: 2, minor: 3}[.severity] // 4)'
+}
+
+# What CodeRabbit wrote last in the threads somebody else closed.
+_answers() {
+	jq -c "$CR_DEFS_JQ"'
+	  [ .[]
+	    | select(.isResolved == true)
+	    | select(.resolvedBy.login | cr_login | not)
+	    | select( '"$CR_THREAD_IS_CR_AUTHORED_JQ"' )
+	    | select((.comments.nodes | length) > 2)
+	    | select( '"$CR_THREAD_HUMAN_REPLY_COUNT_JQ"' == 0 )
+	    | {id, path: (.path // "?"), line: (.line // .originalLine // 0),
+	       text: (.comments.nodes | last | .body | cr_lines | join(" ") | .[0:300])}
 	  ]'
 }
 
 if [ "$MODE" != "reply" ]; then
 	THREADS=$(_fetch_threads)
-	RECORDS=$(printf '%s' "$THREADS" | _classify)
+	RECORDS=$(printf '%s' "$THREADS" | _classify) || scm_fail "jq could not read the threads"
+	ANSWERS=$(printf '%s' "$THREADS" | _answers) || scm_fail "jq could not read the closed threads"
 	UNADDRESSED=$(printf '%s' "$RECORDS" | jq '[.[] | select(.reply_state == "unaddressed")] | length')
 	REPLIED=$(printf '%s' "$RECORDS" | jq '[.[] | select(.reply_state == "replied-awaiting-CR")] | length')
 	STRANDED=$(printf '%s' "$RECORDS" | jq '[.[] | select(.reply_state == "stranded")] | length')
@@ -279,9 +321,9 @@ if [ "$MODE" != "reply" ]; then
 		printf '%s\n' "$UNADDRESSED"
 		;;
 	json)
-		jq -n --argjson u "$UNADDRESSED" --argjson r "$REPLIED" \
-			--argjson s "$STRANDED" --argjson t "$TOTAL" --argjson recs "$RECORDS" \
-			'{pr: '"$PR"', unresolved: $t, unaddressed: $u, replied_awaiting_cr: $r, stranded: $s, threads: $recs}'
+		jq -n --argjson pr "$PR" --argjson u "$UNADDRESSED" --argjson r "$REPLIED" \
+			--argjson s "$STRANDED" --argjson t "$TOTAL" --argjson recs "$RECORDS" --argjson answers "$ANSWERS" \
+			'{pr: $pr, unresolved: $t, unaddressed: $u, replied_awaiting_cr: $r, stranded: $s, threads: $recs, answers: $answers}'
 		;;
 	list)
 		if [ "$TOTAL" = "0" ]; then
@@ -289,84 +331,79 @@ if [ "$MODE" != "reply" ]; then
 			exit 0
 		fi
 		echo "PR #$PR — $TOTAL unresolved: $UNADDRESSED unaddressed, $REPLIED replied-awaiting-CR, $STRANDED stranded"
-		if [ "$STRANDED" -gt 0 ]; then
-			echo "  NOTE: stranded threads are NOT repliable. Resolve them instead:"
-			echo "        scripts/cr/resolve-stranded.sh $PR"
-		fi
+		printf '%s\n' "$RECORDS" | jq -r '.[] | "\n[\(.severity)] \(.path):\(.line)  \(.title)\n  \(.id)  \(.reply_state)"'
 		echo ""
-		printf '%-22s %-42s %s\n' "STATE" "PATH:LINE" "EXCERPT"
-		printf '%s\n' "$RECORDS" | jq -r '.[] | "\(.reply_state)\t\(.path):\(.line)\t\(.excerpt)"' |
-			while IFS=$'\t' read -r st loc ex; do
-				printf '%-22s %-42s %s\n' "$st" "$loc" "$ex"
-			done
-		echo ""
-		echo "Reply to an unaddressed thread (node ids via --json):"
+		echo "Answer one, which also closes it:"
 		echo "  $0 $PR --thread <id> --class verified-fixed --path <p> --body '...'"
 		echo "  $0 $PR --thread <id> --class false-positive --body '...'"
 		echo "  $0 $PR --thread <id> --class rejected-by-design --body '...'"
+		if [ "$STRANDED" -gt 0 ]; then
+			echo "Stranded: the code changed since. Check that the finding is fixed. To close them"
+			echo "all without an answer: $SCRIPT_DIR/resolve-stranded.sh $PR"
+		fi
 		;;
 	esac
 	exit 0
 fi
 
-# --- reply ----------------------------------------------------------------
-[ -n "$CLASS" ] || scm_fail "--thread requires --class"
-[ -n "$BODY" ] || scm_fail "--thread requires --body"
-
-case "$CLASS" in
-actionable)
-	# Deliberately refused. An actionable finding is closed by CHANGING THE
-	# CODE, not by explaining it away. Replying here would let a real defect
-	# leave the cycle with prose attached.
-	echo "thread-reply: class 'actionable' is not repliable — fix it instead." >&2
-	echo "  Route it through the cr-autofix stage (coderabbit:autofix), commit," >&2
-	echo "  and let the delta re-review confirm. Reply classes are for findings" >&2
-	echo "  that need EVIDENCE, not a code change." >&2
-	exit 2
-	;;
-verified-fixed)
-	# The evidence gate, made mechanical. On PR #2540 a commit message
-	# claimed a fix (`pcr_newest_complete`, v0.34.135) that had been lost
-	# from the working tree — CR was right to keep flagging it. "Verify
-	# against the committed file, not memory" has to be a command, not a
-	# habit.
-	[ -n "$SUBJECT_PATH" ] || scm_fail "--class verified-fixed requires --path (the file whose fix is being claimed)"
-	if ! git show "HEAD:$SUBJECT_PATH" >/dev/null 2>"$TMPERR"; then
-		echo "thread-reply: REFUSING the verified-fixed reply." >&2
-		echo "  git show HEAD:$SUBJECT_PATH failed — that path is not in the" >&2
-		echo "  committed tree at HEAD, so the fix being claimed is not there." >&2
-		echo "  $(head -c 300 "$TMPERR" 2>/dev/null || echo "")" >&2
-		exit 3
-	fi
-	;;
-false-positive | rejected-by-design) ;;
-*)
-	scm_fail "--class must be one of: actionable | verified-fixed | false-positive | rejected-by-design"
-	;;
-esac
+# --- answer and close -----------------------------------------------------
+THREADS=$(_fetch_threads)
+STATE=$(printf '%s' "$THREADS" | _classify | jq -r --arg id "$THREAD_ID" '.[] | select(.id == $id) | .reply_state') ||
+	scm_fail "jq could not read the threads"
+[ -n "$STATE" ] || scm_fail "$THREAD_ID is not an open CodeRabbit thread on PR #$PR; list them with: $0 $PR"
+if [ "$RESOLVE_ONLY" = "1" ] && [ "$STATE" = "unaddressed" ]; then
+	echo "thread-reply: REFUSING to close a thread nobody has answered. Answer it with --class and --body." >&2
+	exit 3
+fi
 
 if [ "$DRY_RUN" = "1" ]; then
-	echo "[dry-run] would reply to thread $THREAD_ID (class=$CLASS) on PR #$PR:"
-	printf '%s\n' "$BODY" | sed 's/^/    /'
+	if [ "$RESOLVE_ONLY" = "1" ]; then
+		echo "[dry-run] would close thread $THREAD_ID on PR #$PR"
+	else
+		echo "[dry-run] would reply to thread $THREAD_ID (class=$CLASS) on PR #$PR:"
+		printf '%s\n' "$BODY" | sed 's/^/    /'
+	fi
 	exit 0
 fi
 
-if ! REPLY=$(gh api graphql -f "threadId=$THREAD_ID" -f "body=$BODY" -f query='
+URL=""
+if [ "$RESOLVE_ONLY" = "0" ]; then
+	if ! REPLY=$(gh api graphql -f "threadId=$THREAD_ID" -f "body=$BODY" -f query='
 mutation($threadId: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, body: $body}) {
     comment { id url }
   }
 }' 2>"$TMPERR"); then
-	scm_fail "addPullRequestReviewThreadReply failed: $(head -c 400 "$TMPERR" 2>/dev/null || echo "")"
-fi
-if printf '%s' "$REPLY" | jq -e '(.errors // []) | length > 0' >/dev/null 2>&1; then
-	scm_fail "reply mutation returned .errors: $(printf '%s' "$REPLY" | jq -c .errors)"
+		scm_fail "addPullRequestReviewThreadReply failed: $(head -c 400 "$TMPERR" 2>/dev/null || echo "")"
+	fi
+	if printf '%s' "$REPLY" | jq -e '(.errors // []) | length > 0' >/dev/null 2>&1; then
+		scm_fail "reply mutation returned .errors: $(printf '%s' "$REPLY" | jq -c .errors)"
+	fi
+	URL=$(printf '%s' "$REPLY" | jq -r '.data.addPullRequestReviewThreadReply.comment.url // "?"')
+	echo "✓ replied to thread ($CLASS): $URL"
 fi
 
-URL=$(printf '%s' "$REPLY" | jq -r '.data.addPullRequestReviewThreadReply.comment.url // "?"')
+CLOSED=false
+if [ "$KEEP_OPEN" = "0" ]; then
+	if gh api graphql -f "threadId=$THREAD_ID" -f query='
+mutation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) { thread { isResolved } }
+}' 2>"$TMPERR" | jq -e '.data.resolveReviewThread.thread.isResolved == true' >/dev/null 2>&1; then
+		CLOSED=true
+		echo "✓ closed thread $THREAD_ID"
+	fi
+fi
+
 SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 scm_log cr-thread-reply "$(jq -nc --arg pr "$PR" --arg sha "$SHA" --arg tid "$THREAD_ID" \
-	--arg cls "$CLASS" --arg url "$URL" \
-	'{pr: $pr, sha: $sha, thread_id: $tid, class: $cls, reply_state: "replied-awaiting-CR", url: $url}')"
-echo "✓ replied to thread ($CLASS): $URL"
-echo "  CR resolves it; this script never does."
+	--arg cls "$CLASS" --arg url "$URL" --argjson closed "$CLOSED" \
+	'{pr: $pr, sha: $sha, thread_id: $tid, class: $cls, url: $url, closed: $closed}')"
+
+if [ "$KEEP_OPEN" = "0" ] && [ "$CLOSED" = "false" ]; then
+	echo "thread-reply: thread $THREAD_ID is still open: $(head -c 300 "$TMPERR" 2>/dev/null || echo "")" >&2
+	if [ "$RESOLVE_ONLY" = "0" ]; then
+		echo "  Its answer is posted, so do not post it again. Close it with:" >&2
+		echo "  $0 $PR --thread $THREAD_ID --resolve" >&2
+	fi
+	exit 2
+fi

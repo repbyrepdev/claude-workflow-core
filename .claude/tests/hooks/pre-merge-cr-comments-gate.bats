@@ -120,12 +120,23 @@ _gh_returns() {
 	# name the class it actually means.
 	[[ $output == *"UNADDRESSED CodeRabbit findings"* ]] || return 1
 	[[ $output == *"#42"* ]] || return 1
-	# The three resolutions must be spelled out — a refusal that does not say
-	# what to do next is how #2540 and #2635 stalled.
-	[[ $output == *"thread-reply.sh"* ]] || return 1
-	[[ $output == *"resolve-stranded.sh"* ]] || return 1
-	# And the standing rule survives the rewrite.
-	[[ $output == *"NEVER resolve a CR thread by hand"* ]]
+	# What to do next must be spelled out — a refusal that does not say it is
+	# how #2540 and #2635 stalled. A consumer has only the skill.
+	[[ $output == *"in one commit and push once"* ]] || return 1
+	[[ $output == *"bash $TEST_TMP/.claude/skills/ship-pr-cycle/run.sh pr status 42"* ]] || return 1
+}
+
+@test "the command the refusal names is there: in the plugin the script itself" {
+	_install_helper 1
+	mkdir -p "$TEST_TMP/.claude/scripts/cr"
+	touch "$TEST_TMP/.claude/scripts/cr/pr-review.sh"
+	run _run_gate "gh pr merge 42 --squash"
+	[ "$status" -eq 0 ]
+	[[ $output == *"bash $TEST_TMP/.claude/scripts/cr/pr-review.sh status 42"* ]] || return 1
+	local plugin
+	plugin=$(cd "$(dirname "$REAL_SCRIPT")/.." && pwd)
+	[ -f "$plugin/scripts/cr/pr-review.sh" ]
+	[ -f "$plugin/skills/ship-pr-cycle/run.sh" ]
 }
 
 @test "gh pr merge --pr <N> form → PR number extracted (DENIED on findings)" {

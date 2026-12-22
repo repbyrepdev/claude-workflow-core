@@ -60,17 +60,22 @@ _in_repo() { # runs the script with $WORK as the git toplevel
 		bash -c "cd '$WORK' && '$SCRIPT' $1"
 }
 
-@test "scheduler: the file two hooks cite actually exists and is executable" {
+@test "scheduler: the file the session report cites actually exists and is executable" {
 	# The whole finding, in one assertion.
 	[ -x "$SCRIPT" ] || {
-		echo "the remedy hooks point at is still missing"
+		echo "the remedy the session report points at is missing"
 		return 1
 	}
-	# And the hooks still point HERE — a rename would recreate the defect.
-	local citers
-	citers=$(grep -rl 'install-bats-baseline-scheduler' "$REPO_ROOT/hooks" 2>/dev/null | wc -l | tr -d ' ')
-	[ "$citers" -ge 2 ] || {
-		echo "expected the two citing hooks to still reference this script, found $citers"
+	# And the report still points HERE — a rename would recreate the defect.
+	_stub_scheduler
+	printf '#!/bin/sh\nexit 1\n' >"$WORK/bin/gh" # nothing here asks GitHub
+	chmod +x "$WORK/bin/gh"
+	printf '{"ts":"2099-01-01T00:00:00Z","status":"pass","baseline":false}\n' >"$RUN_LOG"
+	run env HOME="$FAKEHOME" PATH="$WORK/bin:$PATH" \
+		bash -c 'cd "$1" && bash "$2" </dev/null 2>/dev/null' _ "$WORK" "$REPO_ROOT/hooks/session-start-report.sh"
+	[ "$status" -eq 0 ]
+	[[ $output == *"No bats baseline run recorded yet"*"install via scripts/install-bats-baseline-scheduler.sh"* ]] || {
+		echo "the session report does not name this script: $output"
 		return 1
 	}
 }

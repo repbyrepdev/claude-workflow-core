@@ -29,7 +29,7 @@ setup() {
 		# manifest + its one declared file exercise the .github byte-SSOT
 		# read/validate/hash path instead of the NOTE-and-skip branch.
 		mkdir -p skills/ship-pr-cycle .github
-		printf '#!/bin/bash\nexit 0\n' >skills/ship-pr-cycle/run.sh
+		printf '#!/bin/bash\nexit 0\n' | tee skills/ship-pr-cycle/SKILL.md >skills/ship-pr-cycle/run.sh
 		chmod +x skills/ship-pr-cycle/run.sh
 		printf 'PR template stub\n' >.github/pull_request_template.md
 		cat >scripts/bootstrap-manifest.yml <<'M'
@@ -97,6 +97,18 @@ teardown() {
 	run pre-commit-hooks/source-hashes-regen-gate.sh
 	[ "$status" -eq 1 ]
 	[[ $output == *".source-hashes.json"* ]]
+}
+
+@test "fails when only the ship-pr-cycle skill is staged, its command or its text (#2717)" {
+	cd "$TEST_TMP" || return 1
+	for f in run.sh SKILL.md; do
+		echo "# v2" >>"skills/ship-pr-cycle/$f"
+		git add "skills/ship-pr-cycle/$f"
+		run pre-commit-hooks/source-hashes-regen-gate.sh
+		[ "$status" -eq 1 ]
+		[[ $output == *".source-hashes.json"* ]] || return 1
+		git reset -q --hard
+	done
 }
 
 @test "passes when staged file + fresh hashes both staged" {

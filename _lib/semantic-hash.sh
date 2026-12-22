@@ -1,6 +1,8 @@
 #!/bin/bash
 set -u
-# v4.30.B #802: semantic content hash for bats-gate + dogfood-gate.
+# v4.30.B #802: semantic content hash, the one that scripts/test.sh logs for
+# each file it tested. Whoever reads that log compares with this hash too:
+# bats-gate, pre-push-pipeline-gate, and dogfood-gate for its own log.
 #
 # Normalize shell scripts via `shfmt -mn` (minify mode — strips comments
 # + collapses whitespace, preserves AST) before hashing. Comment-only +
@@ -61,29 +63,30 @@ compute_semantic_hash() {
 	_compute_hash_from_stdin <"$path"
 }
 
-# Variant: hash from a git-staged blob (not the worktree).
-compute_semantic_hash_staged() {
-	local path=${1:-}
-	[ -n "$path" ] || {
-		echo "compute_semantic_hash_staged: path required" >&2
-		return 1
-	}
-	local tmp
-	tmp=$(mktemp -t sem-hash.XXXXXX) || {
-		echo "compute_semantic_hash_staged: mktemp failed" >&2
-		return 1
-	}
-	if ! git show ":$path" 2>/dev/null >"$tmp"; then
-		rm -f "$tmp"
-		echo "compute_semantic_hash_staged: git show :$path failed" >&2
+# Variant: hash a git blob, not the worktree: ":PATH" is the file as staged,
+# "COMMIT:PATH" the file as committed.
+compute_semantic_hash_blob() {
+	local blob=${1:-} path tmp rc=0
+	path=${blob#*:}
+	if [ -z "$path" ] || [ "$path" = "$blob" ]; then
+		echo "compute_semantic_hash_blob: usage: compute_semantic_hash_blob [COMMIT]:PATH" >&2
 		return 1
 	fi
-	# Inherit the path extension so .sh detection works.
-	local tmp_with_ext
-	tmp_with_ext="$tmp.$(basename "$path")"
-	mv "$tmp" "$tmp_with_ext"
-	local rc=0
-	compute_semantic_hash "$tmp_with_ext" || rc=$?
-	rm -f "$tmp_with_ext"
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/sem-hash.XXXXXX") || {
+		echo "compute_semantic_hash_blob: mktemp failed" >&2
+		return 1
+	}
+	# The copy keeps the file's name, whose extension says that it is shell.
+	if git show "$blob" >"$tmp/${path##*/}" 2>/dev/null; then
+		compute_semantic_hash "$tmp/${path##*/}" || rc=$?
+	else
+		echo "compute_semantic_hash_blob: git show $blob failed" >&2
+		rc=1
+	fi
+	rm -rf "${tmp:?}"
 	return "$rc"
+}
+
+compute_semantic_hash_staged() {
+	compute_semantic_hash_blob ":${1:-}"
 }

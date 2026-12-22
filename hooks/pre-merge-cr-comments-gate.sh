@@ -20,18 +20,15 @@ set -euo pipefail
 # `gh pr merge` invocation, extracts the PR number, runs the same
 # `_pr-cr-findings.sh` helper, and refuses on findings > 0.
 #
-# Resolution paths (mirror existing helper semantics):
-#   1. Fix the code → push → CR re-reviews → auto-resolves matching threads
-#   2. Reply with dogfood evidence + post `@coderabbitai resolve` → CR
-#      bulk-marks all comments resolved when satisfied
-#   3. (Last-resort) Fire `resolveReviewThread` GraphQL mutation per
-#      stranded thread — same path the github-pr-merge skill documents.
+# Ways out (#2718): fix the finding and push, or answer it with evidence, which
+# also closes its thread. scripts/cr/pr-review.sh lists what is open and the
+# command for each.
 #
 # Bypass: PRE_MERGE_CR_GATE_SKIP=1 in command preamble (audit-logged).
 # Use ONLY when CR-CLI sandbox limitations produce verified false-positive
 # findings that have prove-yourself rejection-with-evidence records.
 
-HOOK_DIR=$(cd "$(dirname "$0")" && pwd)
+HOOK_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 LIB_DENY="${HOOK_DIR}/../_lib/hook-deny.sh"
 LIB_SENTINEL="${HOOK_DIR}/../_lib/hook-inline-sentinel.sh"
 
@@ -139,9 +136,9 @@ if [ -z "$WRAPPED_CMD" ]; then
 	WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "$_ws_dq" | head -1)
 fi
 _ghm_fires=0
-if printf '%s' "$CMD" | grep -qE "$GHM_PATTERN"; then
+if grep -qE "$GHM_PATTERN" <<<"$CMD"; then
 	_ghm_fires=1
-elif [ -n "$WRAPPED_CMD" ] && printf '%s' "$WRAPPED_CMD" | grep -qE "$GHM_PATTERN"; then
+elif [ -n "$WRAPPED_CMD" ] && grep -qE "$GHM_PATTERN" <<<"$WRAPPED_CMD"; then
 	_ghm_fires=1
 fi
 if [ "$_ghm_fires" != "1" ]; then
@@ -167,7 +164,7 @@ PR_NUM=""
 # letting the `gh pr merge` proceed UNGATED. The `|| true` keeps a no-match
 # as empty-PR_NUM so control reaches the branch fallback + the friendly
 # `could not extract PR number` deny below (which DOES block).
-if printf '%s' "$CMD" | grep -qE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+'; then
+if grep -qE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+' <<<"$CMD"; then
 	PR_NUM=$(printf '%s' "$CMD" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+' | grep -oE '[0-9]+$' | head -1 || true)
 fi
 # Fallback: extract `--pr <N>` if present.
@@ -209,21 +206,19 @@ if ! "$HELPER" "$PR_NUM" >&2; then
 	# operator Reads the diagnostic. The gate that stops a merge over
 	# unaddressed reviewer findings is exactly the one that must not be
 	# walkable, which is the whole of epic #2544.
+	# In a consumer the skill reaches the plugin's scripts/cr/.
+	_PMCG_CMD="${HOOK_DIR%/*}/scripts/cr/pr-review.sh"
+	[ -f "$_PMCG_CMD" ] || _PMCG_CMD="${HOOK_DIR%/*}/skills/ship-pr-cycle/run.sh pr"
 	_PMCG_BODY="PR #$PR_NUM has UNADDRESSED CodeRabbit findings — merge refused.
 
-Three resolutions, and only these:
-  1. actionable        → fix it in code, push, let the delta re-review confirm.
-  2. verified-fixed / false-positive / rejected-by-design
-                       → reply WITH EVIDENCE via the cr-thread-reply stage:
-                            scripts/cr/thread-reply.sh $PR_NUM --list
-                            scripts/cr/thread-reply.sh $PR_NUM --thread <id> --class <c> --body '...'
-                          A replied thread becomes 'replied-awaiting-CR', which does NOT block.
-                          NEVER resolve a CR thread by hand — reply, and let CR resolve.
-  3. stranded (isResolved=false + isOutdated=true)
-                       → scripts/cr/resolve-stranded.sh $PR_NUM  (the one place manual resolution IS correct)
+See what is open, and the command that answers each finding:
+  bash $_PMCG_CMD status $PR_NUM
 
-The per-bucket breakdown is in the helper output above; 'replied-awaiting-CR'
-threads are listed there too and are NOT part of the blocking count.
+Fix the real ones in one commit and push once. Answer the others with evidence;
+that also closes their threads, and CodeRabbit approves the commit once every
+thread is closed.
+
+The count per kind of finding is in the helper output above.
 
 Bypass (audit-logged): PRE_MERGE_CR_GATE_SKIP=1 PRE_MERGE_CR_GATE_SKIP_REASON=\"<text>\" gh pr merge ..."
 	# Best-effort: a hook-ack failure must degrade to the plain deny below,

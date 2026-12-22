@@ -101,7 +101,7 @@ fi
 # answered while the gate still blocks, or the gate passes a thread nobody was
 # asked to address. Phase 0.5 flagged the duplication on the commit that
 # introduced it.
-_CTS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd)/cr-thread-state.sh"
+_CTS_LIB="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../_lib" 2>/dev/null && pwd)/cr-thread-state.sh"
 if [ -r "$_CTS_LIB" ]; then
 	# shellcheck source=../_lib/cr-thread-state.sh
 	source "$_CTS_LIB"
@@ -248,8 +248,11 @@ fi
 # CR posts ONE walkthrough comment per PR, updated as commits are pushed.
 # Summary block: "🚥 Pre-merge checks | ✅ N | ❌ M", or since #2697 a counter
 # image per state followed by its count (both parsed below).
-# Multiple CR comments might exist (past incremental reviews); take the most
-# recent one (highest id) that contains "Pre-merge checks".
+# Several CR comments can name the checks. The walkthrough carries CR's
+# "summarize" marker and wins (#2718): the answer to `@coderabbitai run
+# pre-merge checks` is a newer comment that says "Running Pre-merge checks..."
+# for good, and reading that one refused the pull request from then on. Without
+# a marked one, the most recent (highest id) counts.
 # CR feedback: --paginate + --jq applies the filter PER PAGE, so
 # `sort_by(.id) | last` picks the last match within each page, not overall.
 # Pipe raw pages through jq -s (slurp all pages into an array, then flatten).
@@ -281,7 +284,8 @@ else
 fi
 WALKTHROUGH_BODY=$(echo "$COMMENTS_RAW" |
 	jq -s '[.[][] | select(.user.login | test("coderabbit"; "i")) | select(.body | contains("Pre-merge checks"))]
-		| sort_by(.id) | last.body // ""' 2>/dev/null || true)
+		| sort_by(.id)
+		| ((map(select(.body | contains("auto-generated comment: summarize by coderabbit.ai"))) | last) // last).body // ""' 2>/dev/null || true)
 if [ -z "$WALKTHROUGH_BODY" ]; then
 	# Empty string means jq failed — not "no CR walkthrough". Fail closed.
 	echo "ERROR: walkthrough jq-parse failed (source 2)" >&2
@@ -338,11 +342,13 @@ if [ "$WALKTHROUGH_STYLE" = counter ]; then
 	#   pre-merge-checks-counter-passed-14-v2.svg" … alt="Passed" …></picture>
 	#   </sup> 4</strong></summary>
 	# The image's file name carries the state and the number after the image
-	# the count. passed → clean, whatever the count. failed or warning →
-	# findings, as many as the count. That count covers every check that did
-	# not pass, warnings included (a failed counter of 1 sat over a single
-	# Warning row), so nothing is subtracted: the text style's ⚠ subtraction
-	# has no counterpart here.
+	# the count. passed → clean, whatever the count. failed, warning and
+	# inconclusive → checks that did not pass, as many as the count. The failed
+	# count includes warnings (a failed counter of 1 sat over a single Warning
+	# row), so, as in the text style, the rows that say Warning are taken off
+	# again (#2718), and so are the Inconclusive ones: CR does not hold its
+	# approval back for either. A row is recognised by its image, at the start
+	# of a table line, so prose cannot cancel a failure.
 	#
 	# Each counter <img> becomes a "@@state@@" token, every other tag goes, and
 	# each token must be followed by its count. Every counter is read, not just
@@ -350,7 +356,7 @@ if [ "$WALKTHROUGH_STYLE" = counter ]; then
 	# closed on a failure glyph beside a counter (two styles, two counts), a
 	# counter with no count, an unknown state, and a failed or warning count
 	# of 0.
-	if printf '%s' "$SUMMARY_LINE" | grep -qE "(${PMG})"; then
+	if grep -qE "(${PMG})" <<<"$SUMMARY_LINE"; then
 		echo "ERROR: 'Pre-merge checks' summary carries both a counter image and a failure glyph — format drift; failing closed" >&2
 		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
 		exit 1
@@ -384,7 +390,7 @@ if [ "$WALKTHROUGH_STYLE" = counter ]; then
 		COUNTER_N=$((10#${COUNTER_PAIR##*[!0-9]}))
 		case "$COUNTER_STATE" in
 		passed) ;;
-		failed | warning)
+		failed | warning | inconclusive)
 			if [ "$COUNTER_N" -eq 0 ]; then
 				echo "ERROR: '$COUNTER_STATE' Pre-merge counter reads 0 — cannot reconcile CR summary; failing closed" >&2
 				printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
@@ -399,16 +405,25 @@ if [ "$WALKTHROUGH_STYLE" = counter ]; then
 			;;
 		esac
 	done <<<"$COUNTER_PAIRS"
-	WALKTHROUGH_NOTE="counter style, warnings included"
+	WARNING_ROWS=$(printf '%s' "$WALKTHROUGH_BODY" | awk '/Pre-merge checks/{f=1} f' |
+		grep -E '^\| !\[[A-Za-z]+\]\([^)]*/pre-merge-checks-(warning|inconclusive)\.svg\)') || true
+	WALKTHROUGH_WARNINGS=$(printf '%s' "$WARNING_ROWS" | grep -c '^|') || true
+	if [ "$WALKTHROUGH_WARNINGS" -gt "$WALKTHROUGH_FAILURES" ]; then
+		echo "ERROR: $WALKTHROUGH_WARNINGS warning row(s) under a count of $WALKTHROUGH_FAILURES that did not pass — cannot reconcile CR summary; failing closed" >&2
+		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
+		exit 1
+	fi
+	WALKTHROUGH_FAILURES=$((WALKTHROUGH_FAILURES - WALKTHROUGH_WARNINGS))
+	WALKTHROUGH_NOTE="counter style, warnings: $WALKTHROUGH_WARNINGS"
 elif [ -n "$WALKTHROUGH_BODY" ]; then
-	if ! printf '%s' "$SUMMARY_LINE" | grep -qE '✅[^0-9]{0,8}[0-9]+'; then
+	if ! grep -qE '✅[^0-9]{0,8}[0-9]+' <<<"$SUMMARY_LINE"; then
 		echo "ERROR: 'Pre-merge checks' summary present but no parseable '✅ N' — format drift; failing closed" >&2
 		printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
 		exit 1
 	fi
 	SUMMARY_FAIL=$(printf '%s' "$SUMMARY_LINE" | grep -oE "(${PMG})[^0-9]{0,8}[0-9]+" | head -1 | grep -oE '[0-9]+') || true
 	if [ -z "$SUMMARY_FAIL" ]; then
-		if printf '%s' "$SUMMARY_LINE" | grep -qE "(${PMG})"; then
+		if grep -qE "(${PMG})" <<<"$SUMMARY_LINE"; then
 			echo "ERROR: summary has a failure marker but no parseable count — format drift; failing closed" >&2
 			printf '%s\n' "$SUMMARY_LINE" | head -5 >&2
 			exit 1
@@ -503,6 +518,12 @@ echo "Outside-diff-range findings: $OUTSIDE_DIFF_COUNT (CR can't post inline on 
 echo "CR walkthrough Pre-merge failures: $WALKTHROUGH_FAILURES (${WALKTHROUGH_NOTE:-warnings: $WALKTHROUGH_WARNINGS})"
 echo "TOTAL needing cleanup: $TOTAL_FINDINGS"
 echo ""
+if [ -n "${WARNING_ROWS:-}" ]; then
+	echo "=== Pre-merge warnings (they do not block) ==="
+	printf '%s\n' "$WARNING_ROWS" |
+		sed -E 's/^\| !\[([A-Za-z]+)\]\([^)]*\)(&nbsp;)?/\1: /; s/<[^>]*>/ /g; s/[[:space:]]*\|[[:space:]]*/ | /g' | cut -c1-400
+	echo ""
+fi
 
 if [ "$TOTAL_FINDINGS" = "0" ]; then
 	echo "(clean — no active CR findings, no stranded threads, no outside-diff findings)"

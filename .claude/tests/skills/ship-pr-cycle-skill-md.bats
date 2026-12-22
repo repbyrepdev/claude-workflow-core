@@ -1,69 +1,70 @@
 #!/usr/bin/env bats
 # covers: skills/ship-pr-cycle/SKILL.md
+#
+# (#2717) The skill's text against the code it describes. An instruction that
+# names a command, a file or a limit that is no longer so is worse than none.
+
+load ../assert
 
 setup() {
-	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." 2>&1 && pwd) || {
-		echo "FATAL: cd failed: $REPO_ROOT" >&2
-		return 1
-	}
-	SKILL_MD="${REPO_ROOT}/skills/ship-pr-cycle/SKILL.md"
-}
-
-@test "SKILL.md exists at canonical plugin path" {
+	PLUGIN=$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)
+	SKILL_MD="$PLUGIN/skills/ship-pr-cycle/SKILL.md"
 	[ -f "$SKILL_MD" ]
 }
 
-@test "SKILL.md has valid YAML frontmatter (name + description)" {
-	# First line must be `---`, second line `name: ship-pr-cycle`,
-	# next include `description:`, and frontmatter closes with `---`.
-	[ "$(head -1 "$SKILL_MD")" = "---" ]
-	grep -qE '^name:[[:space:]]+ship-pr-cycle[[:space:]]*$' "$SKILL_MD"
-	grep -qE '^description:' "$SKILL_MD"
-	# Closing `---` must appear in first ~15 lines.
-	head -15 "$SKILL_MD" | grep -cE '^---$' | grep -qFx 2
+@test "the frontmatter parses, and its description has the trigger phrases" {
+	local front
+	front=$(awk '/^---$/ { n++; next } n == 1' "$SKILL_MD")
+	[ "$(yq -r .name <<<"$front")" = "ship-pr-cycle" ]
+	# These phrases route a request to the skill.
+	run yq -r .description <<<"$front"
+	[ "$status" -eq 0 ]
+	assert_output_contains '"ship"'
+	assert_output_contains '"advance the cycle"'
+	assert_output_contains '"ship this PR"'
+	assert_output_contains "\"what's next on the pipeline\""
+	assert_output_contains 'after `git commit`'
 }
 
-@test "SKILL.md frontmatter description mentions trigger phrases" {
-	# Trigger phrases drive Skill-tool auto-routing. If these are
-	# stripped or paraphrased, NL detection breaks silently.
-	grep -q "ship" "$SKILL_MD"
-	grep -q "Phase 0.5" "$SKILL_MD"
-	grep -q "Phase 1" "$SKILL_MD"
-	grep -q "Phase 2" "$SKILL_MD"
-	grep -q "CR-in-CI" "$SKILL_MD"
-	grep -q "merge-gate" "$SKILL_MD"
+@test "every run.sh command it names is one that run.sh has" {
+	local usage words
+	usage=$(bash "$PLUGIN/skills/ship-pr-cycle/run.sh" --help)
+	words=$(grep -oE 'run\.sh (pr )?[a-z]+' "$SKILL_MD" | sed 's/^run\.sh //' | sort -u)
+	[ "$(wc -l <<<"$words")" -ge 5 ]
+	while IFS= read -r word; do
+		grep -qE "^  $word( |\$)" <<<"$usage" || {
+			echo "SKILL.md names 'run.sh $word', which run.sh does not have"
+			return 1
+		}
+	done <<<"$words"
 }
 
-@test "SKILL.md contains state machine diagram" {
-	grep -q "branch-ready" "$SKILL_MD"
-	grep -q "phase0.5" "$SKILL_MD"
-	grep -q "phase1" "$SKILL_MD"
-	grep -q "phase2" "$SKILL_MD"
-	grep -q "cr-in-ci-wait" "$SKILL_MD"
-	grep -q "merge-gate" "$SKILL_MD"
-	grep -q "merged" "$SKILL_MD"
+@test "every file and skill it names is there" {
+	local path name
+	while IFS= read -r path; do
+		[ -e "$PLUGIN/$path" ] || {
+			echo "SKILL.md names $path, which is not there"
+			return 1
+		}
+	done < <(grep -oE '`(hooks|scripts|_lib)/[^` ]+`' "$SKILL_MD" | tr -d '`' | sort -u)
+	for name in git-commit github-pr-creation github-pr-merge; do
+		grep -q "\`$name\`" "$SKILL_MD"
+		[ -f "$PLUGIN/skills/$name/SKILL.md" ]
+	done
 }
 
-@test "SKILL.md references the wrapper script at run.sh" {
-	grep -qE '\.claude/skills/ship-pr-cycle/run\.sh' "$SKILL_MD"
+@test "the room it gives a branch is the room the gate gives" {
+	# shellcheck source=../../../_lib/branch-review.sh
+	source "$PLUGIN/_lib/branch-review.sh"
+	[ "$BRANCH_REVIEW_FREE_LINES" -eq 100 ]
+	[ "$BRANCH_REVIEW_FREE_PERCENT" -eq 25 ]
+	run tr -s ' \n' ' ' <"$SKILL_MD"
+	[ "$status" -eq 0 ]
+	assert_output_contains "may gain 100 changed lines, or a quarter of what the review read"
 }
 
-@test "SKILL.md cross-references related plugin skills" {
-	grep -qE 'cr-plan' "$SKILL_MD"
-	grep -qE 'git-commit' "$SKILL_MD"
-	grep -qE 'github-pr-creation' "$SKILL_MD"
-	grep -qE 'github-pr-merge' "$SKILL_MD"
-	grep -qE 'coderabbit' "$SKILL_MD"
-}
-
-@test "SKILL.md mentions domain-extension pattern for consumers" {
-	# Consumers (homelab post-merge deploy, FCP auto-triage deferral)
-	# overlay via domain-extension.md per the SSOT design.
-	grep -q "domain-extension" "$SKILL_MD"
-}
-
-@test "SKILL.md is >= 80 lines (full doc, not a stub)" {
-	# Stub files would skip critical sections like state machine +
-	# Phase 1 firing protocol. Lock the minimum.
-	[ "$(wc -l <"$SKILL_MD")" -ge 80 ]
+@test "it keeps the consumer's extension point" {
+	# hash-drift.sh and the local-overrides schema know it by this name.
+	grep -q 'domain-extension\.md' "$SKILL_MD"
+	grep -q 'domain-extension' "$PLUGIN/scripts/hash-drift.sh"
 }

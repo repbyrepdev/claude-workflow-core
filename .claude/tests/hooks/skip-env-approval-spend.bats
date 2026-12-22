@@ -408,7 +408,7 @@ _refused_for_approval() { # the last gate run asked for a NEW approval
 			return 1
 		}
 	done <<'EOF'
-PreToolUse:Bash hook error: [command hook 15]: BLOCKED by ship-cycle-director-gate: git push requires a cycle
+PreToolUse:Bash hook error: [command hook 15]: BLOCKED by lint-gate-bash: unresolved lint issues
 Permission to use Bash with command git push has been denied.
 Permission for this action was denied by the Claude Code auto mode classifier.
 The user doesn't want to proceed with this tool use. The tool use was rejected.

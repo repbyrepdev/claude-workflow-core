@@ -49,20 +49,16 @@ pre-existing code. The per-agent lenses:
 
 | CLI | Config | Notes |
 | --- | --- | --- |
-| **GitHub Copilot** | `.github/copilot-instructions.md` | Delegates here; see the Phase 0.5 section below |
+| **GitHub Copilot** | `.github/copilot-instructions.md` | Delegates here; see the section below |
 | **Gemini CLI** | `.gemini/policy.toml`, `.gemini/settings.json` | Free-tier review lane |
 | **OpenAI Codex** | `.codex/config.toml` | Scoped for a future Phase 0.7 — **not yet wired**; ChatGPT-Plus auth, gpt-5.x review models |
 
 All three default to their best free / already-paid tier — never a paid API
 key unless the operator opts in explicitly.
 
-### When invoked as Copilot (Phase 0.5)
+### When invoked as Copilot
 
-Phase 0.5 is the cheap pre-screen that runs BEFORE the Claude Phase 1 review
-agents. As Copilot you:
-
-- Draft commit / PR / issue bodies on request (0x premium-multiplier models).
-- Flag only obvious, high-signal issues — Phase 1 does the deep pass.
+- Draft commit / PR / issue bodies on request.
 - Never push, merge, or open / close issues; the operator drives those
   through the plugin skills.
 
@@ -76,22 +72,16 @@ Reference the SSOT rather than restating it here:
 - PR body: `.github/pull_request_template.md`
 - Review pipeline: `skills/ship-pr-cycle/SKILL.md`
 
-### The async Phase-1 panel hooks are REMOVED — do not reintroduce naively (#2564)
+### Record a subagent when it finishes, never when it starts (#2564, #2717)
 
-Four hook registrations (`phase1-log-pending-gate`,
-`phase1-directive-pending-guard`, `phase1-post-agent-nudge`,
-`phase1-launch-completeness-gate`) were deleted from operator settings on
-2026-08-24. They assumed the `Agent` tool returned synchronously; the harness
-runs agents asynchronously now, so the nudge fired at *launch*, the gate
-demanded findings from agents that had not read a file yet, and the pair
-stacked into a deadlock whose only exit pressured the operator into
-fabricating review records — the exact dishonesty the gate exists to prevent.
-The full post-mortem lives at the top of
-`hooks/phase1-directive-pending-guard.sh` (pinned `auto-register: false` so
-`register-hook.sh --all-auto-register` cannot silently reinstate it). If a
-panel is ever rebuilt: key pending-state on agent **completion**, never let a
-guard block the command that clears it, and keep `Read` available to
-subagents.
+The `Agent` tool returns while the agent is still running. Four hooks once
+assumed otherwise: a nudge fired at launch, a gate demanded findings from agents
+that had not read a file yet, and together they left the operator one way out,
+to make review records up. They were removed on 2026-08-24.
+
+`hooks/branch-review-record.sh` is how to do it: it runs on `SubagentStop`, and
+reads the report from the agent's own words. Two rules go with it: a guard must
+never block the command that satisfies it, and subagents must stay able to read.
 
 ### `# audits:` header for repo-wide meta-lint suites (#2572 — LIVE)
 

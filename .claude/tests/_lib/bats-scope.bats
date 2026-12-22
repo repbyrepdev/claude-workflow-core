@@ -161,7 +161,9 @@ _scope() { # $1 = snippet
 	# is the exact class this epic exists to remove. Each consumer must
 	# name the library and refuse.
 	local f missing=""
-	for f in pre-commit-hooks/bats-gate.sh hooks/pre-push-pipeline-gate.sh scripts/test.sh; do
+	# (hooks/pre-push-pipeline-gate.sh is the third consumer. Its own suite
+	# runs it without the library and expects a refusal.)
+	for f in pre-commit-hooks/bats-gate.sh scripts/test.sh; do
 		grep -q 'bats-scope\.sh' "$REPO_ROOT/$f" || missing="$missing $f(no-source)"
 		# It must react to the ABSENCE, not merely source it.
 		# `type -t ... = function`, NOT `command -v`. command -v also finds

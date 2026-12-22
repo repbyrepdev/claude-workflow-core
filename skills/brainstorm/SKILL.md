@@ -101,8 +101,8 @@ When the brainstorm later becomes actionable, convert with the `plan-me`
 label so CodeRabbit's Issue Planner auto-posts a structured plan. The
 chain epic #175 is building (currently partially operator-driven):
 brainstorm → CR plan comment → cr-plan parse → epic + sub-issues →
-**operator picks a sub + branches** → ship-pr-cycle takes over at
-branch-ready stage.
+**operator picks a sub + branches** → ship-pr-cycle takes over once the
+work is committed.
 
 ```bash
 # Open a new task/feature issue that references the brainstorm.
@@ -125,8 +125,8 @@ gh issue close <N> --comment "Resolved — implementation tracked in #<new>."
 
 **Operator handoff still needed:** after cr-plan creates the subs, an
 operator picks a sub, runs `gh issue edit <sub> --add-assignee @me`, and
-branches off `feat/v0.X/<sub>-…`. ship-pr-cycle's state machine begins
-at `branch-ready` — there is no automatic priority-sub selection yet.
+branches off `feat/v0.X/<sub>-…`. ship-pr-cycle begins with the committed
+branch; there is no automatic priority-sub selection yet.
 Epic #175 tracks closing this gap.
 
 If the brainstorm's decision is straightforward and doesn't need CR

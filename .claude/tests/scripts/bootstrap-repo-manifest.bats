@@ -5,6 +5,9 @@ setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../../.."
 	SCRIPT="${REPO_ROOT}/scripts/bootstrap-repo.sh"
 	MANIFEST="${REPO_ROOT}/scripts/bootstrap-manifest.yml"
+	# The files this script writes itself. A `copied: true` one is laid down by
+	# the refresh, and has a test of its own.
+	WRITTEN='.files[] | select(.copied != true)'
 	TEST_TMP=$(mktemp -d -t bootstrap-manifest.XXXXXX) || {
 		echo "FATAL: mktemp failed" >&2
 		return 1
@@ -40,19 +43,34 @@ teardown() {
 }
 
 @test "manifest file count matches bootstrap-repo.sh _write count" {
-	manifest_count=$(yq -r '.files | length' "$MANIFEST")
+	manifest_count=$(yq -r "[$WRITTEN] | length" "$MANIFEST")
 	heredoc_count=$(grep -cE '^_write ' "$SCRIPT")
 	[ "$manifest_count" -gt 0 ]
 	[ "$manifest_count" -eq "$heredoc_count" ]
 }
 
 @test "every manifest file path appears as a literal _write target (grep -F)" {
-	paths=$(yq -r '.files[].path' "$MANIFEST")
+	paths=$(yq -r "$WRITTEN | .path" "$MANIFEST")
 	[ -n "$paths" ]
 	while IFS= read -r path; do
 		[ -z "$path" ] && continue
 		run grep -F -- "_write $path " "$SCRIPT"
 		[ "$status" -eq 0 ]
+	done <<<"$paths"
+}
+
+@test "a copied file is one the refresh lays down, with the plugin's own mode (#2717)" {
+	paths=$(yq -r '.files[] | select(.copied == true) | .path' "$MANIFEST")
+	[ -n "$paths" ]
+	while IFS= read -r path; do
+		source=${path#.claude/}
+		# No _write call: a second copy of the text here is how it went stale.
+		run grep -F -- "_write $path " "$SCRIPT"
+		[ "$status" -eq 1 ]
+		jq -e --arg p "$source" '.files | has($p)' "$REPO_ROOT/.claude/.source-hashes.json" >/dev/null
+		mode=644
+		[ ! -x "$REPO_ROOT/$source" ] || mode=755
+		[ "$(yq -r ".files[] | select(.path == \"$path\") | .mode" "$MANIFEST")" = "$mode" ]
 	done <<<"$paths"
 }
 
@@ -202,7 +220,7 @@ teardown() {
 		# Extract second whitespace-token after _write <path> from bootstrap-repo.sh
 		actual=$(grep -F -- "_write $path " "$SCRIPT" | head -1 | awk '{print $3}')
 		[ "$expected" = "$actual" ]
-	done < <(yq -r '.files[].path' "$MANIFEST")
+	done < <(yq -r "$WRITTEN | .path" "$MANIFEST")
 }
 
 @test "manifest files[].path entries are unique" {

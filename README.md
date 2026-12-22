@@ -18,10 +18,10 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 | `github-issue-creation` | Read template + label + milestone + ai-triage + board-sync per repo |
 | `github-epic-creation` | Parent epic + N sub-issues with `addSubIssue` GraphQL linkage |
 | `github-pr-creation` | Branch + PR open + body-from-template + Copilot draft |
-| `github-pr-review` | Multi-agent local review (Phase 0/1/2) wrapper |
+| `github-pr-review` | Work through the review comments on a pull request: sort by severity, fix, answer |
 | `github-pr-merge` | Verifier + user gate + post-merge housekeeping |
 | `session-start` | Memory check + board state + open PRs + Renovate dashboard + git state |
-| `ship-pr-cycle` | Drive the staged local review pipeline (Phase 0.5 → 1 → 2 → push → CR-in-CI → merge) as a state machine — the canonical entry point (#130) |
+| `ship-pr-cycle` | From a finished branch to its merge: one local review by a fresh agent, then CodeRabbit on the pull request (#2716) |
 | `cr-resolve-conflict` | Resolve PR merge conflicts against the base branch |
 
 **Meta + workflow primitives (v0.2.0 baseline)**:
@@ -49,28 +49,28 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 
 All hooks use `git rev-parse --show-toplevel || pwd` so they work in any cwd.
 
-## ship-pr-cycle is the canonical entry point (#130)
+## From a finished branch to its merge (#2716)
 
-`scripts/ship-pr-cycle.sh` is the **single end-to-end orchestrator** for the inner ship cycle. Every other skill in this plugin (`github-issue-creation`, `github-pr-creation`, `github-pr-merge`, `git-commit`, `coderabbit:autofix`, etc.) is an **internal building block** that ship-pr-cycle invokes at the appropriate stage.
+1. The `git-commit` skill commits, with the lint and the tests of the changed
+   scripts.
+2. One fresh agent reads the branch, once. `skills/ship-pr-cycle/run.sh start`
+   writes its brief, `hooks/branch-review-record.sh` records its report, and
+   `run.sh status` lists what is left to settle. Only blockers have to be
+   settled: fixed, or refuted with evidence.
+3. The push. `hooks/pre-push-pipeline-gate.sh` lets a branch through once its
+   review is recorded, no blocker is open, and its changed scripts passed their
+   tests. Later fixes need no second review until the branch has outgrown the
+   first (`_lib/branch-review.sh` holds the rule).
+4. CodeRabbit reviews the pull request. `run.sh pr wait` is the one waiter:
+   it returns with what to do next, and knows a real verdict from a check that
+   passed because the review was skipped, paused or out of allowance.
+   If CodeRabbit is down, `gh workflow run claude-review.yml -f pr=N` asks a
+   fresh Claude in this repository's CI instead; its approval counts too.
+5. The `github-pr-merge` skill merges.
 
-Per `scripts/ship-pr-cycle.sh` (the `# Stages (state.stage):` header block), the current canonical state machine is:
-
-- **branch-ready** — ≥1 commit ahead of `BASE_BRANCH`; meta-bootstrap feature-branch verify (#122) gates pre-work
-- **phase0.5** — Copilot prefilter
-- **phase1** — Claude Phase 1 review rounds (cap from scaler tier)
-- **phase2** — CR-CLI review loop (cap from scaler tier)
-- **push** — pre-push pipeline gate + local pr-lint mirror (#119/#127); `github-pr-creation` enforces label gates (#118/#120/#121)
-- **cr-in-ci-wait** — wait for server-side CodeRabbit on the open PR; resumes a paused review, and holds a rate-limited head with CodeRabbit's stated wait (#2700)
-- **auto-triage** — classify CR threads via `scripts/cr/auto-triage.sh` (#733); routes by unresolved-thread count
-- **cr-autofix** — apply actionable CR findings via `coderabbit:autofix`, then loop back to phase1 for delta re-review
-- **cr-thread-reply** — reply-with-evidence to verified-fixed / false-positive / rejected threads (#2548); UNADDRESSED and STRANDED threads block, `replied-awaiting-CR` passes through. Stranded (unresolved + outdated) is not repliable — resolve it via `scripts/cr/resolve-stranded.sh`
-- **cr-conflict-check** — route a DIRTY PR through CodeRabbit's resolver before the gate (#190); CLEAN PRs pass straight through
-- **merge-gate** — operator approves here — unless `MERGE_GATE_AUTO=1` and the PR is provably green (#2549), which arms native auto-merge instead
-- **merged** — terminal
-
-**Note on upstream chains:** `brainstorm` → `cr-plan` → `github-epic-creation` is a **parallel workflow that runs BEFORE ship-pr-cycle** (per `scripts/ship-pr-cycle.sh:9-14`: "cr-plan is a PARALLEL workflow... No auto-fire from ship-pr-cycle into cr-plan — they are disjoint by design"). As of v0.17.0 (#125), `ship-pr-cycle.sh epic <trigger|parse> <num>` provides a thin single-entrypoint dispatch over `cr-plan trigger` + `cr-plan parse` — no new state machine stages, no auto-fire. The brainstorm step itself stays operator-interactive (operator files a `brainstorm.yml` issue, picks A/B/C), then the dispatch sequences the post-brainstorm chain.
-
-The mirror-map at `.github/ship-pr-cycle-mirror-map.yml` is the SSOT for "which server-side workflow has a local mirror at which stage" (#129). The mirror coverage telemetry helper landed in v0.16.0 (#131) — invoke via `scripts/ship-pr-cycle.sh mirror-report`.
+`skills/ship-pr-cycle/SKILL.md` has the details. Before all this, `brainstorm`
+→ `cr-plan` → `github-epic-creation` turn an idea into issues; the two chains do
+not call each other.
 
 ## Local-mirror-of-pr-lint chain (#118)
 
@@ -83,7 +83,7 @@ Server-side workflow gates (`.github/workflows/pr-lint.yml`, `pr-labeler.yml`) h
 | PR creation | `github-pr-creation/run.sh` + `pr-lint-check.sh` (#119 body validation) | `pr-lint.yml` (Closes/headings/area:*) |
 | PR creation | `github-pr-creation/run.sh` (#121 auto-create missing milestone) | (none; manual UI step) |
 | PR creation | `github-pr-creation/run.sh` (#122 calls feature-branch verify) | (none; manual) |
-| Pre-push | `hooks/pre-push-pipeline-gate.sh` (Phase 0.5/1/2 evidence) | (none; advisory) |
+| Pre-push | `hooks/pre-push-pipeline-gate.sh` (the branch's one review, the tests of changed scripts) | (none; local) |
 | Turn end | `hooks/next-task-stop-nudge.sh` (#2555 next open task) | (none; session-local) |
 | Every tool call | `hooks/task-queue-track.sh` (#2555 stale `in_progress` item) | (none; session-local) |
 

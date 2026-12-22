@@ -4,19 +4,18 @@ set -u
 # pipefail`: sourcing scripts define their own option discipline.
 #
 # auto-register: false
-# (#2548) SSOT for ONE question: has a human replied to this CR thread yet?
+# (#2548) What a CodeRabbit thread, comment or review says, read one way
+# everywhere. First among the questions here: has anyone answered this thread?
 #
-# Two consumers read it and they must never disagree:
+# Three readers, and they must never disagree:
 #
-#   scripts/cr/thread-reply.sh   drives the cr-thread-reply STAGE — decides
-#                                whether the cycle holds or advances.
-#   hooks/_pr-cr-findings.sh     drives the MERGE GATE — decides whether the
-#                                thread blocks the merge.
+#   hooks/_pr-cr-findings.sh       the MERGE GATE: does the thread block?
+#   scripts/cr/thread-reply.sh     lists the open threads, answers and closes them
+#   scripts/cr/pr-review.sh        says what is left to do (#2718)
 #
-# Written twice, they drift, and the failure is silent and asymmetric: the
-# stage advances believing everything is answered while the gate still blocks,
-# or worse, the gate passes a thread the stage never asked anyone to address.
-# Phase 0.5 flagged the duplication on the very commit that introduced it.
+# Written more than once, they drift, and the failure is silent: the list says
+# everything is answered while the gate still blocks, or, worse, the gate
+# passes a thread nobody was asked to address.
 #
 # THE RULE: a thread is `replied-awaiting-CR` when the LAST comment on it is
 # from someone other than CodeRabbit. Otherwise it is `unaddressed`.
@@ -31,15 +30,16 @@ set -u
 # read as ANSWERED, so the merge gate stopped counting a thread on which CR had
 # explicitly REJECTED the evidence. A reply permanently silenced the thread no
 # matter what CR said next. Reading the last comment instead means CR's
-# rebuttal puts the thread straight back into `unaddressed`, which is the
-# whole point of replying rather than resolving.
+# rebuttal puts the thread straight back into `unaddressed`. A CLOSED thread is
+# past this rule, so thread-reply.sh lists CodeRabbit's answers in those
+# separately (#2718).
 #
 # Read server-side, from the thread's own comments — never from a local log.
 # Server state survives a session reset and cannot drift from the real PR.
 #
-# Both consumers need the predicate inside a larger jq program, so it is
+# Every reader needs the predicate inside a larger jq program, so it is
 # exported as a jq FRAGMENT rather than a function: one string, interpolated
-# in both places, impossible to paraphrase differently.
+# wherever it is needed, impossible to paraphrase differently.
 
 # jq SOURCE TEXT, not a value — the `_JQ` suffix says so, because a name
 # ending in COUNT reads like a number and invites `[ "$X" -gt 0 ]`, which
@@ -94,13 +94,49 @@ CR_THREAD_HUMAN_REPLY_COUNT_JQ='(((.comments.nodes // []) | length) as $n | if $
 # shellcheck disable=SC2089,SC2090
 CR_THREAD_IS_CR_AUTHORED_JQ='((((.comments.nodes // [])[0].author.login) // "") | test("^coderabbit(ai)?(\\[bot\\])?$"; "i"))'
 
-# Deliberately the only two exports, and they are two because they answer two
-# questions — WHICH threads (population) and ANSWERED YET (predicate). Boolean
-# convenience forms (CR_THREAD_IS_REPLIED / _IS_UNADDRESSED) were defined here
-# and used by neither consumer — unused API on a shared lib is the same dead
-# surface that got removed from _lib/bats-assertion-check.sh earlier. Both call
-# sites read the reply fragment and apply their own comparison, which is one
-# concept, not two.
+# jq definitions (#2718), for the start of a program:
+#
+#   cr_login    is this login CodeRabbit's? The same anchored test as above
+#   cr_lines    the text of a comment as a list of lines: no HTML comments, no
+#               folded sections, no picture or layout tags, no blank lines
+#   cr_finding  {severity, title, text} of a comment that opens a thread
+#
+# The first line of a finding names its severity ("**<picture>...</picture>
+# Minor** · **Functional Correctness** · **Quick win**", earlier
+# "_⚠️ Potential issue_ | _🟠 Major_"), and the next bold line is its title. A
+# comment without a severity word says "unknown", never a guess, so that a
+# reader treats it as one that may matter. Its first line is text like the rest.
+#
+# Plain splitting, because a lazy regex over a body of several KB can end in
+# "match-stack limit over".
+# shellcheck disable=SC2089,SC2090
+CR_DEFS_JQ='
+def cr_login: (. // "") | test("^coderabbit(ai)?(\\[bot\\])?$"; "i");
+def cr_cut($from; $to): split($from) | (.[0] // "") + ([.[1:][] | split($to)[1:] | join($to)] | join(""));
+def cr_lines: (. // "") | gsub("\r"; "") | cr_cut("<!--"; "-->") | cr_cut("<details"; "</details>")
+	| gsub("</?(picture|source|img|summary|details|strong|em|sup|sub|dl|dd|dt|br|p|a|b|i)\\b[^>\n]*>"; "")
+	| split("\n") | map(gsub("^[ \t]+|[ \t]+$"; "")) | map(select(. != ""));
+def cr_finding: cr_lines as $l
+	| ([($l[0] // "") | capture("(?<![a-z])(?<s>critical|major|minor|trivial|nitpick|info)(?![a-z])"; "i").s | ascii_downcase][0] // "unknown") as $severity
+	| (if $severity == "unknown" then 0 else 1 end) as $from
+	| ([$l | to_entries[] | select(.key >= $from) | {key} + (.value | capture("^\\*\\*(?<title>.+?)\\*\\*[ \t]*(?<rest>.*)$"))][0]
+	   // {key: $from, title: ($l[$from] // $l[0] // ""), rest: ""}) as $t
+	| {severity: $severity, title: ($t.title | .[0:160]),
+	   text: ($l[$from:$t.key] + [$t.rest] + $l[$t.key + 1:] | map(select(. != "")) | join("\n") | .[0:900])};
+'
+
+# Each reviewer's latest decision, from one array of GitHub's review records.
+# COMMENTED is no decision: CodeRabbit posts one with every batch of thread
+# replies, and GitHub passes over them the same way.
+# shellcheck disable=SC2089,SC2090
+PR_LATEST_DECISIONS_JQ='([.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")] | group_by(.user.login) | map(sort_by(.submitted_at) | last))'
+
+# No ready-made booleans beside these (CR_THREAD_IS_REPLIED and the like): the
+# callers make their own comparison, so such names would be dead surface.
+# shellcheck disable=SC2090
+export CR_DEFS_JQ
+# shellcheck disable=SC2090
+export PR_LATEST_DECISIONS_JQ
 # shellcheck disable=SC2090
 export CR_THREAD_HUMAN_REPLY_COUNT_JQ
 # shellcheck disable=SC2090

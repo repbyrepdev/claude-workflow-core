@@ -25,7 +25,8 @@
 #   scripts/ship-pr-cycle.sh (_review_base)                the phase-1 and phase-2 round
 #                                                          counts, the branch-ready count
 #   _lib/cr-phase2-coverage.sh                             the phase-2 graduation scope
-#   hooks/pre-push-pipeline-gate.sh                        the pushed diff (size tier, bats)
+#   _lib/branch-review.sh                                  what a branch changes: for its one
+#                                                          review, and for the push gate
 #   hooks/lint-gate-bash.sh                                the files that must lint clean
 #   scripts/test-touched.sh                                the suites that route
 #   _lib/prove-yourself-scope.sh                           the records that count

@@ -7,6 +7,9 @@
 #   files[].scope:  string  — optional; "plugin" | "consumer" | "both"
 #     (absent ⇒ "both"). Consumer-only shims are skipped by
 #     --verify --scope=plugin.
+#   files[].copied: bool — optional; true ⇒ refresh-from-source.sh lays the
+#     file down as a copy of the plugin's own, so bootstrap-repo.sh has no
+#     _write call for it, and hash-drift.sh gates the copy (#2717).
 #   files[].hashed: bool — optional; true ⇒ this file is byte-SSOT (meant to
 #     be byte-identical in EVERY repo). hash-drift.sh --generate hashes these
 #     into .claude/.source-hashes.json, so refresh-from-source.sh re-propagates
@@ -70,29 +73,17 @@ files:
   - path: .markdownlint-cli2.jsonc
     mode: "644"
     hashed: true
-  # Consumer-only shims: the plugin itself doesn't need these because
-  # it IS the plugin (its real skills live under skills/ship-pr-cycle/).
+  # Consumer-only: the plugin has its own under skills/ship-pr-cycle/, and a
+  # consumer's are copies of those two (#2237, #2717).
   # --verify --scope=both checks consumer paths; --verify --scope=plugin skips them.
   - path: .claude/skills/ship-pr-cycle/run.sh
     mode: "755"
     scope: consumer
+    copied: true
   - path: .claude/skills/ship-pr-cycle/SKILL.md
     mode: "644"
     scope: consumer
-  # Consumer-only: gitignored in plugin repo (plugin uses its own
-  # hooks/review-log.sh at the top level).
-  - path: .claude/hooks/review-log.sh
-    mode: "755"
-    scope: consumer
-  # Consumer-only: ship-pr-cycle runtime shims (#223) — the phase0.5 + post-
-  # commit stages invoke these stable paths; self-resolving shims to the
-  # plugin cache (same pattern as review-log.sh above). NOT hashed (consumer).
-  - path: .claude/hooks/phase0.5-copilot-prefilter.sh
-    mode: "755"
-    scope: consumer
-  - path: .claude/hooks/post-commit-ship-cycle.sh
-    mode: "755"
-    scope: consumer
+    copied: true
   # Consumer-only: the per-repo override scaffold bootstrap writes for new
   # consumers (v0.20.1 #147). Never byte-SSOT — its WHOLE PURPOSE is to record
   # a consumer's intentional divergences — so it is scope:consumer + NOT hashed.

@@ -79,128 +79,20 @@ When you push and create a PR, this automated pipeline fires:
 
 The PR creation skill must ensure the PR will pass all of these before pushing.
 
-### 0. Pre-push review pipeline — MANDATORY, two phases
+### 0. The branch's one review comes first
 
-v4.1 made CodeRabbit a required merge gate, so CR finding anything in CI means the local pipeline missed it. Layer 0 is automatic (hooks + `security-guidance`, fires during editing — no manual action). The two manual phases below run before push.
+The push gate refuses a branch without a recorded review, so run the
+`ship-pr-cycle` skill before this one: `run.sh start`, one fresh agent, then
+`run.sh status` until it says the branch may be pushed. CodeRabbit reviews the
+pull request once it is open.
 
-**Phase 1 — N-agent iteration loop** (v4.15 #488 gold-standard, mechanically enforced by `.claude/hooks/phase1-before-cr.sh` + `pre-push-pipeline-gate.sh`). Launch ALL expected agents IN PARALLEL every round (one Agent-tool message). The agent list is SSOT-derived from `.claude/review-config.yml` via `.claude/hooks/list-phase1-agents.sh` — helper `.claude/hooks/phase1-launcher.sh` prints the exact checklist per round. Currently 7 for shell/YAML repos; increases if typed code lands (type-design-analyzer re-enters).
+With several sub-issues on one branch, commit each of them and have the
+complete branch reviewed once. Before that, read the whole diff against the
+base from top to bottom: code of one sub-issue that contradicts another's shows
+only there.
 
-**The Phase 1 agent set (current — SSOT is `list-phase1-agents.sh`):**
-
-1. `pr-review-toolkit:code-reviewer` — architecture, coupling, CLAUDE.md compliance
-2. `pr-review-toolkit:silent-failure-hunter` — `|| true`, `2>/dev/null`, ignored exit codes, `set +e`
-3. `pr-review-toolkit:comment-analyzer` — comment rot, lies, stale refs, behavior mis-claims
-4. `pr-review-toolkit:pr-test-analyzer` — test coverage gaps
-5. `pr-review-toolkit:code-simplifier` — polish, preserve functionality
-6. `/security-review` skill — security-focused pass (vulns, injection paths, auth bypass)
-7. `semgrep` — `mcp__plugin_semgrep_semgrep__semgrep_scan` (MCP) OR `semgrep scan --config=auto --error` (CLI)
-
-`pr-review-toolkit:type-design-analyzer` is NOT in the list — auto-skipped by `review-config.yml` on shell/YAML-only repos. `/code-review` is NOT a Phase 1 agent — it's a different skill requiring a live PR URL, used in limited scenarios outside the Phase 1 loop.
-
-**Iteration rules (v4.15):**
-
-- **Every round**, launch ALL expected agents (from `list-phase1-agents.sh`) in ONE parallel Agent-tool message. Not "whichever ones seem relevant" — always all of them.
-- **Review scope per round = `git diff main..HEAD`** (the WHOLE cumulative diff). After a fix, increment round and re-launch all 7 on the whole diff — NEVER "just re-review the file I fixed".
-- **Log each agent** via `.claude/hooks/review-log.sh phase1 <round> <agent> <findings> ok`. The log script rejects unknown agent names (v4.15.B).
-- **Minimum 5 rounds** (`PHASE1_MIN_ROUNDS=5` default). Go higher if findings keep surfacing.
-- **Convergence = 2 consecutive clean rounds** (`PHASE1_MIN_CLEAN_STREAK=2` default). A clean round = every agent returns `findings=0 status=ok`. One clean round is not enough; catches flaky/drift-triggered findings.
-- **The `phase1-before-cr.sh` PreToolUse hook MECHANICALLY BLOCKS Phase 2 CR invocation** until the log shows ≥5 rounds + last 2 all-clean + every expected agent present per round. Override only via `PHASE1_GATE_SKIP=1` for emergencies (logged to stderr).
-- **Accept-with-reason** only after minimum rounds hit AND ≥2 agents contradict at the same round. Log via `.claude/hooks/review-log.sh accept-with-reason "<reason>"` + `Review-accept-reason:` commit trailer. Never used to dismiss a single agent's persistent finding.
-- **DO NOT STALL AFTER THE LAST AGENT RETURNS.** The failure mode caught 2026-04-20: Claude launches all 7 agents, receives all 7 responses (especially /security-review which has long output), and stops, waiting for user input instead of continuing. Hard rule: **the moment the last of the 7 agents returns for round N, the very next action is either (a) apply fixes + commit + launch Round N+1 if findings>0, or (b) check the streak and launch Round N+1 if streak<2, or (c) proceed to Phase 2 CR if converged.** Never hand control back to the user between "all 7 returned" and "round N+1 launched or Phase 2 invoked". `review-log.sh` emits a "Round N COMPLETE" stderr nudge (v4.15.F) with the exact next step after the last agent's log-write — follow it. No acknowledgement of the findings, no status summary, no pause — fix → commit → next round, in that order.
-- **DO NOT STALL AFTER AGENT RETURN OR AFTER WORKFLOW-INFRA COMMIT.** Two further stall points caught 2026-04-20 (v4.15.G/H #495 #496): (1) agent returns → I don't call review-log.sh → v4.15.F's trigger never fires; (2) I commit a workflow-infra fix → no hook fires because Bash commits aren't Agent returns. Both closed by PostToolUse hooks using JSON `hookSpecificOutput.additionalContext` output (v4.15.M #497 — exit 2 + stderr does NOT inject to Claude, must use JSON stdout). When either directive appears as system context, it IS the next action — no "should I" questions, just execute.
-- **NO WORKAROUNDS WHEN MECHANISMS BREAK.** If during dogfood a hook/gate/directive isn't working, file a sub-issue under the active epic and FIX IT in this PR — do not "fall back to discipline" or work around. Paper-tiger mechanisms are worse than no mechanism. Live-test every fix by triggering the hook and verifying the side-effect actually surfaces (exit code + stderr capture ≠ context injection). The mechanism IS the enforcement.
-
-**Batch-PR discipline (v4.3.C, from v4.2 empirical lesson):** when working multiple sub-issues on one branch (the CR-budget-optimal pattern), **re-read the FULL current diff vs base** before each sub-issue commit — not just the delta of the sub-issue you just worked on. `git diff main` from HEAD, top-to-bottom. Fragmented mental model across sub-issues is the root cause of CR's "outside diff range" findings: new code in sub-issue D contradicts new code from sub-issue A that already landed on the same branch, and CR catches the contradiction. Re-reading the full diff at each commit keeps the batch internally coherent.
-
-### Layer 0 scope (v4.2.B / v4.3.C)
-
-Runs automatically during editing — no manual action — via the `security-guidance` plugin wrapped by `.claude/hooks/security-reminder.sh`. PreToolUse on `Edit|Write|MultiEdit`. Exit 2 blocks the edit. Current ruleNames (upstream plugin): `github_actions_workflow`, `child_process_exec`, `new_function_injection`, `eval_injection`, `react_dangerously_set_html`, `document_write_xss`, `innerHTML_xss`, `pickle_deserialization`, `os_system_injection`. See CLAUDE.md Rule 5 for the full prose description.
-
-### Fail-closed handling (v4.2.C + v4.3.C flowchart)
-
-The silent-failure pattern this pipeline exists to catch applies to the pipeline itself. Per-agent status classification:
-
-- **`ok`** — agent returned a parseable response. `findings=N` is the real count.
-- **`errored`** — agent crashed, timed out, or returned empty/unparseable output. `findings` is meaningless.
-
-```
-┌────────────────────────────────────────────────────────────┐
-│ End of round: how many of the 6 agents had status=errored? │
-└────────────────────────────────────────────────────────────┘
-         │
-         ├─ 0 errored
-         │   ├─ all 6 findings=0 → CLEAN ROUND ✓ (proceed to Phase 2)
-         │   └─ any findings>0   → fix, re-run round
-         │
-         ├─ 1 errored (same tool flaky-but-transient)
-         │   ├─ Retry just the errored agent manually.
-         │   │   ├─ 2nd run succeeds → count as clean (flaky tool)
-         │   │   └─ 2nd run also fails → surface to user:
-         │   │       "Tool X errored twice. Known issue / rate-limit /
-         │   │        broken? Reply 'ok skip' with reason to proceed."
-         │   │       User explicit text (not y/n) logs the decision.
-         │   └─ Phase 1 NOT complete until resolved.
-         │
-         ├─ 2+ errored (infrastructure problem)
-         │   └─ Phase 1 did NOT converge. Retry all 6 BEFORE the round
-         │      count advances (so the 3-round cap doesn't eat rounds
-         │      where the pipeline itself was broken).
-         │
-         └─ Same agent errored 2 rounds in a row
-             └─ Investigate: stale subagent config, plugin broken, disk
-                full, rate-limited? Don't accept the round; fix the
-                tool first.
-```
-
-**A "clean round" requires BOTH** all expected agents (per `list-phase1-agents.sh`) returning successfully
-AND each returning 0 actionable findings. Either condition unmet = not
-a clean round. The gate is strict; don't soften. v4.15 adds a second
-layer: 2 consecutive clean rounds needed for convergence, not just 1.
-
-Log each agent invocation via `.claude/hooks/review-log.sh phase1 <round> <agent> <findings> <status>` — v4.3.F's pre-push gate reads this to verify the local pipeline converged before allowing push.
-
-**Phase 2 — CodeRabbit CLI, iterated until clean** (shares the prepaid CR rate bucket with CI-CR — iterate until 0 findings):
-
-```bash
-# Pre-check: is the CR budget clear?
-.claude/hooks/cr-budget-check.sh  # exits 1 if 5/5 used in last hour — defer until slot frees
-
-/coderabbit:review all
-# OR
-coderabbit review --plain --base main
-
-# Log the invocation against the shared 5/hour bucket
-.claude/hooks/cr-log-invocation.sh cli "" "$(git rev-parse HEAD)" <findings_count>
-```
-
-Rules (v4.15):
-
-- Gated by `phase1-before-cr.sh` — CR CLI won't fire until Phase 1 convergent (≥5 rounds, last 2 all-clean, all 7 agents per round).
-- **Check `cr-budget-check.sh` first** — both local CLI and remote CI count against the same 5/hour bucket. If at 5, defer; at 4, warn + proceed.
-- **Iterate until 0 findings.** Each CR finding → fix → re-run the specific Phase 1 agent that SHOULD have caught it (calibration) → re-run CR CLI. Keep iterating until CR reports 0. One CR round is NOT enough if findings are non-zero.
-- Rate-budget caveat: if iterating CR trips the 5/hr cap, wait for the bucket to reset (~60 min) rather than pushing incomplete work. Phase 3 CR-in-CI will fire on PR-open, which is the final safety net.
-
-**Finding classification (v4.3.G)** — when Phase 2 CR or CR-in-CI returns findings, classify each:
-
-- **Mechanical finding** — CR's suggestion block is a concrete diff patch: rename, typo fix, syntax correction, missing field, null-safety guard, etc. **Apply via `/coderabbit:autofix`** — CR's suggestion applied verbatim eliminates transcription errors. Autofix commit messages carry `autofix:` prefix so git log shows machine-applied changes. Always re-read the resulting diff before committing; CR's suggestion can be subtly wrong.
-- **Judgment finding** — contract mismatch, architectural concern, behavior question, doc-drift reasoning. **Fix manually** + explain reasoning in the commit body. Autofix would apply a literal suggestion that might not be the right call.
-
-After any CR round (CLI or CI), log it via `.claude/hooks/cr-log-invocation.sh` so budget tracking stays accurate:
-```bash
-# After Phase 2 CLI
-.claude/hooks/cr-log-invocation.sh cli "" "$(git rev-parse HEAD)" <findings>
-# After observing a CR-in-CI check complete on a PR
-.claude/hooks/cr-log-invocation.sh ci <pr_number> <head_sha> <findings>
-```
-
-**Gate**: Phase 1 converged (a clean round) AND Phase 2 returned 0 actionable items (or everything Phase 2 found is fixed + calibration re-run done). Only then push.
-
-**Post-push**: CR-in-CI is the required status check. With Phases 1+2 done right, it should find nothing. Any finding = Phase 1 coverage regression; fix + tighten the specific Phase 1 agent's scope in a follow-up commit.
-
-```bash
-# No secret staged in plain text: secrets belong in the repo's secrets store
-git status
-```
+Never commit a secret in plain text; it belongs in the repository's secrets
+store. Look at `git status` before you push.
 
 ### 1. Confirm target branch
 
@@ -306,13 +198,13 @@ The `run.sh` wrapper auto-resolves the milestone from the branch's `vX.Y` prefix
 - API/parse failures are surfaced via `Warning: ...` and tracked separately from legitimate no-match (so the "skip" message tells you which case you're in).
 - Never create a milestone automatically. User creates first; you attach on next create.
 
-### 9b. Batching related sub-issues + local-iterate (CR budget saver)
+### 9b. Batch related sub-issues into one pull request
 
-CodeRabbit has **5 reviews/hour per repo**. Two patterns to stay under budget:
-
-**Pattern A — Batch tightly-related sub-issues into ONE PR**
-
-When an epic has 3+ sub-issues that share scope (same stack, same area, same kind of change), build them on ONE branch and open ONE PR with multiple `Closes #N` lines. Each sub-issue auto-closes on merge; parent still closes via `auto-close-parent.yml`.
+CodeRabbit gives an organization only a few reviews an hour, and every push to
+an open pull request costs one. So when an epic has 3+ sub-issues that share
+scope (same stack, same area, same kind of change), build them on ONE branch
+and open ONE PR with multiple `Closes #N` lines. Each sub-issue auto-closes on
+merge; the parent closes with the last of them.
 
 | DO batch | DON'T batch |
 |---|---|
@@ -320,27 +212,8 @@ When an epic has 3+ sub-issues that share scope (same stack, same area, same kin
 | Same commit-scope makes sense (`feat(monitoring): complete blackbox exporter`) | Need independent revertability |
 | Later work doesn't depend on earlier sub-issue's MERGE (only on code present on branch) | Different reviewers / release cadences |
 
-**Pattern B — Local iterate before push (bigger win)**
-
-On a branch, commit per sub-issue locally, run the full v4.1 pipeline (see §0 — Phase 1 free-tools loop to convergence, then Phase 2 CR CLI once) between each sub-issue, iterate until the pre-push gate is met, THEN push once. CR-in-CI should find nothing; if it does, that's a Phase 1 coverage regression per CLAUDE.md rule 8. Combines with Pattern A:
-
-```text
-branch from main
-┌─ sub-issue #A ──┐
-│ edit → commit   │  (pre-commit fires locally)
-│ Phase 1 loop    │  (6 tools parallel, ≤3 rounds to convergence)
-│ Phase 2 CR CLI  │  (once, expect 0 findings)
-└─────────────────┘
-┌─ sub-issue #B ──┐  (same pipeline each)
-└─────────────────┘
-... more sub-issues ...
-
-git push -u origin <branch>
-gh pr create (Closes #A, #B, #C, #D)
-→ CR-in-CI finds nothing (gate: required)
-```
-
-Use `ralph-loop:ralph-loop` to drive an iterate-until-criteria loop if the work has a clear exit condition (e.g., "iterate until Prometheus probe returns 2xx for all targets").
+Commit each sub-issue on the branch, have the complete branch reviewed (step 0),
+and push once.
 
 ### 10. Create PR — pr-labeler first, then pr-lint-check
 
@@ -379,23 +252,22 @@ No re-derive / remove-loop needed — `pr-labeler.sh` in Step 10 handles
 the label state, then `project-board-sync.sh` reads the final labels
 and dual-writes to the board's Area/Type fields.
 
-### 11. Wait for checks (blocking, GitHub-native)
+### 11. Wait for the checks and for CodeRabbit
 
-After `gh pr create` returns, **block until all checks finish** so the user sees a single "PR created, checks green/red" outcome instead of an open-ended "checks running":
+Run the waiter of the `ship-pr-cycle` skill, in the background (Bash with
+`run_in_background`):
 
 ```bash
-PR_URL=$(gh pr view --json url -q '.url')
-PR_NUMBER=$(gh pr view --json number -q '.number')
-echo "PR #$PR_NUMBER created: $PR_URL"
-echo "Watching checks — will exit on first failure or when all pass..."
-gh pr checks "$PR_NUMBER" --watch --fail-fast
+.claude/skills/ship-pr-cycle/run.sh pr wait "$(gh pr view --json number -q .number)"
 ```
 
-- `--watch` polls GitHub and streams updates until every check reaches a terminal state
-- `--fail-fast` exits non-zero the moment any required check fails, so the skill can surface the failure immediately
-- If a check fails, fetch the logs (`gh run view <run-id> --log-failed`), fix, commit, push — then re-enter this step
+It returns when there is something to do: a failed check, findings to fix or
+answer, or an approved pull request. Do not watch the checks instead (`gh pr
+checks --watch`): CodeRabbit's check also counts as passed when it skipped the
+review or had none left.
 
-This replaces ad-hoc polling with `gh pr checks` snapshots and keeps the session focused on one PR at a time.
+If a check failed, read its log (`gh run view RUN_ID --log-failed`), fix,
+commit, push, and wait again.
 
 ## Project-specific rules (homelab)
 
@@ -414,7 +286,7 @@ This replaces ad-hoc polling with `gh pr checks` snapshots and keeps the session
 4. **DO NOT** combine `--template` with `--body` — `--template` is ignored when `--body`/`--body-file` is present.
 5. Fill every checkbox with real state (`[x]` done / `[ ]` pending) based on what you actually did.
 
-**CodeRabbit cadence (v4.1):** Phase 2 CR CLI runs ONCE locally (after Phase 1 convergence); CR-in-CI is the required blocking gate and should find nothing. Shared prepaid CR rate bucket is protected by the iteration discipline, not by limiting CR use. Show everything for approval ONCE, push ONCE.
+**Reviews:** one local review before the push (step 0), then CodeRabbit on the pull request, which is a required check. Show everything for approval ONCE, push ONCE.
 
 ## General rules
 
@@ -429,10 +301,10 @@ This replaces ad-hoc polling with `gh pr checks` snapshots and keeps the session
 
 ## Auto-continue
 
-- **After `gh pr create` returns** → auto-run `gh pr checks $PR --watch --fail-fast` to block until checks settle. Handle CR comments via coderabbit:autofix (one batched push).
+- **After `gh pr create` returns** → step 11: `run.sh pr wait` in the background, then do what it prints. Fix CodeRabbit's real findings in one commit and push once.
 - **All checks green + CR addressed** → GATE: present to user for merge approval. Never self-merge.
 - **Any check red** → auto-fetch failing run logs via `gh run view --log-failed`, diagnose, fix, new commit, push once.
-- **CodeRabbit silent 10+ min** → GATE: flag to user, ask how to proceed (see github-pr-review skill "CodeRabbit unavailability").
+- **`run.sh pr wait` ends with exit 4** → GATE: no review will come by itself. Flag it to the user and ask how to proceed.
 
 ## References
 

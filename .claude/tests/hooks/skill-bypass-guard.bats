@@ -23,7 +23,7 @@ setup() {
 		return 1
 	}
 	# An inherited bypass env would short-circuit the guard before the deny path.
-	unset SKILL_WRAPPER GH_SKILL_BYPASS_SKIP PHASE1_GATE_SKIP
+	unset SKILL_WRAPPER GH_SKILL_BYPASS_SKIP
 }
 
 teardown() {
@@ -146,177 +146,6 @@ EOF
 	[[ $output == *'"permissionDecision":"deny"'* ]]
 }
 
-@test "raw 'coderabbit review' is blocked (#2548)" {
-	# This guard covered `git commit`, `gh pr create`, `gh pr merge` and `bats`
-	# — and not `coderabbit`. Six Phase-2 reviews on PR #2635 were spent
-	# outside the ledger because of it: the raw CLI writes neither
-	# cr-local-review.jsonl (which pre-push-pipeline-gate reads) nor the
-	# budget log (written only by the wrapper's cr-log-invocation call). You
-	# get a review; it just does not count, and the spend is invisible.
-	_run_guard "coderabbit review --agent -t committed --base main"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
-	case "$output" in
-	*"local-review.sh"*) ;;
-	*)
-		echo "expected the deny to name the wrapper; got: $output"
-		return 1
-		;;
-	esac
-	case "$output" in
-	*ledger* | *"cr-local-review.jsonl"*) ;;
-	*)
-		echo "expected the deny to say WHY (the ledger); got: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "the local-review wrapper itself is NOT blocked (#2548)" {
-	# The wrapper runs `coderabbit review` internally. If the guard matched
-	# that, it would block the very command it redirects to — an infinite
-	# redirect with no way through.
-	_run_guard "scripts/cr/local-review.sh --base main"
-	[ "$status" -eq 0 ]
-	case "$output" in
-	*'"permissionDecision":"deny"'*)
-		echo "the wrapper was blocked; the guard would have no exit: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "SKILL_WRAPPER=1 does NOT exempt a raw coderabbit review (#2548 r1)" {
-	# The marker is caller-settable, so treating it as proof of the sanctioned
-	# path let any prompt re-open the exact hole this block closes: one prefix
-	# and the raw CLI runs again with no ledger row and no budget entry.
-	#
-	# It also bought nothing. The real wrapper (scripts/cr/local-review.sh)
-	# invokes the CLI as a SUBPROCESS, which no PreToolUse hook observes — so
-	# the wrapper was never relying on this exemption to get through.
-	_run_guard "SKILL_WRAPPER=1 coderabbit review --agent -t committed"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a caller-supplied SKILL_WRAPPER=1 still exempted the raw CLI: $output"
-		return 1
-	}
-	# And the exported form, which is the same claim by another route.
-	run env SKILL_WRAPPER=1 bash -c "printf '%s' '$(jq -nc '{tool_name:"Bash",tool_input:{command:"coderabbit review --base main"}}')' | bash '$GUARD'"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "an exported SKILL_WRAPPER=1 still exempted the raw CLI: $output"
-		return 1
-	}
-}
-
-@test "SKILL_WRAPPER=1 does not exempt WRAPPED coderabbit forms (#2548 r2)" {
-	# The classification ran on the OUTER command string, which contains no
-	# bare `coderabbit` verb — so the bypass fired and the invocation never
-	# reached the matcher that would have caught it. Both evasion shapes the
-	# #2396 fix already closed for the other verbs.
-	_run_guard "SKILL_WRAPPER=1 bash -lc 'coderabbit review --base main'"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a bash -lc wrapped review took the SKILL_WRAPPER bypass: $output"
-		return 1
-	}
-	_run_guard "SKILL_WRAPPER=1 command coderabbit review --base main"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a command-prefixed review took the SKILL_WRAPPER bypass: $output"
-		return 1
-	}
-	# Brace-grouped INSIDE the wrapper: WRAPPED_CMD then starts with `{`, and
-	# a boundary matcher without it read the whole thing as "not a review".
-	_run_guard "SKILL_WRAPPER=1 bash -lc '{ coderabbit review --base main; }'"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a brace-grouped wrapped review took the SKILL_WRAPPER bypass: $output"
-		return 1
-	}
-}
-
-@test "SKILL_WRAPPER=1 still exempts the OTHER guarded verbs (#2548 r1)" {
-	# The narrowing is scoped to coderabbit. Revoking the marker wholesale
-	# would break every skill wrapper that legitimately shells out to gh.
-	_run_guard "SKILL_WRAPPER=1 gh issue create --title x"
-	[ "$status" -eq 0 ]
-	case "$output" in
-	*'"permissionDecision":"deny"'*)
-		echo "the narrowing leaked past coderabbit and broke gh wrappers: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "GH_SKILL_BYPASS_SKIP remains the working escape for coderabbit (#2548 r1)" {
-	# The deny text advertises this override. If tightening SKILL_WRAPPER also
-	# killed the documented emergency path, the denial would print a remedy
-	# that does not work.
-	_run_guard "GH_SKILL_BYPASS_SKIP=1 coderabbit review --base main"
-	[ "$status" -eq 0 ]
-	case "$output" in
-	*'"permissionDecision":"deny"'*)
-		echo "the documented emergency override no longer works: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "read-only coderabbit subcommands stay free (#2548)" {
-	# --version/auth spend no budget and write no ledger row, so blocking
-	# them would be friction with no protective value.
-	# Status FIRST, then the absence check. An allow test that only looks for
-	# the absence of a deny string passes when the guard crashed and printed
-	# nothing at all — it would report "read-only subcommands stay free" about
-	# a hook that had stopped making any decision whatsoever.
-	_run_guard "coderabbit --version"
-	[ "$status" -eq 0 ] || {
-		echo "guard exited $status on a read-only subcommand: $output"
-		return 1
-	}
-	case "$output" in
-	*'"permissionDecision":"deny"'*)
-		echo "a read-only subcommand was blocked: $output"
-		return 1
-		;;
-	esac
-	_run_guard "coderabbit auth status"
-	[ "$status" -eq 0 ] || {
-		echo "guard exited $status on auth status: $output"
-		return 1
-	}
-	case "$output" in
-	*'"permissionDecision":"deny"'*)
-		echo "auth status was blocked: $output"
-		return 1
-		;;
-	esac
-}
-
-@test "a global flag before the subcommand does not slip the guard (#2548)" {
-	# `coderabbit --plain review` spends exactly the same budget and writes
-	# exactly the same absent ledger row. The pattern used to require `review`
-	# immediately after the binary, so one flag walked past the guard that
-	# exists because six reviews were already lost that way.
-	_run_guard "coderabbit --plain review --base main"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a flag-first invocation slipped the guard: $output"
-		return 1
-	}
-	# Separated option argument: the value sits between the flag and `review`.
-	_run_guard "coderabbit -c cfg.yaml review --base main"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "a separated option argument slipped the guard: $output"
-		return 1
-	}
-	# Still names the ledger, so the operator knows which record went missing
-	# rather than only that something was refused.
-	[[ $output == *"cr-local-review.jsonl"* ]]
-}
-
 # _assert_denied <command> — the guard must emit a deny for it.
 _assert_denied() {
 	_run_guard "$1"
@@ -350,60 +179,6 @@ _assert_allowed() {
 	esac
 }
 
-@test "a QUOTED global-flag value does not slip the coderabbit guard (consumer#1199)" {
-	# The bare-value class between `coderabbit` and `review` excluded
-	# quotes, so the quoted spelling of the separated-argument case the
-	# #2548 test pins walked straight past the matcher.
-	_assert_denied "coderabbit -c 'cfg.yaml' review" || return 1
-	_assert_denied 'coderabbit -c "cfg.yaml" review --base main' || return 1
-	_assert_denied 'coderabbit --config="my cfg.yaml" review' || return 1
-	_assert_denied 'coderabbit -c "$HOME/cfg.yaml" review' || return 1
-	_assert_denied 'coderabbit -c ~/cfg.yaml review'
-}
-
-@test "review GLUED to a separator is still a review: classifier and matcher (consumer#1199)" {
-	# `review;` failed both the SKILL_WRAPPER classifier and cr_pattern's
-	# space-or-EOL end, so `coderabbit review; :` ran unblocked — with or
-	# without the caller-settable marker. `coderabbit review` takes no
-	# argument to be a full review, so the glued form is the whole command.
-	_assert_denied 'coderabbit review; :' || return 1
-	_assert_denied 'SKILL_WRAPPER=1 coderabbit review; :' || return 1
-	_assert_denied 'coderabbit review&& echo done' || return 1
-	_assert_denied 'coderabbit review|tee review.log' || return 1
-	_assert_denied 'coderabbit review&' || return 1
-	_assert_denied '(coderabbit review)' || return 1
-	_assert_denied 'coderabbit review>review.log' || return 1
-	_assert_denied "bash -lc 'coderabbit review;'" || return 1
-	_assert_denied $'coderabbit review\n:'
-}
-
-@test "the widened coderabbit matcher stops at command boundaries: no new false blocks (consumer#1199)" {
-	# The word run may cross quotes now, but never a control operator: a
-	# `review` that belongs to a DIFFERENT command stays free, as do
-	# subcommands that merely start with the letters.
-	_assert_allowed "coderabbit auth status && echo 'review later'" || return 1
-	_assert_allowed 'coderabbit --version; echo review' || return 1
-	_assert_allowed 'coderabbit --help | grep review' || return 1
-	_assert_allowed 'coderabbit reviews' || return 1
-	_assert_allowed 'git log --grep "coderabbit review;" --oneline'
-}
-
-@test "coderabbit deny survives wrapper and env prefixes (#2548)" {
-	# Same evasion shapes the #2396 fix closed for the other verbs.
-	_run_guard "{ coderabbit review --base main; }"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "brace-grouped invocation slipped the guard"
-		return 1
-	}
-	_run_guard "bash -lc 'coderabbit review --base main'"
-	[ "$status" -eq 0 ]
-	[[ $output == *'"permissionDecision":"deny"'* ]] || {
-		echo "bash -lc wrapped invocation slipped the guard"
-		return 1
-	}
-}
-
 @test "git -c k=v commit and git -C <dir> commit are commits too, git's options read as git reads them (#2697)" {
 	# The pattern saw a commit only right after `git `, so any global option in
 	# front let a raw commit past the git-commit skill. _lib/call-repo.sh walks
@@ -419,4 +194,77 @@ _assert_allowed() {
 	_assert_allowed "git -c a=b --help commit" || return 1
 	_assert_allowed "git -c a=b log --grep commit" || return 1
 	_assert_allowed 'tmp=$(mktemp -d) && cd "$tmp" && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@t commit --allow-empty -qm x'
+}
+
+@test "a push that skips the pre-push hook is refused, however it is written (#2717)" {
+	local c
+	for c in "git push --no-verify" "git push --no-verify origin feat/x" "git push origin feat/x --no-verify" \
+		"git -C /tmp/x push -u --no-verify origin feat/x" "cd /tmp && git push --no-verify" \
+		"git push --no-verify; echo done" "bash -lc 'git push --no-verify origin x'" \
+		"git -c core.hooksPath=/dev/null push origin feat/x" "git -c CORE.HOOKSPATH=/x push" \
+		"(cd /tmp && git push --no-verify)" "git push --no-verify>/tmp/log" "git push origin x 2>&1 --no-verify" \
+		'out=$(git push --no-verify 2>&1)' 'echo "$(git push --no-verify)"' "if git push --no-verify; then :; fi" \
+		"time git push --no-verify" "command git push --no-verify" "env X=1 git push --no-verify" \
+		"sudo -u me git push --no-verify" "nohup git push --no-verify &" "timeout 600 git push --no-verify" \
+		"caffeinate -i git push --no-verify" "eval git push --no-verify" "/usr/bin/git push --no-verify" \
+		'git push "--no-verify"' "git push --no-verif" "git push --no-veri origin x" 'git -C "$REPO" push --no-verify' \
+		'git push --no-$"verify"' "git push --no-\$'ver\\x69fy' origin x" "git \$'pus\\x68' --no-verify" \
+		'git push --no-"veri"fy' 'git push --no\-verify' "git -c core.'hooksPath'=/x push" "git p'ush' --no-verify" \
+		'git -C "$REPO" -c core.hooksPath=/dev/null push' "git -c 'core.hooksPath=/a b' push" \
+		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push" \
+		$'git push \\\n  --no-verify origin x' $'bash <<EOF\ngit push --no-verify\nEOF'; do
+		_assert_denied "$c" || return 1
+	done
+	# It names the way through: the gate's own skip, with the owner's approval.
+	_run_guard "git push --no-verify origin feat/x"
+	case "$output" in
+	*PIPELINE_GATE_SKIP*approval*) ;;
+	*) return 1 ;;
+	esac
+}
+
+@test "no marker lets such a push through but the owner's skip in front of it (#2717, #2548)" {
+	# Any caller can set SKILL_WRAPPER, and nobody would be asked.
+	_assert_denied "SKILL_WRAPPER=1 git push --no-verify origin feat/x" || return 1
+	_assert_denied "git push --no-verify origin feat/x # SKILL_WRAPPER=1" || return 1
+	export SKILL_WRAPPER=1
+	_assert_denied "git push --no-verify origin feat/x" || return 1
+	unset SKILL_WRAPPER
+	# The gate that asks the owner reads no comment, so this one asks nobody.
+	_assert_denied "git push --no-verify origin feat/x # GH_SKILL_BYPASS_SKIP=1" || return 1
+	# Nor does one in front of another command, where the lexer gives up.
+	_assert_denied ": GH_SKILL_BYPASS_SKIP=1; eval eval eval eval git push --no-verify" || return 1
+	_assert_allowed "GH_SKILL_BYPASS_SKIP=1 git push --no-verify origin feat/x" || return 1
+	_assert_allowed "cd /tmp && GH_SKILL_BYPASS_SKIP=1 git push --no-verify" || return 1
+	export GH_SKILL_BYPASS_SKIP=1
+	_assert_allowed "git push --no-verify"
+}
+
+@test "a push the lexer cannot read, or no lexer, is refused when it names the option (#2717)" {
+	_assert_denied "git push --no-verify 'origin" || return 1
+	_assert_allowed "git push 'origin" || return 1
+	mkdir -p "$TEST_TMP/tree/hooks" "$TEST_TMP/tree/_lib"
+	cp "$GUARD" "$TEST_TMP/tree/hooks/"
+	cp "${BATS_TEST_DIRNAME}/../../../_lib/cmd-anchor.sh" "$TEST_TMP/tree/_lib/"
+	GUARD="$TEST_TMP/tree/hooks/skill-bypass-guard.sh"
+	_assert_denied "git push --no-verify origin x" || return 1
+	_assert_allowed "git push origin x" || return 1
+	# Nobody can say what the skip stands in front of, so it has to be exported.
+	_assert_denied "GH_SKILL_BYPASS_SKIP=1 git push --no-verify origin x" || return 1
+	export GH_SKILL_BYPASS_SKIP=1
+	_assert_allowed "git push --no-verify origin x"
+}
+
+@test "any other push, and talk of one, is not this guard's business (#2717)" {
+	_assert_allowed "git push origin feat/x" || return 1
+	_assert_allowed "git push -n origin feat/x" || return 1 # a dry run
+	_assert_allowed "git push origin feat/no-verify" || return 1
+	_assert_allowed "git log --grep 'push --no-verify'" || return 1
+	_assert_allowed "echo 'git push --no-verify'" || return 1
+	_assert_allowed "echo git push --no-verify" || return 1
+	_assert_allowed 'gh pr comment 5 --body "Please never run git push --no-verify here."' || return 1
+	_assert_allowed "git push origin feat/x # not with --no-verify" || return 1
+	_assert_allowed $'cat >notes.md <<\'EOF\'\nDon\'t run git push --no-verify.\nEOF\ngit push origin feat/x' || return 1
+	_assert_allowed "printf \$'say\\tno-verify\\n' && git push origin feat/x" || return 1
+	_assert_allowed "git config --get core.hooksPath && git push origin feat/x"
 }

@@ -31,13 +31,13 @@ set -euo pipefail
 deny() {
 	local reason="$1" json
 	echo "monitor-misuse-block: $reason" >&2
-	json=$(jq -nc --arg r "$reason" \
-		'{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}') || {
+	if ! json=$(jq -nc --arg r "$reason" \
+		'{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'); then
 		# Fall back to hand-built JSON if jq somehow fails (shouldn't
 		# happen after the presence check above, but defense-in-depth).
 		printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"monitor-misuse-block: jq emit failed — failing closed"}}'
 		exit 0
-	}
+	fi
 	printf '%s\n' "$json"
 	exit 0
 }
@@ -175,8 +175,8 @@ FLAT_CMD=$(printf '%s' "$CMD" | tr '\n' ' ')
 # Matching the full shape in ONE regex prevents independent-grep false
 # positives (e.g. unrelated `for x in 1 2 3; do sleep 1; done` with the
 # word "until" appearing elsewhere in a comment).
-if printf '%s' "$FLAT_CMD" | grep -qE 'until[[:space:]]+[^;]+(;|[[:space:]])[[:space:]]*do[[:space:]].*sleep[[:space:]]+[0-9].*done'; then
-	deny "Monitor used with one-shot 'until <cond>; do ...; sleep N; done' polling — the harness sends ONE completion notification when a background bash exits, so this should be Bash with run_in_background instead. Background process dying silently leaves the until-loop polling past its timeout, accumulating orphan Monitors across retries (see #80). Bypass: MONITOR_MISUSE_SKIP=1 env."
+if grep -qE 'until[[:space:]]+[^;]+(;|[[:space:]])[[:space:]]*do[[:space:]].*sleep[[:space:]]+[0-9].*done' <<<"$FLAT_CMD"; then
+	deny "Monitor used with one-shot 'until <cond>; do ...; sleep N; done' polling — the harness sends ONE completion notification when a background bash exits, so this should be Bash with run_in_background instead. Background process dying silently leaves the until-loop polling past its timeout, accumulating orphan Monitors across retries (see #80). To wait for a pull request's review and checks, run scripts/cr/pr-review.sh wait that way (in a consumer: .claude/skills/ship-pr-cycle/run.sh pr wait). Bypass: MONITOR_MISUSE_SKIP=1 env."
 fi
 
 exit 0

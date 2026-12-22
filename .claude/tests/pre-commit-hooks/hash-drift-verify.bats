@@ -67,7 +67,7 @@ _make_clone() { # $1 = dir, $2 = version, $3 = hooks/foo.sh body
 	cp "$REPO_ROOT/_lib/resolve-plugin-pin.sh" "$REPO_ROOT/_lib/resolve-plugin-identity.sh" "$root/_lib/"
 	chmod +x "$root/pre-commit-hooks/hash-drift-verify.sh" "$root/scripts/hash-drift.sh"
 	printf '%s\n' "$3" >"$root/hooks/foo.sh"
-	printf 'echo wrapper\n' >"$root/skills/ship-pr-cycle/run.sh"
+	printf 'echo wrapper\n' | tee "$root/skills/ship-pr-cycle/SKILL.md" >"$root/skills/ship-pr-cycle/run.sh"
 	printf '{"name":"claude-workflow-core","version":"%s"}\n' "$2" >"$root/.claude-plugin/plugin.json"
 	(cd "$root" && git init -q && bash scripts/hash-drift.sh --generate >/dev/null 2>&1)
 }

@@ -7,6 +7,11 @@ description: Handles PR review comments and feedback resolution. Use when user w
 
 Resolves Pull Request review comments with severity-based prioritization, fix application, and thread replies.
 
+For CodeRabbit's findings on your own pull request the `ship-pr-cycle` skill is
+quicker: `run.sh pr status N` lists what is open, each item with the command
+that answers it. Use this skill for comments from people and other bots, or to
+work through a long list with the user.
+
 ## Current PR
 
 Run on demand to surface PR state before triaging review comments:
@@ -135,6 +140,11 @@ gh api repos/$REPO/pulls/$PR/comments \
   --input - <<< '{"body": "Fixed in '"$COMMIT"'. Brief explanation.", "in_reply_to": 123456789}'
 ```
 
+A CodeRabbit thread is answered and closed in one call with
+`scripts/cr/thread-reply.sh PR --thread ID --class CLASS --body TEXT`. `ID` is
+the thread's own, which `scripts/cr/thread-reply.sh PR --list` prints, not the
+comment ID above.
+
 #### Non-inline comments (CodeRabbit review body)
 
 Comments embedded in the review body (outside diff, duplicate, nitpick) do not have inline threads. The GitHub API does not support replying to a review body directly. Post a general PR comment referencing the specific issue:
@@ -186,35 +196,17 @@ gh pr edit $PR --milestone "[milestone-title]"
 
 Do **not** assign automatically. This is a reminder only.
 
-## CodeRabbit rate limit economy (5/hr per repo, Pro plan)
+## CodeRabbit's allowance
 
-All sources share the same bucket:
+CodeRabbit gives an organization a limited number of reviews an hour, and fewer
+the more it has used lately. Every push to an open pull request costs one;
+replies and closed threads cost none. So fix everything in one commit, push
+once, and answer what needs no change.
 
-| Action | Cost | Notes |
-|---|---|---|
-| PR push auto-review | 1 review | CodeRabbit auto-reviews each push |
-| `coderabbit:review` command (plugin) | 1 review | Runs `coderabbit review --agent` |
-| `coderabbit review --agent` raw CLI | 1 review | Same as above |
-| `coderabbit:autofix` skill | **FREE** | Reads posted comments via `gh api graphql`, never calls CodeRabbit API |
-| Thread replies via `gh api` | **FREE** | GitHub API only |
-
-**Per PR budget:** initial push (1) + fix push (1) = 2 reviews used, 3 headroom. Autofix + replies are free — use freely.
-
-**For iteration-heavy loops** (fix → re-review → fix): use `pr-review-toolkit:review-pr` (multi-agent, free, unlimited) as the local iteration loop. Only push once final pass is clean.
-
-**For multi-round iteration with hard state transitions** (deploy → verify → adjust → deploy again until green): `ralph-loop:ralph-loop` is the right tool. Frees CodeRabbit budget entirely by keeping the loop local.
-
-## CodeRabbit unavailability
-
-If CodeRabbit hasn't posted a review within **10 minutes** of the PR push (no review body, no inline comments, status check missing):
-
-1. Check CodeRabbit status: https://status.coderabbit.ai
-2. Check the PR statusCheckRollup — if CodeRabbit shows `PENDING` or absent, it's stuck or the service is down
-3. **Do NOT self-merge** to unblock — that bypasses review
-4. Leave a comment on the PR: `CodeRabbit review pending for 10+ minutes. Status: [up/down]. Proceeding requires user approval.`
-5. Ask the user: "CodeRabbit is unresponsive. Proceed without AI review or wait?"
-
-Never skip CodeRabbit silently. The review is advisory-not-blocking per branch protection, but the workflow rule is that every push gets reviewed.
+When it has none left or does not respond, `run.sh pr wait` of the
+`ship-pr-cycle` skill waits out the limit and asks for the review again. If
+that ends with exit 4, no review will come by itself: tell the user, and do not
+merge without one.
 
 ## Avoiding review loops
 
@@ -248,8 +240,8 @@ When bots (Gemini, Codex, etc.) review every push:
 
 ## Auto-continue
 
-- **After applying all fixes + push** → auto-run `gh pr checks $PR --watch --fail-fast` to wait for CR re-review. If clean, GATE: present to user for merge approval.
-- **CR still has outstanding threads after fix push** → reply to resolved threads with templates (no new reviews triggered — free). For new concerns, address in another fix commit (burns one more credit — accept the cost).
+- **After applying all fixes + push** → `run.sh pr wait` of the `ship-pr-cycle` skill, in the background, for the next review. If it approves, GATE: present to user for merge approval.
+- **CR still has open threads after the fix push** → answer the ones that need no change (this costs no review). Fix new real findings in one more commit.
 - **User approves merge** → auto-invoke github-pr-merge skill.
 
 ## References

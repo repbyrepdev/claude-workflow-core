@@ -287,11 +287,10 @@ if [ "$MODE" = "generate" ]; then
 				_emit_hashed_entry "$f"
 			done < <(find .semgrep \( -name '*.yml' -o -name '*.yaml' \) -type f | sort)
 		fi
-		# skills/ship-pr-cycle/run.sh byte-SSOT (#2237): the consumer wrapper is
-		# the ONE skill file that must stay in lockstep with the reader — it
-		# resolves the pinned-cache driver, so a stale wrapper would reintroduce
-		# the desync. Hashed so refresh + the drift gate keep it current; other
-		# skill wrappers are NOT hashed (no machine-reader coupling).
+		# The ship-pr-cycle skill (#2237, #2717): its command shares
+		# _lib/branch-review.sh with the push gate, so it has to be the one of
+		# the same release, and its text describes that command. No other skill
+		# is mirrored: a consumer runs those from the plugin cache.
 		if [ -f skills/ship-pr-cycle/run.sh ]; then
 			_emit_hashed_entry skills/ship-pr-cycle/run.sh
 		elif [ -f .claude-plugin/plugin.json ]; then
@@ -301,6 +300,13 @@ if [ "$MODE" = "generate" ]; then
 			# guard above). Minimal/test producers (no plugin.json) legitimately
 			# lack it → fall through + skip without aborting.
 			echo "hash-drift: skills/ship-pr-cycle/run.sh missing in plugin — refusing a coverage hole for the coupled wrapper (#2237)" >&2
+			rm -f "$tmp" "$entries_tmp"
+			exit 2
+		fi
+		if [ -f skills/ship-pr-cycle/SKILL.md ]; then
+			_emit_hashed_entry skills/ship-pr-cycle/SKILL.md
+		elif [ -f .claude-plugin/plugin.json ]; then
+			echo "hash-drift: skills/ship-pr-cycle/SKILL.md missing in plugin — refusing a coverage hole (#2717)" >&2
 			rm -f "$tmp" "$entries_tmp"
 			exit 2
 		fi

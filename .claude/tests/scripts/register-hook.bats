@@ -34,17 +34,6 @@ teardown() {
 # .claude/tests/assert.bash (#2631 — a bare [[ ]] cannot fail on bash 3.2).
 load ../assert
 
-assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
-	case "$1" in
-	*"$2"*)
-		echo "expected NOT to find: $2"
-		echo "actual              : $1"
-		return 1
-		;;
-	esac
-	return 0
-}
-
 # --- arg parsing ------------------------------------------------------
 
 @test "register-hook.sh exists and is executable" {
@@ -103,15 +92,21 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 }
 
 @test "register hook with event + matcher frontmatter" {
-	run "$SCRIPT" hooks/phase1-directive-pending-guard.sh
+	want="Bash|Monitor|mcp__terminal__run_in_terminal|Write|Edit|MultiEdit|NotebookEdit"
+	run "$SCRIPT" hooks/symlink-write-guard.sh
 	[ "$status" -eq 0 ]
-	[[ $output == *"matcher=Bash|Edit|Write|MultiEdit|NotebookEdit"* ]] || return 1
+	[[ $output == *"matcher=$want"* ]] || return 1
 	matcher=$(jq -r '.hooks.PreToolUse[0].matcher' "$CLAUDE_SETTINGS_FILE")
-	[ "$matcher" = "Bash|Edit|Write|MultiEdit|NotebookEdit" ]
+	[ "$matcher" = "$want" ]
 }
 
 @test "register hook with packed 'PreToolUse Bash' event splits to event + matcher" {
-	run "$SCRIPT" hooks/ship-cycle-director-gate.sh
+	mkdir -p "$TEST_TMP/packed/hooks"
+	cd "$TEST_TMP/packed" || return 1
+	git init -q
+	printf '#!/bin/bash\n# event: PreToolUse Bash\nexit 0\n' >hooks/packed.sh
+	chmod +x hooks/packed.sh
+	run "$SCRIPT" hooks/packed.sh
 	[ "$status" -eq 0 ]
 	[[ $output == *"event=PreToolUse"* ]] || return 1
 	[[ $output == *"matcher=Bash"* ]]
@@ -299,35 +294,14 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 
 # --- --all-auto-register ----------------------------------------------
 
-@test "--all-auto-register registers only hooks with the sentinel" {
-	# v0.24.0 #150: data-driven discovery expanded the set; multiple
-	# hooks now declare `# auto-register: true` — assert each lands AND
-	# that hooks lacking the sentinel (e.g. install-hooks.sh which has
-	# only doc-mention of the directive in a comment, monitor-misuse-
-	# block.sh which has the directive at the top) behave as expected.
+@test "--all-auto-register registers exactly the hooks that declare it" {
+	# Against the headers, not a list of names: one kept here went stale twice.
 	run "$SCRIPT" --all-auto-register
 	[ "$status" -eq 0 ]
-	# At least ship-cycle-director-gate must register (longest-tenured
-	# sentinel hook).
-	[[ $output == *"ship-cycle-director-gate.sh"* ]] || return 1
-	commands=$(jq -r '[.hooks // {} | to_entries[] | .value[] | (.hooks // [])[] | .command] | join(" ")' "$CLAUDE_SETTINGS_FILE")
-	[[ $commands == *"ship-cycle-director-gate.sh"* ]] || return 1
-	# v0.24.0: assert ALL 6 expected sentinel hooks land (data-driven
-	# expansion replaces the old hardcoded 3-element set). Test now
-	# enforces the full SSOT set rather than just asserting one.
-	[[ $commands == *"cr-auto-parse-poll.sh"* ]] || return 1
-	[[ $commands == *"monitor-misuse-block.sh"* ]] || return 1
-	[[ $commands == *"session-start-stale-pin.sh"* ]] || return 1
-	[[ $commands == *"ship-cycle-guard.sh"* ]] || return 1
-	# phase1-directive-pending-guard.sh was DELIBERATELY de-registered on
-	# 2026-08-24 (#2544/#2564) — it assumed synchronous Agent returns, which
-	# the async harness broke, and its header now says `auto-register: false`
-	# precisely so the installer cannot re-wire it. This test still demanded
-	# it, and stayed green because a mid-test `[[ ]]` is a no-op on bash 3.2.
-	# Asserting its ABSENCE turns a stale expectation into a guard for the
-	# decision: if someone flips the sentinel back on, this fails and they
-	# have to mean it.
-	assert_not_in "$commands" "phase1-directive-pending-guard.sh"
+	want=$(cd "${BATS_TEST_DIRNAME}/../../../hooks" && grep -l '^# auto-register: true' ./*.sh | sed 's|.*/||' | sort)
+	got=$(jq -r '.hooks[][].hooks[].command' "$CLAUDE_SETTINGS_FILE" | sed 's|.*/||' | sort)
+	[ -n "$want" ]
+	[ "$got" = "$want" ]
 }
 
 # --- --dry-run --------------------------------------------------------
@@ -383,12 +357,12 @@ assert_not_in() { # $1 = haystack, $2 = substring it must NOT contain
 }
 
 @test "--check detects unregistered auto-register hook (bidirectional drift)" {
-	# Plugin has ship-cycle-director-gate.sh with auto-register:true; with
+	# Plugin has monitor-misuse-block.sh with auto-register:true; with
 	# empty settings.json, --check should flag the unregistered direction.
 	echo '{}' >"$CLAUDE_SETTINGS_FILE"
 	run "$SCRIPT" --check
 	[ "$status" -eq 1 ]
-	[[ $output == *"ship-cycle-director-gate.sh"* ]] || return 1
+	[[ $output == *"monitor-misuse-block.sh"* ]] || return 1
 	[[ $output == *"not in settings.json"* ]]
 }
 
@@ -636,9 +610,9 @@ _launcher_fixture() {
 	printf '{}' >"$CLAUDE_SETTINGS_FILE"
 	run env CLAUDE_SETTINGS_FILE="$CLAUDE_SETTINGS_FILE" \
 		"${BATS_TEST_DIRNAME}/../../../scripts/register-hook.sh" --dry-run \
-		hooks/phase1-directive-pending-guard.sh
+		hooks/symlink-write-guard.sh
 	[ "$status" -eq 0 ] || return 1
-	[[ $output == *"$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh"* ]] || return 1
+	[[ $output == *"$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh"* ]] || return 1
 	# and NOT a version-pinned cache path
 	[[ $output != *"claude-workflow-core/0."*"/hooks/"* ]] || return 1
 }
@@ -654,15 +628,15 @@ _launcher_fixture() {
 	printf '{}' >"$CLAUDE_SETTINGS_FILE"
 	local plugin
 	plugin=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd -P)
-	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh --dry-run hooks/phase1-directive-pending-guard.sh 2>&1' \
+	run bash -c 'cd "$1" && env CLAUDE_SETTINGS_FILE="$2" scripts/register-hook.sh --dry-run hooks/symlink-write-guard.sh 2>&1' \
 		_ "$plugin" "$CLAUDE_SETTINGS_FILE"
 	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "would write launcher $PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
-	assert_output_contains "command=$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" || return 1
+	assert_output_contains "would write launcher $PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh" || return 1
+	assert_output_contains "command=$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh" || return 1
 	# never the checkout's own copy
 	assert_output_lacks "command=$plugin/hooks/" || return 1
 	# and --dry-run created nothing
-	[ ! -e "$PLUGIN_LAUNCHER_DIR/phase1-directive-pending-guard.sh" ] || return 1
+	[ ! -e "$PLUGIN_LAUNCHER_DIR/symlink-write-guard.sh" ] || return 1
 }
 
 @test "register-hook.sh WRITES the missing launcher and registers it (#2659)" {

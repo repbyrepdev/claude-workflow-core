@@ -40,15 +40,12 @@ teardown() {
 	# plugin-scope, consumer-only files prove the orchestrator's
 	# --scope both verify actually catches consumer drift.
 	[ -f "$TEST_TMP/target/.pre-commit-config.yaml" ]
-	[ -f "$TEST_TMP/target/.claude/skills/ship-pr-cycle/run.sh" ]
-	[ -f "$TEST_TMP/target/.claude/skills/ship-pr-cycle/SKILL.md" ]
-	[ -f "$TEST_TMP/target/.claude/hooks/review-log.sh" ]
-	# #223: the ship-pr-cycle runtime shims land too (phase0.5 + post-commit).
-	# Assert -x (not just -f): the manifest declares both mode 755, so bootstrap
-	# must materialize them executable (#223 phase2 — a -f-only check passed even
-	# if the exec bit was dropped).
-	[ -x "$TEST_TMP/target/.claude/hooks/phase0.5-copilot-prefilter.sh" ]
-	[ -x "$TEST_TMP/target/.claude/hooks/post-commit-ship-cycle.sh" ]
+	# #2717: the ship-pr-cycle skill is a copy of the plugin's, command and
+	# text, and so is the library the command and the push gate share.
+	[ -x "$TEST_TMP/target/.claude/skills/ship-pr-cycle/run.sh" ]
+	for f in skills/ship-pr-cycle/run.sh skills/ship-pr-cycle/SKILL.md _lib/branch-review.sh; do
+		cmp "$REPO_ROOT/$f" "$TEST_TMP/target/.claude/$f"
+	done
 	# #234/#2379: the byte-SSOT CodeRabbit base is written, AND the live
 	# .coderabbit.yaml is composed from it. Since #2254/#2257,
 	# compose-coderabbit.sh appends per-file canonical-mirror-hook

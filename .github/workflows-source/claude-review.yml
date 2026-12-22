@@ -1,42 +1,47 @@
 name: Claude Review
+run-name: "Claude review of #${{ inputs.pr }}"
 
-# #2571 (backup-approver half): a fresh-context Claude review of every PR,
-# submitted as a REAL GitHub review under the github-actions[bot] identity.
-# Purpose: redundancy for the #2567 approving-review merge gate — CodeRabbit
-# is otherwise the ONLY producer of an APPROVED record (Copilot's PR bot
-# never submits Approve), so a CR outage or rate-limit pause is a merge
-# stall. This reviewer is the designed backup, not the primary: CR-in-CI
-# stays a required check; this workflow is deliberately NOT required.
+# #2571 (backup-approver half): a fresh-context Claude review of one PR,
+# submitted as a REAL GitHub review under the github-actions[bot] identity,
+# which .github/approval-policy.yml accepts beside CodeRabbit's.
+#
+# It is the backup for a CodeRabbit that is down, so it runs only when it is
+# asked (#2718):
+#
+#     gh workflow run claude-review.yml -f pr=123
+#
+# Until v0.35.0 it ran on every push. Each commit then had two reviewers, a
+# change request from either held the merge, and the branch had already had its
+# one Claude review before the push. It is deliberately NOT a required check.
 #
 # Independence posture: the review runs in a FRESH context (no session
 # state), under a separate identity from the commit author, with an
 # adversarial prompt. It approves only when it finds nothing material.
 #
-# DORMANT until the token secret exists (secrets.CLAUDE_CODE_OAUTH_TOKEN,
-# via claude setup-token). A second ACTIVATION PREREQUISITE — the repo
-# setting "Allow GitHub Actions to create and approve pull requests" —
-# gates the Approve submission itself: with the token set but the setting
-# off the workflow is ACTIVE and fails RED via the mechanical verify step
-# (loud, not dormant).
+# It needs the secret CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) and the repo
+# setting "Allow GitHub Actions to create and approve pull requests". Without
+# either the run fails, and says which.
 
 on:
-  pull_request:
-    types: [opened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the open pull request to review
+        required: true
+        type: string
 
 # Deny by default at workflow scope; the review job grants exactly what
 # it needs. A future job inherits nothing (p2r4 CR).
 permissions: {}
 
-# One run per PR at a time — a new push supersedes the in-flight review.
+# One run per PR at a time — a second request supersedes the in-flight review.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
+  group: claude-review-${{ inputs.pr }}
   cancel-in-progress: true
 
 jobs:
   review:
     name: Claude fresh-context backup review
-    # Draft PRs are not reviewable intents yet.
-    if: ${{ !github.event.pull_request.draft }}
     # Job-scoped, least-privilege (phase2 CR). Nothing else.
     permissions:
       contents: read # checkout of the PR head (read-only tree)
@@ -44,23 +49,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check token present (dormant until operator sets it)
-        id: gate
+      - name: Look the PR up
+        id: pr
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ inputs.pr }}
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
+          set -euo pipefail
           if [ "$HAS_TOKEN" != "true" ]; then
-            echo "::notice::claude-review is DORMANT — set the CLAUDE_CODE_OAUTH_TOKEN repo secret (claude setup-token) to activate the backup approver (#2571)."
-            echo "active=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
+            echo "::error::the repo secret CLAUDE_CODE_OAUTH_TOKEN is not set (claude setup-token, #2571)."
+            exit 1
           fi
+          if ! [[ $PR =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::not a PR number: '${PR}'"
+            exit 1
+          fi
+          # Not a fork's: its text would steer a reviewer that holds this
+          # repo's token and whose approval counts.
+          found=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '"\(.state) \(.head.sha) \(.head.repo.full_name)"')
+          read -r state head from <<<"$found"
+          if [ "$state" != "open" ] || [ "$from" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::#${PR} is ${state} and its branch is in ${from}; this reviews only open PRs from this repo."
+            exit 1
+          fi
+          if ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not resolve the head of #${PR} (got '${head}')."
+            exit 1
+          fi
+          {
+            echo "number=${PR}"
+            echo "head=${head}"
+          } >>"$GITHUB_OUTPUT"
 
       - name: Checkout PR head
-        if: steps.gate.outputs.active == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ steps.pr.outputs.head }}
           fetch-depth: 0
           # The reviewer only READS the checkout; leaving the default
           # credential persisted in .git/config is an unnecessary token
@@ -68,7 +93,6 @@ jobs:
           persist-credentials: false
 
       - name: Claude fresh-context review
-        if: steps.gate.outputs.active == 'true'
         uses: anthropics/claude-code-action@c81e3bc69d1b18badbb63ba39581218f02421678 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -81,25 +105,25 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           claude_args: "--allowedTools 'Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr review:*),Read,Grep,Glob'"
           prompt: |
-            You are the BACKUP reviewer for PR #${{ github.event.pull_request.number }} in ${{ github.repository }}
-            (head ${{ github.event.pull_request.head.sha }}). You did not write this code; review it
+            You are the BACKUP reviewer for PR #${{ steps.pr.outputs.number }} in ${{ github.repository }}
+            (head ${{ steps.pr.outputs.head }}). You did not write this code; review it
             adversarially and in full.
 
-            1. Read the diff: `gh pr diff ${{ github.event.pull_request.number }}`. Read surrounding
+            1. Read the diff: `gh pr diff ${{ steps.pr.outputs.number }}`. Read surrounding
                files as needed for context.
             2. Hunt real defects: correctness, silent failures, security, laundering/bypass paths in
                gates or hooks, test dishonesty (assertions that cannot fail), doc claims the code
                contradicts.
             3. BEFORE submitting, re-check the head is still the one you reviewed:
-               `gh pr view ${{ github.event.pull_request.number }} --json headRefOid` must equal
-               ${{ github.event.pull_request.head.sha }}. If it moved, STOP without submitting —
-               a newer run supersedes you, and a review submitted now would attach to a head
-               you did not read (the API stamps commit_id at submission time).
+               `gh pr view ${{ steps.pr.outputs.number }} --json headRefOid` must equal
+               ${{ steps.pr.outputs.head }}. If it moved, STOP without submitting:
+               a review submitted now would attach to a head you did not read (the API
+               stamps commit_id at submission time).
             4. Then submit EXACTLY ONE formal review of the CURRENT head:
                - Nothing material found:
-                 `gh pr review ${{ github.event.pull_request.number }} --approve --body "<what you checked + why it is clean>"`
+                 `gh pr review ${{ steps.pr.outputs.number }} --approve --body "<what you checked + why it is clean>"`
                - Material findings:
-                 `gh pr review ${{ github.event.pull_request.number }} --request-changes --body "<numbered findings with file:line>"`
+                 `gh pr review ${{ steps.pr.outputs.number }} --request-changes --body "<numbered findings with file:line>"`
             5. If the review submission is REJECTED by GitHub, state loudly in your output that the
                repo setting "Allow GitHub Actions to create and approve pull requests" is off (#2571)
                — do not retry, do not fall back to a plain comment labeled as an approval.
@@ -113,28 +137,26 @@ jobs:
         # invisible gap — the merge gate then stalls with nothing saying
         # why. Non-required workflow, so a red job is a visible signal, not
         # a merge blocker.
-        if: steps.gate.outputs.active == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
         run: |
           # p2r5 CR: strict mode — an unnoticed command failure here would
           # skip the whole verification this step exists to guarantee.
           set -euo pipefail
-          # CI r1 TOCTOU guard: if the PR head moved past this run's sha, a
-          # newer run owns the review — this run is SUPERSEDED, not failed.
-          # Going red here would blame a healthy pipeline for a normal race.
-          # The live sha must VALIDATE before the compare: an empty/garbage
-          # API answer must fail RED, never read as "superseded" (that
+          # CI r1 TOCTOU guard: a PR head that moved past this run's sha is no
+          # failure of the reviewer, which was told to stop then. It has to be
+          # asked again. The live sha must VALIDATE before the compare: an
+          # empty/garbage API answer must fail RED, never read as "moved" (that
           # would silently skip verification — fail-open).
           live=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .head.sha)
-          if ! printf '%s' "$live" | grep -qE '^[0-9a-f]{40}$'; then
+          if ! [[ $live =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::could not resolve the live PR head (got '${live}') — cannot verify the review submission."
             exit 1
           fi
           if [ "$live" != "$HEAD_SHA" ]; then
-            echo "::notice::superseded — PR head moved (${HEAD_SHA} -> ${live}); the newer run's verify step owns the check."
+            echo "::warning::the PR head moved (${HEAD_SHA} -> ${live}) during the review; ask for it again."
             exit 0
           fi
           # jq -s 'add' merges --paginate's per-page arrays BEFORE counting

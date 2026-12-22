@@ -205,7 +205,7 @@ EOF
 		# via `# auto-register: true` header (was a hardcoded 3-element
 		# array). Fixture hooks must declare the directive to be picked
 		# up by the new discovery loop.
-		for h in cr-auto-parse-poll phase1-directive-pending-guard ship-cycle-director-gate; do
+		for h in cr-auto-parse-poll symlink-write-guard monitor-misuse-block; do
 			cat >"$TEST_TMP/fakerepo/hooks/$h.sh" <<EOF
 #!/bin/bash
 # event: PreToolUse
@@ -251,8 +251,8 @@ EOF
 	[ -f "$TEST_TMP/register-hook.log" ]
 	log=$(cat "$TEST_TMP/register-hook.log")
 	[[ $log == *"cr-auto-parse-poll"* ]] || return 1
-	[[ $log == *"phase1-directive-pending-guard"* ]] || return 1
-	[[ $log == *"ship-cycle-director-gate"* ]]
+	[[ $log == *"symlink-write-guard"* ]] || return 1
+	[[ $log == *"monitor-misuse-block"* ]] || return 1
 }
 
 @test "missing register-hook.sh sibling → exit 2" {
