@@ -168,6 +168,7 @@
   name: Preview label-sync --dry-run when .github/labels.yml changes
   entry: pre-commit-hooks/label-sync-on-labels-change.sh
   language: script
+  files: '^\.github/labels\.yml$'
   pass_filenames: false
   stages: [pre-commit]
 
