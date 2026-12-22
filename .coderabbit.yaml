@@ -110,19 +110,17 @@ reviews:
     #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
     #     blinds CR to consumer security/ops code for ZERO canonical benefit.
     #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
-    #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
-    #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
-    #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
-    #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
-    #     consumer-authored files in those dirs stay reviewed.
+    #     dir glob can't tell them apart. The branch's local review leaves the
+    #     byte-identical mirrors out by comparing them with the pinned release
+    #     (_lib/branch-review.sh); CR-in-CI reviews those mirrors, but they're
+    #     upstream-clean (→ ~0 findings) and, crucially, consumer-authored
+    #     files in those dirs stay reviewed.
     - "!.claude/_lib/**"
     - "!.claude/skills/ship-pr-cycle/**"
     - '!.claude/hooks/_lib.sh'
     - '!.claude/hooks/_otel-silence.sh'
-    - '!.claude/hooks/_phase1-collect-logs.sh'
     - '!.claude/hooks/_pr-cr-findings.sh'
     - '!.claude/hooks/_read-actions-mode.sh'
-    - '!.claude/hooks/agent-relevant-files.sh'
     - '!.claude/hooks/auto-close-parent.sh'
     - '!.claude/hooks/bash-safety-write-guard.sh'
     - '!.claude/hooks/bash4-features-write-guard.sh'
@@ -135,8 +133,6 @@ reviews:
     - '!.claude/hooks/consumer-pin-staleness-prompt.sh'
     - '!.claude/hooks/context7-reminder.sh'
     - '!.claude/hooks/cr-auto-parse-poll.sh'
-    - '!.claude/hooks/cr-budget-check.sh'
-    - '!.claude/hooks/cr-log-invocation.sh'
     - '!.claude/hooks/detect-actions-cap.sh'
     - '!.claude/hooks/edit-corruption-pretooluse-guard.sh'
     - '!.claude/hooks/hook-ack-clear.sh'
@@ -145,34 +141,12 @@ reviews:
     - '!.claude/hooks/issue-before-code.sh'
     - '!.claude/hooks/lint-dispatch.sh'
     - '!.claude/hooks/lint-gate-bash.sh'
-    - '!.claude/hooks/list-agent-files.sh'
-    - '!.claude/hooks/list-phase1-agents.sh'
     - '!.claude/hooks/log-retention-session.sh'
     - '!.claude/hooks/memory-guard.sh'
-    - '!.claude/hooks/migrate-review-log-on-amend.sh'
     - '!.claude/hooks/monitor-misuse-block.sh'
     - '!.claude/hooks/next-task-stop-nudge.sh'
     - '!.claude/hooks/no-handoff-to-user.sh'
     - '!.claude/hooks/persist-session-state.sh'
-    - '!.claude/hooks/phase-log-carry-forward.sh'
-    - '!.claude/hooks/phase0.5-codex-prefilter.sh'
-    - '!.claude/hooks/phase0.5-copilot-prefilter.sh'
-    - '!.claude/hooks/phase0.5-dedupe-against-audit.sh'
-    - '!.claude/hooks/phase0.5-gemini-prefilter.sh'
-    - '!.claude/hooks/phase0.5-launchers-all.sh'
-    - '!.claude/hooks/phase1-agent-id.sh'
-    - '!.claude/hooks/phase1-dashboard.sh'
-    - '!.claude/hooks/phase1-dedup.sh'
-    - '!.claude/hooks/phase1-directive-emit.sh'
-    - '!.claude/hooks/phase1-directive-pending-guard.sh'
-    - '!.claude/hooks/phase1-launch-completeness-gate.sh'
-    - '!.claude/hooks/phase1-launcher.sh'
-    - '!.claude/hooks/phase1-log-pending-gate.sh'
-    - '!.claude/hooks/phase1-post-agent-nudge.sh'
-    - '!.claude/hooks/phase1-resume-message.sh'
-    - '!.claude/hooks/phase1-scaler.sh'
-    - '!.claude/hooks/post-commit-ship-cycle.sh'
-    - '!.claude/hooks/post-merge-clean-phase1-markers.sh'
     - '!.claude/hooks/post-merge-release-fire.sh'
     - '!.claude/hooks/pr-lint-check.sh'
     - '!.claude/hooks/pre-compact-flush.sh'
@@ -180,12 +154,10 @@ reviews:
     - '!.claude/hooks/pre-push-pipeline-gate.sh'
     - '!.claude/hooks/recreate-baseline-gate.sh'
     - '!.claude/hooks/restore-session-state.sh'
-    - '!.claude/hooks/review-log.sh'
     - '!.claude/hooks/security-reminder.sh'
     - '!.claude/hooks/session-start-chmod-self-heal.sh'
     - '!.claude/hooks/session-start-consumer-pin-staleness.sh'
     - '!.claude/hooks/session-start-report.sh'
-    - '!.claude/hooks/session-start-stale-marker-sweep.sh'
     - '!.claude/hooks/session-start-stale-pin.sh'
     - '!.claude/hooks/skill-bypass-guard.sh'
     - '!.claude/hooks/skip-env-approval-gate.sh'
@@ -207,12 +179,8 @@ reviews:
     - '!.claude/_lib/branch-review.sh'
     - '!.claude/_lib/call-repo.sh'
     - '!.claude/_lib/canonical-consumer-skip.sh'
-    - '!.claude/_lib/canonical-review-exclude.sh'
     - '!.claude/_lib/cmd-anchor.sh'
-    - '!.claude/_lib/cmd-launder-screen.sh'
     - '!.claude/_lib/cmd-prefix-regex.sh'
-    - '!.claude/_lib/content-hash-cache.sh'
-    - '!.claude/_lib/cr-phase2-coverage.sh'
     - '!.claude/_lib/cr-thread-state.sh'
     - '!.claude/_lib/dogfood-fingerprint.sh'
     - '!.claude/_lib/epic-completeness-check.sh'
@@ -228,17 +196,10 @@ reviews:
     - '!.claude/_lib/lint-log.sh'
     - '!.claude/_lib/merge-auto-ok.sh'
     - '!.claude/_lib/openwiki-mcp-state.sh'
-    - '!.claude/_lib/phase-graduation.sh'
-    - '!.claude/_lib/phase05-auth-summary.sh'
-    - '!.claude/_lib/phase05-dedupe.sh'
-    - '!.claude/_lib/phase1-agent-prompt.sh'
-    - '!.claude/_lib/phase1-round-coverage.sh'
     - '!.claude/_lib/pipeline-skip.sh'
     - '!.claude/_lib/plugin-cache-resolve.sh'
-    - '!.claude/_lib/prove-yourself-scope.sh'
     - '!.claude/_lib/repo-guard.sh'
     - '!.claude/_lib/require-bash4.sh'
-    - '!.claude/_lib/resolve-orchestrator.sh'
     - '!.claude/_lib/resolve-plugin-helper.sh'
     - '!.claude/_lib/resolve-plugin-identity.sh'
     - '!.claude/_lib/resolve-plugin-pin.sh'
@@ -246,10 +207,7 @@ reviews:
     - '!.claude/_lib/review-base.sh'
     - '!.claude/_lib/semantic-hash.sh'
     - '!.claude/_lib/shell-write-targets.sh'
-    - '!.claude/_lib/ship-cycle-directives.sh'
-    - '!.claude/_lib/ship-cycle-protocol.sh'
     - '!.claude/_lib/skip-approval.sh'
-    - '!.claude/_lib/stage-findings.sh'
     - '!.claude/_lib/task-queue.sh'
   # PR labels — by which files changed. Base ships ONLY the universal
   # area:infrastructure catch-all (present in every consumer's labels.yml).
@@ -291,9 +249,6 @@ reviews:
     - path: ".claude/tests/**/*.bats"
       instructions: >-
         Bats test. The `# covers:` annotation is PER-FILE, not per-test: exactly ONE file-header line (space-separated targets) near the top of the FILE, read via grep -m1 — a SECOND covers line anywhere in the file is silently dropped, so do NOT request per-test covers annotations and do NOT flag a new @test block as "missing" one. Before flagging a missing covers line on a diff hunk, check the FILE HEADER (it is usually outside the hunk); flag only when the whole file truly has no covers line, or has more than one. REQUIRE behavior assertions (status + stdout/stderr content), not mere source-presence. REQUIRE trailing newline. FLAG skip-as-pass guards (`|| skip`) that silently neuter coverage on a missing optional tool.
-    - path: ".claude/audit/prove-yourself.jsonl"
-      instructions: >-
-        APPEND-ONLY audit log. Each record's finding_text quotes the ORIGINAL finding verbatim — its action verb is a historical artifact, NOT a pending instruction. DO NOT suggest mutating prior records or rewriting entries. FLAG ONLY malformed JSON, missing required fields, or duplicate finding_id+ts pairs.
   # No reviews.labeling_instructions in this overlay (deliberate — #2256).
   # The base ships the single universal area:infrastructure PR label, whose
   # .github/labels.yml definition already covers "Skills, hooks, scripts,
@@ -336,8 +291,7 @@ knowledge_base:
     enabled: true
   code_guidelines:
     # Universal SSOT files present in every repo. Repos append repo-specific
-    # guideline files (.claude/review-config.yml, .claude/ssot-checks.yml, ...)
-    # via overlay.
+    # guideline files (.claude/ssot-checks.yml, ...) via overlay.
     filePatterns:
       - "CLAUDE.md"
       - "AGENTS.md"
@@ -398,7 +352,7 @@ issue_enrichment:
       # plan-me — triggers Issue Planner via auto_planning below.
       - label: "plan-me"
         instructions: >-
-          Apply when the issue is `enhancement`, `epic`, or a generic well-scoped impl-ready task that benefits from structured phase decomposition. SKIP when the issue is `bug` (diagnostic), `documentation`, `question`, `brainstorm` (spec phase), already has `plan-me` (idempotent), `no-plan` (opt-out), or has any `auto:*` label (auto-generated — never plannable). ALSO SKIP when the issue BODY contains "auto-created from CodeRabbit plan" or "Auto-generated by `cr-plan parse" — that issue is cr-plan decomposition output (scaffolding); planning it recursively exploded the board on 2026-08-25, and the parser refuses such inputs anyway.
+          Apply when the issue is `enhancement`, `epic`, or a generic well-scoped impl-ready task that benefits from structured phase decomposition. SKIP when the issue is `bug` (diagnostic), `documentation`, `question`, `brainstorm` (spec phase), already has `plan-me` (idempotent), `no-plan` (opt-out), or has any `auto:*` label (auto-generated — never plannable). ALSO SKIP when the issue BODY contains "auto-created from CodeRabbit plan" or "Auto-generated by `cr-plan parse" — that issue is cr-plan decomposition output (scaffolding); planning it recursively exploded the board on 2026-08-25, and the parser refuses such inputs anyway. ALSO SKIP a sub-issue, whose body names its epic (a `## Parent epic` section): the epic is its plan, and the parser refuses an issue with a parent (#2719).
   planning:
     enabled: true
     auto_planning:

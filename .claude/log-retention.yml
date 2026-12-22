@@ -37,9 +37,6 @@ retention:
   - path: .claude/logs/dogfood-run.jsonl
     format: jsonl
     retention_days: 14
-  - path: .claude/logs/phase0.5-run.jsonl
-    format: jsonl
-    retention_days: 14
   - path: .claude/logs/test-sh-scope-skip.jsonl
     format: jsonl
     retention_days: 14
@@ -52,22 +49,6 @@ retention:
   - path: .claude/logs/test-gate-skip.jsonl
     format: jsonl
     retention_days: 14
-  - path: .claude/logs/prove-yourself-gate-skip.jsonl
-    format: jsonl
-    retention_days: 14
-  - path: .claude/review-log
-    format: dir
-    retention_days: 14
-    scope_to_branch: true
-  - path: .claude/.review-cache/ledger.jsonl
-    format: jsonl
-    retention_days: 30  # 30d matches cache_prune's documented retention; this entry IS the actual pruner via log-retention.sh.
-  - path: .claude/.review-cache/phase2-results.jsonl
-    format: jsonl
-    retention_days: 30  # v0.32.11 (#282) phase2 content-hash review cache; same 30d as the per-file ledger (cache_prune prunes both).
-  - path: .claude/.session-state/prove-yourself
-    format: json
-    retention_days: 30  # audit records keep longer for retroactive review
   - path: .claude/.session-state/hook-ack
     format: dir
     retention_days: 7   # per-ack diagnostic artifacts (Option E); short window

@@ -42,6 +42,10 @@ set -u
 #                                 A branch has one review now, which the
 #                                 pre-push gate asks for itself
 #                                 (_lib/branch-review.sh)
+#   the rest, from agent-relevant-files.sh on
+#                          #2719  the old pipeline's own stages: the free
+#                                 first pass, the panel of agents, their
+#                                 logs, markers and reminders
 #
 # Sourced library — `set -u` only, so the caller's errexit/pipefail stay its own.
 #
@@ -66,5 +70,32 @@ phase1-before-cr.sh
 ship-cycle-director-gate.sh
 ship-cycle-guard.sh
 phase1-agent-ids-session-clear.sh
+agent-relevant-files.sh
+cr-budget-check.sh
+cr-log-invocation.sh
+list-agent-files.sh
+list-phase1-agents.sh
+migrate-review-log-on-amend.sh
+phase-log-carry-forward.sh
+phase0.5-codex-prefilter.sh
+phase0.5-copilot-prefilter.sh
+phase0.5-dedupe-against-audit.sh
+phase0.5-gemini-prefilter.sh
+phase0.5-launchers-all.sh
+phase1-agent-id.sh
+phase1-dashboard.sh
+phase1-dedup.sh
+phase1-directive-emit.sh
+phase1-directive-pending-guard.sh
+phase1-launch-completeness-gate.sh
+phase1-launcher.sh
+phase1-log-pending-gate.sh
+phase1-post-agent-nudge.sh
+phase1-resume-message.sh
+phase1-scaler.sh
+post-commit-ship-cycle.sh
+post-merge-clean-phase1-markers.sh
+review-log.sh
+session-start-stale-marker-sweep.sh
 EOF
 }

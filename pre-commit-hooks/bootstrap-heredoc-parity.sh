@@ -41,9 +41,6 @@ PARITY_PATHS=(
 	".github/pull_request_template.md"
 	".github/copilot-instructions.md"
 	".coderabbit.base.yaml"
-	".gemini/policy.toml"
-	".gemini/settings.json"
-	".codex/config.toml"
 	# (#2629) OpenWiki files. Unlike gitleaks/pr-lint — whose consumer
 	# heredocs are DELIBERATELY slim versions of this repo's fuller CI — this
 	# set is pinned because the heredoc would otherwise be a third, unpinned

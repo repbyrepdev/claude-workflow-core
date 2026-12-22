@@ -8,7 +8,7 @@
 # the `epic` label (an epic is a parse OUTPUT, never an INPUT). These tests
 # lock that guard AND prove it isn't over-broad (a non-epic plan-me issue with
 # a CR plan still parses). Drives the REAL script with a PATH-stubbed `gh` in a
-# tmp git repo, mirroring cr-local-review.bats.
+# tmp git repo.
 # shellcheck disable=SC2030,SC2031
 
 # Writes the PATH-stubbed `gh` to $TEST_TMP/bin/gh. `gh issue view` echoes
@@ -44,12 +44,14 @@ _write_gh_stub() {
 #   $2 = state ("" = field ABSENT, for the missing-state edge)
 #   $3 = body
 #   $4 = issue number (default 999)
+#   $5 = number of the parent issue (default: none, which gh prints as null)
 _issue_json() {
 	local labels_json
 	labels_json=$(printf '%s' "$1" | jq -Rc 'split(",") | map(select(length > 0) | {name: .})')
 	jq -nc --argjson labels "$labels_json" --arg state "$2" --arg body "$3" \
-		--argjson num "${4:-999}" \
+		--argjson num "${4:-999}" --argjson parent "${5:-null}" \
 		'{labels: $labels, number: $num, title: "feat: x",
+		  parent: (if $parent == null then null else {number: $parent, state: "OPEN"} end),
 		  comments: [{author: {login: "coderabbitai"}, body: "## Implementation Steps - foo"}],
 		  createdAt: "2026-01-01T00:00:00Z"}
 		 + (if $state != "" then {state: $state} else {} end)
@@ -226,6 +228,18 @@ teardown() {
 	[ "$status" -eq 0 ]
 }
 
+@test "a hand-filed sub-issue is SKIPPED: its epic is the plan (#2719)" {
+	# No marker in the body and no epic label: only the parent tells.
+	local j
+	j=$(_issue_json "plan-me" OPEN "ordinary hand-written issue body" 999 42)
+	cd "$TEST_TMP"
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$j" "$AP" --issue 999 --dry-run
+	[ "$status" -eq 0 ]
+	[[ $output != *"WOULD parse"* ]] || return 1
+	run grep -q '"event":"skip-sub-issue"' "$LOG"
+	[ "$status" -eq 0 ]
+}
+
 @test "epic that LOST its label is still skipped via the body marker (defense in depth)" {
 	local j
 	j=$(_issue_json "plan-me" OPEN "Epic auto-created from CodeRabbit plan on issue #2574.")
@@ -289,7 +303,7 @@ teardown() {
 	[ "$status" -eq 0 ]
 }
 
-@test "the fetch REQUESTS state+body — stub-fidelity lock (p1r1 test-analyzer)" {
+@test "the fetch REQUESTS state+body+parent — stub-fidelity lock (p1r1 test-analyzer)" {
 	# The gh stub echoes $GH_VIEW_JSON regardless of the --json field list,
 	# so reverting the field additions would pass every fixture test while
 	# production fail-closed-skipped EVERY issue on the missing .state.
@@ -302,6 +316,8 @@ teardown() {
 	run grep -qE -- '--json [^ ]*state' "$TEST_TMP/gh-view.log"
 	[ "$status" -eq 0 ]
 	run grep -qE -- '--json [^ ]*body' "$TEST_TMP/gh-view.log"
+	[ "$status" -eq 0 ]
+	run grep -qE -- '--json [^ ]*parent' "$TEST_TMP/gh-view.log"
 	[ "$status" -eq 0 ]
 }
 

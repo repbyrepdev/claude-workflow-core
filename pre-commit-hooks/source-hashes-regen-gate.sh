@@ -16,8 +16,8 @@ set -euo pipefail
 #        skills/ship-pr-cycle/{run.sh,SKILL.md}   (#2237, #2717)
 #        .semgrep/*.yml / *.yaml   (#478 — offline Phase-1 ruleset, mirrored verbatim)
 #        + every `hashed: true` path in scripts/bootstrap-manifest.yml
-#          (#223 phase2 — .github process templates, .coderabbit.base.yaml,
-#           .gemini/*, .codex/*). Derived from the manifest SSOT so this set
+#          (#223 phase2 — .github process templates, .coderabbit.base.yaml).
+#           Derived from the manifest SSOT so this set
 #           tracks hash-drift.sh's exactly; previously step 1 omitted these,
 #           so a lone hashed .github change exited 0 before step 3 ran. More
 #           dirs may land later.
@@ -71,7 +71,7 @@ TRACKED_STAGED=$(printf '%s\n' "$STAGED_ALL" |
 # Also fire on the byte-SSOT files declared `hashed: true` in the bootstrap
 # manifest (#223 phase2 — CR MAJOR). hash-drift.sh hashes hooks/_lib/.semgrep
 # PLUS every manifest `hashed: true` path (.github process templates,
-# .coderabbit.base.yaml, .gemini/*, .codex/*). The step-1 regex above only
+# .coderabbit.base.yaml). The step-1 regex above only
 # covered hooks/_lib/.semgrep, so staging ONLY a hashed .github file (no
 # manifest restage) left TRACKED_STAGED empty → exit 0 BEFORE the step-3
 # regenerate-and-diff ran → the manifest went stale silently (consumer

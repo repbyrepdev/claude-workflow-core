@@ -791,25 +791,6 @@ EOF
 	[[ $output != *"✓ Merged"* ]]
 }
 
-@test "run.sh: e2e marker cleanup — pinned-head marker removed, other markers survive" {
-	_install_runsh_gh_shim
-	_reviews_approved_at_head
-	git init -q -b main "$TEST_TMP/sandbox"
-	cd "$TEST_TMP/sandbox"
-	git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-	git remote add origin "$TEST_TMP/sandbox"
-	git fetch -q origin
-	git branch -q --set-upstream-to=origin/main main
-	mkdir -p .claude/.session-state/ship-cycle
-	touch ".claude/.session-state/ship-cycle/$HEAD_SHA.phase1-directive.txt"
-	touch ".claude/.session-state/ship-cycle/beadbead000011112222333344445555666bead0.phase1-directive.txt"
-	run "$RUNSH" --pr 99 --yes
-	[ "$status" -eq 0 ]
-	[[ $output == *"cleaned phase1-directive marker for $HEAD_SHA"* ]] || return 1
-	[ ! -f ".claude/.session-state/ship-cycle/$HEAD_SHA.phase1-directive.txt" ]
-	[ -f ".claude/.session-state/ship-cycle/beadbead000011112222333344445555666bead0.phase1-directive.txt" ]
-}
-
 @test "bundled findings helper resolves via SCRIPT_DIR when the seam is unset" {
 	_install_gh_shim
 	_reviews_stale_cr

@@ -113,9 +113,9 @@ _check_and_parse_issue() {
 	# Fetch issue labels + comments + createdAt (createdAt feeds the
 	# plan-stuck timeout; label-applied waits are tracked via local
 	# first-seen files below, NOT fetched events — p1r1 comment-analyzer)
-	# + state/body for the 2026-08-25 guards.
+	# + state/body for the 2026-08-25 guards, parent for the sub-issue one.
 	local data
-	if ! data=$(gh issue view "$issue" --json labels,number,title,comments,createdAt,state,body 2>/dev/null); then
+	if ! data=$(gh issue view "$issue" --json labels,number,title,comments,createdAt,state,body,parent 2>/dev/null); then
 		_log "fetch-failed" "$issue" "error" "gh issue view failed"
 		echo "auto-parse-plans: WARN: gh issue view $issue failed — skipping" >&2
 		return 0
@@ -137,9 +137,17 @@ _check_and_parse_issue() {
 	# parse INPUTS — parsing an epic re-decomposes it into a NESTED epic
 	# ("EPIC: EPIC: ..."), the runaway that created 800+ duplicate epics on
 	# 2026-06-02. An epic must never re-enter the parse pipeline, even if it
-	# re-acquired plan-me (e.g. via auto-triage of the just-created issue).
+	# re-acquired plan-me (e.g. via the triage of the just-created issue).
 	if _data_has '.labels[] | select(.name == "epic")'; then
 		_log "skip-epic" "$issue" "skip" "epic label present — epics are parse outputs, not inputs"
+		return 0
+	fi
+
+	# Skip a sub-issue: its epic is the plan it belongs to, so a plan of its
+	# own makes an epic under an epic. The body markers below only know the
+	# sub-issues this parser wrote; hand-filed ones went through (#2719).
+	if _data_has '.parent != null'; then
+		_log "skip-sub-issue" "$issue" "skip" "the issue has a parent — its epic is the plan"
 		return 0
 	fi
 
@@ -274,7 +282,7 @@ _check_and_parse_issue() {
 	# under `set -e` (a bare `lc_out=$(...)` would abort the script on non-zero).
 	local lc_out=""
 	if ! lc_out=$(gh label create plan-parsed --color "$pp_color" --description "$pp_desc" 2>&1); then
-		if printf '%s' "$lc_out" | grep -qi 'already exists'; then
+		if grep -qi 'already exists' <<<"$lc_out"; then
 			: # benign — label already present; nothing to do
 		else
 			_log "label-create-failed" "$issue" "warn" "plan-parsed create failed (non-benign): $(printf '%s' "$lc_out" | tail -c 200)"
