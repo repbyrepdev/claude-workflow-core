@@ -100,6 +100,19 @@ issue_json=$(gh issue view "$issue" --json number,labels,title,state,body 2>"$is
 	exit 2
 }
 
+# Never plan or decompose a sub-issue: its epic is the plan it belongs to, so a
+# plan of its own makes an epic under an epic (#2719).
+# (`gh issue view` knows a parent only since 2.94.0; the API always does.)
+parent=$(gh api "repos/{owner}/{repo}/issues/$issue" --jq '.parent_issue_url // empty' 2>"$issue_err") || {
+	echo "cr-plan: ERROR: cannot tell whether issue #$issue is a sub-issue:" >&2
+	cat "$issue_err" >&2
+	exit 2
+}
+if [ -n "$parent" ]; then
+	echo "cr-plan: ERROR: issue #$issue is a sub-issue — its epic is the plan, so it gets none of its own (#2719)" >&2
+	exit 2
+fi
+
 case "$cmd" in
 trigger)
 	# Skip only on operator opt-out (no-plan). plan-me being already present is
@@ -149,12 +162,12 @@ parse)
 		echo "  Run: cr-plan trigger $issue first" >&2
 		exit 2
 	fi
-	# (2026-08-25 board explosion, p1r1 code-reviewer): these two guards
+	# (2026-08-25 board explosion, p1r1 code-reviewer): these guards
 	# must live HERE — the real choke point every entrypoint funnels
-	# through (auto-parse-plans poll, ship-pr-cycle `epic parse` exec, and
-	# documented direct `APPROVE=1 run.sh parse <N>`). The poll wrapper
+	# through (auto-parse-plans poll and the documented direct
+	# `APPROVE=1 run.sh parse <N>`). The poll wrapper
 	# carries copies as a cheap early skip, but a caller-side-only guard
-	# leaves the other two doors open to the exact recursion this fixes.
+	# leaves the other door open to the exact recursion this fixes.
 	#
 	# Never decompose a parse OUTPUT: epics/subs this skill created carry
 	# the auto-created markers in their generated bodies (the heredocs
@@ -190,13 +203,13 @@ parse)
 	# Extend the combined EXIT trap to also clean up $comments_err.
 	# shellcheck disable=SC2064
 	trap '[ -n "${tmpdir:-}" ] && rm -rf "${tmpdir}"; rm -f "${issue_err:-}" "${comments_err:-}"' EXIT
-	plan_body=$(gh issue view "$issue" --json comments --jq \
+	if ! plan_body=$(gh issue view "$issue" --json comments --jq \
 		'[.comments[] | select(.author.login | test("^coderabbit(ai)?(\\[bot\\])?$"))] | last.body // empty' \
-		2>"$comments_err") || {
+		2>"$comments_err"); then
 		echo "cr-plan: ERROR: failed to fetch CR comments for #$issue:" >&2
 		cat "$comments_err" >&2
 		exit 2
-	}
+	fi
 	if [ -z "$plan_body" ] || [ "$plan_body" = "null" ]; then
 		echo "cr-plan: ERROR: no CR comment found on issue #$issue" >&2
 		echo "  Did you run: cr-plan trigger $issue ?" >&2
@@ -207,7 +220,7 @@ parse)
 	# Accept both '## Phases' and '## Implementation Steps' as the section
 	# heading. Discovered via 2026-05-11 dogfood on #781: CR's actual plan
 	# format uses 'Implementation Steps'. Keep both for forward-compat.
-	if ! echo "$plan_body" | grep -qE '^## (Phases|Implementation Steps)[[:space:]]*$'; then
+	if ! grep -qE '^## (Phases|Implementation Steps)[[:space:]]*$' <<<"$plan_body"; then
 		echo "cr-plan: ERROR: plan comment on issue #$issue doesn't have a '## Phases' or '## Implementation Steps' section" >&2
 		echo "  CR plan structure differs from expected. Full plan body follows:" >&2
 		echo "" >&2

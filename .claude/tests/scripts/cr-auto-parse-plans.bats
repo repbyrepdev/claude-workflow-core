@@ -8,19 +8,28 @@
 # the `epic` label (an epic is a parse OUTPUT, never an INPUT). These tests
 # lock that guard AND prove it isn't over-broad (a non-epic plan-me issue with
 # a CR plan still parses). Drives the REAL script with a PATH-stubbed `gh` in a
-# tmp git repo, mirroring cr-local-review.bats.
+# tmp git repo.
 # shellcheck disable=SC2030,SC2031
 
 # Writes the PATH-stubbed `gh` to $TEST_TMP/bin/gh. `gh issue view` echoes
 # $GH_VIEW_JSON; pass "edit-log" to ALSO record `gh issue edit` AND `gh label`
 # args to $GH_EDIT_LOG (the relabel assertions read it). An optional 2nd arg
 # (a case-glob) makes any `gh issue edit` whose "$*" matches it exit 1 AFTER
-# logging — to exercise the relabel-failure branches. Other gh calls no-op.
+# logging — to exercise the relabel-failure branches. `gh api` names the issue's
+# parent by URL, through the --jq filter, or fails ($GH_API_FAILS). Others no-op.
 _write_gh_stub() {
 	local fail_glob="${2:-}"
 	{
 		echo '#!/usr/bin/env bash'
 		echo 'if [ "$1" = "issue" ] && [ "$2" = "view" ]; then [ -n "${GH_VIEW_LOG:-}" ] && echo "$*" >>"$GH_VIEW_LOG"; printf "%s" "$GH_VIEW_JSON"; exit 0; fi'
+		cat <<'EOF'
+if [ "$1 $2" = "api repos/{owner}/{repo}/issues/999" ] && [ "$3" = "--jq" ]; then
+	[ -z "${GH_API_FAILS:-}" ] || exit 1
+	jq '{parent_issue_url: (.parent | if . then "https://api.github.com/repos/o/r/issues/\(.number)" else null end)}' \
+		<<<"$GH_VIEW_JSON" | jq -r "$4"
+	exit 0
+fi
+EOF
 		if [ "${1:-}" = "edit-log" ]; then
 			echo 'if [ "$1" = "issue" ] && [ "$2" = "edit" ]; then'
 			echo '  echo "$*" >>"$GH_EDIT_LOG"'
@@ -44,12 +53,14 @@ _write_gh_stub() {
 #   $2 = state ("" = field ABSENT, for the missing-state edge)
 #   $3 = body
 #   $4 = issue number (default 999)
+#   $5 = number of the parent issue (default: none, which gh prints as null)
 _issue_json() {
 	local labels_json
 	labels_json=$(printf '%s' "$1" | jq -Rc 'split(",") | map(select(length > 0) | {name: .})')
 	jq -nc --argjson labels "$labels_json" --arg state "$2" --arg body "$3" \
-		--argjson num "${4:-999}" \
+		--argjson num "${4:-999}" --argjson parent "${5:-null}" \
 		'{labels: $labels, number: $num, title: "feat: x",
+		  parent: (if $parent == null then null else {number: $parent, state: "OPEN"} end),
 		  comments: [{author: {login: "coderabbitai"}, body: "## Implementation Steps - foo"}],
 		  createdAt: "2026-01-01T00:00:00Z"}
 		 + (if $state != "" then {state: $state} else {} end)
@@ -226,6 +237,18 @@ teardown() {
 	[ "$status" -eq 0 ]
 }
 
+@test "a hand-filed sub-issue is SKIPPED: its epic is the plan (#2719)" {
+	# No marker in the body and no epic label: only the parent tells.
+	local j
+	j=$(_issue_json "plan-me" OPEN "ordinary hand-written issue body" 999 42)
+	cd "$TEST_TMP"
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$j" "$AP" --issue 999 --dry-run
+	[ "$status" -eq 0 ]
+	[[ $output != *"WOULD parse"* ]] || return 1
+	run grep -q '"event":"skip-sub-issue"' "$LOG"
+	[ "$status" -eq 0 ]
+}
+
 @test "epic that LOST its label is still skipped via the body marker (defense in depth)" {
 	local j
 	j=$(_issue_json "plan-me" OPEN "Epic auto-created from CodeRabbit plan on issue #2574.")
@@ -289,6 +312,18 @@ teardown() {
 	[ "$status" -eq 0 ]
 }
 
+@test "an issue whose parent cannot be looked up is SKIPPED, with a warning (#2719)" {
+	local j
+	j=$(_issue_json "plan-me" OPEN "ordinary hand-written issue body")
+	cd "$TEST_TMP"
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$j" GH_API_FAILS=1 "$AP" --issue 999 --dry-run
+	[ "$status" -eq 0 ]
+	[[ $output == *"cannot tell whether issue 999 is a sub-issue"* ]] || return 1
+	[[ $output != *"WOULD parse"* ]] || return 1
+	run grep -q '"event":"fetch-failed"' "$LOG"
+	[ "$status" -eq 0 ]
+}
+
 @test "the fetch REQUESTS state+body — stub-fidelity lock (p1r1 test-analyzer)" {
 	# The gh stub echoes $GH_VIEW_JSON regardless of the --json field list,
 	# so reverting the field additions would pass every fixture test while
@@ -303,6 +338,9 @@ teardown() {
 	[ "$status" -eq 0 ]
 	run grep -qE -- '--json [^ ]*body' "$TEST_TMP/gh-view.log"
 	[ "$status" -eq 0 ]
+	# ... and no parent: a gh older than 2.94.0 refuses the whole view for it.
+	run grep -qE -- '--json [^ ]*parent' "$TEST_TMP/gh-view.log"
+	[ "$status" -eq 1 ]
 }
 
 @test "DRIFT LOCK: the guard regex matches the REAL producer templates (p1r1 code-reviewer)" {

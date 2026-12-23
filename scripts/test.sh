@@ -457,8 +457,8 @@ log_one() {
 	if [ "$rc" -eq 0 ] && [ "$passed" -gt 0 ]; then
 		status="pass"
 	elif [ "$rc" -eq 0 ]; then
-		# rc=0 with nothing executed. Every consumer of this log — bats-gate,
-		# the pre-push pipeline gate, the content-hash cache — reads `pass` as
+		# rc=0 with nothing executed. Every consumer of this log — bats-gate
+		# and the pre-push pipeline gate among them — reads `pass` as
 		# "this file's tests ran and held". A run that executed zero tests
 		# proves nothing, so it must never be able to say `pass`. This is the
 		# shape a non-bash TEST_BASH produced before the gate above rejected
@@ -479,32 +479,6 @@ log_one() {
 			--arg shell "$RUN_SHELL" --argjson shell_major "$RUN_SHELL_MAJOR" \
 			'{ts: $ts, sha: $sha, file: $file, passed: $passed, failed: $failed, status: $status, tested_files: $tested_files, baseline: ($baseline == 1), shell: (if $shell == "" then null else $shell end), shell_major: $shell_major}' \
 			>>"$LOG_FILE"
-		# v4.28-W3-C (#671): also record per-covered-file entries in the
-		# unified content-hash cache so other reviewers (Phase 1, CR,
-		# prove-yourself) can query "has this file passed bats lately?"
-		# via the same primitives. Cache is best-effort; failures here
-		# don't fail the bats run. Reviewer ID = "bats". On bats failure
-		# we explicitly DON'T record (cache_record requires status=ok).
-		# Skip silently when no covers header — the no-cache case for
-		# untagged bats files is already exercised by tested_files=[].
-		local cache_lib="$REPO_ROOT/.claude/_lib/content-hash-cache.sh"
-		local covers
-		# `|| true` defends against set -o pipefail tripping on the inner
-		# grep|sed pipeline when no covers line is found (grep rc=1).
-		covers=$(_covers_from_header "$file" || true)
-		if [ "$status" = "pass" ] && [ -f "$cache_lib" ] && [ -n "$covers" ]; then
-			# shellcheck source=/dev/null
-			source "$cache_lib" 2>/dev/null || return 0
-			# `for x in $covers` (unquoted) splits on whitespace without
-			# triggering bash 3.2's "${arr[@]}" empty-array unbound error
-			# under set -u. Paths with whitespace would break this, but
-			# the bats `# covers:` header SSOT is already space-separated.
-			# shellcheck disable=SC2086
-			for path in $covers; do
-				[ -f "$REPO_ROOT/$path" ] || continue
-				cache_record "bats" "$path" ok 2>/dev/null || true
-			done
-		fi
 	fi
 }
 

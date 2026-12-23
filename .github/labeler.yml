@@ -28,10 +28,7 @@ area:infrastructure:
           - .gitleaks.toml
           - .yamllint.yaml
           - .semgrep/**
-          - .codex/**
-          - .gemini/**
           - templates/**
-          - agents/**
           - .gitignore
           - .memory-aliases
           # Same #2314 class: a top-level config file matching no glob means a

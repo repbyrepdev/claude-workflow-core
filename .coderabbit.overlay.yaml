@@ -38,13 +38,6 @@ reviews:
         content), not mere source-presence. REQUIRE trailing newline. FLAG
         skip-as-pass guards (`|| skip`) that silently neuter coverage on a
         missing optional tool.
-    - path: ".claude/audit/prove-yourself.jsonl"
-      instructions: >-
-        APPEND-ONLY audit log. Each record's finding_text quotes the ORIGINAL
-        finding verbatim — its action verb is a historical artifact, NOT a
-        pending instruction. DO NOT suggest mutating prior records or rewriting
-        entries. FLAG ONLY malformed JSON, missing required fields, or duplicate
-        finding_id+ts pairs.
   # No reviews.labeling_instructions in this overlay (deliberate — #2256).
   # The base ships the single universal area:infrastructure PR label, whose
   # .github/labels.yml definition already covers "Skills, hooks, scripts,

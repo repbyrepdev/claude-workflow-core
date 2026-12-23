@@ -20,8 +20,8 @@ set -euo pipefail
 #   .github/ISSUE_TEMPLATE/{bug,feature,task,epic,brainstorm}.yml
 # The above are the per-repo-flavored + bootstrap-critical SEEDS only. The LARGE
 # generic surface (~100 .claude/hooks/* runtime hooks, _lib/* helpers, the
-# ship-pr-cycle skill, and the hashed .gemini/.codex/.coderabbit/.github byte-SSOTs) is laid down right after
-# by _sync_full_ssot() → refresh-from-source.sh; the authoritative file list is
+# ship-pr-cycle skill, and the hashed .coderabbit/.github byte-SSOTs) is laid down
+# right after by _sync_full_ssot() → refresh-from-source.sh; the authoritative file list is
 # .claude/.source-hashes.json (NOT this comment — kept short to avoid drift).
 #
 # Idempotent: every file write checks for existing first; --force flag
@@ -410,7 +410,6 @@ repos:
       - id: lint-gate
       - id: memory-drift-check
       - id: memory-index-valid
-      - id: prove-yourself-gate
 EOF
 
 # --- .claude/local-overrides.yml (v0.20.1 #147) -----------------------
@@ -488,9 +487,9 @@ EOF
 _write .github/copilot-instructions.md 644 <<'EOF'
 # GitHub Copilot Instructions
 
-This repo uses a unified `AGENTS.md` at the repo root as the single source of truth for all non-Claude CLI agents (Copilot, Gemini, Codex).
+This repo uses a unified `AGENTS.md` at the repo root as the single source of truth for the agents that are not Claude Code.
 
-**See: [`AGENTS.md`](../AGENTS.md)** — repo purpose, reviewer contract, conventions, per-CLI invocation context.
+**See: [`AGENTS.md`](../AGENTS.md)** — repo purpose, reviewer contract, conventions.
 
 The "When invoked as Copilot" section is specifically for you.
 EOF
@@ -1256,124 +1255,6 @@ patches ("fix the typo on line 12").
 will not need making twice.)
 EOF
 
-_write .gemini/policy.toml 644 <<'EOF'
-# v4.28-W4 (#643) — Gemini CLI policy.toml deny block.
-# SCHEMA CORRECTED (#236): the prior schema was WRONG and the deny rules were
-# no-ops. Per the official policy-engine reference
-# (https://geminicli.com/docs/reference/policy-engine):
-#   - field is `toolName` (NOT `tool`); an array of names is allowed
-#   - `decision` = "allow" | "deny" | "ask_user"
-#   - `denyMessage` (NOT `reason`)
-#   - numeric `priority` 0-999 — HIGHEST priority wins (NOT declaration order)
-#   - built-in tool names are e.g. read_file / read_many_files / list_directory
-#     / glob / search_file_content / write_file / replace / run_shell_command /
-#     web_fetch (NOT shell / execute_command / fetch_url / edit_file).
-#
-# Goal: Gemini CLI is a REVIEWER at Phase 0.5 — read-only inspection only; it
-# must NEVER edit files, run shell commands, or fetch the network. Loaded via
-# `gemini --policy .gemini/policy.toml -p "..."` from
-# .claude/hooks/phase0.5-gemini-prefilter.sh. This is defense-in-depth on top of
-# settings.json (approvalMode=plan + disableYoloMode), which is the primary
-# read-only enforcement.
-
-# ALLOW the read-only inspection tools the reviewer needs (highest priority).
-# search_file_content + grep_search are both listed defensively — a name the
-# registry does not have simply never matches, so listing both is harmless.
-[[rule]]
-toolName = ["read_file", "read_many_files", "list_directory", "glob", "search_file_content", "grep_search"]
-decision = "allow"
-priority = 100
-
-# DENY everything else (deny-by-default, lowest priority) — no write_file /
-# replace (edits), no run_shell_command (shell), no web_fetch / google_web_search
-# (network), no memory writes. Fail-closed: an un-enumerated tool is denied, so
-# the worst case is a degraded (over-restricted) review, never an escaped write.
-[[rule]]
-toolName = "*"
-decision = "deny"
-priority = 0
-denyMessage = "Phase 0.5 Gemini reviewer is read-only — only read/list/search tools are permitted (no writes, edits, shell, or network)."
-EOF
-
-_write .gemini/settings.json 644 <<'EOF'
-{
-  "model": {
-    "name": "gemini-2.5-flash"
-  },
-  "general": {
-    "defaultApprovalMode": "plan",
-    "checkpointing": {
-      "enabled": true
-    }
-  },
-  "telemetry": {
-    "enabled": false
-  },
-  "context": {
-    "fileName": ["AGENTS.md", "GEMINI.md"],
-    "fileFiltering": {
-      "respectGitIgnore": true,
-      "respectGeminiIgnore": true
-    }
-  },
-  "security": {
-    "disableYoloMode": true
-  },
-  "tools": {
-    "exclude": [
-      "run_shell_command(rm)",
-      "run_shell_command(sudo)",
-      "run_shell_command(dd)",
-      "run_shell_command(mkfs)",
-      "run_shell_command(chown)",
-      "run_shell_command(chmod)"
-    ]
-  },
-  "_tools_note": "approvalMode='plan' (general.defaultApprovalMode) requires human approval before any tool runs. security.disableYoloMode=true forces every tool execution to require explicit confirmation, blocking the --approval-mode=yolo / --yolo override so plan-mode protections cannot be bypassed via the CLI flag. tools.exclude is a blocklist that uses simple PREFIX matching on the command; run_shell_command(rm) blocks any command whose run_shell_command argument starts with rm. NOTE: tools.exclude is DEPRECATED in favor of the Policy Engine (the 'deny' decision supersedes it) and string-based blocks are weaker than allowlisting — so the AUTHORITATIVE deny rules with priority + glob support live in .gemini/policy.toml [[rule]] deny blocks (#643); these exclude entries are a secondary, defense-in-depth layer.",
-  "ui": {
-    "hideTips": true,
-    "showLineNumbers": true
-  }
-}
-EOF
-
-_write .codex/config.toml 644 <<'EOF'
-# Codex CLI 0.125 — project-level config. NOT auto-discovered: 0.125 only loads
-# `$CODEX_HOME/config.toml` (default ~/.codex). Phase 0.7 launcher must export
-# CODEX_HOME=$REPO_ROOT/.codex before invoking `codex` to pick up these profiles.
-# Both profiles share read-only sandbox + never approval — Codex is a reviewer here.
-# Scoped for future Phase 0.7 of the local pre-push pipeline — not yet wired (see AGENTS.md).
-# Repo conventions live in AGENTS.md at repo root (auto-loaded by Codex when CODEX_HOME points at this dir).
-
-model = "gpt-5.3-codex"
-sandbox_mode = "read-only"
-approval_policy = "never"
-hide_agent_reasoning = true
-project_doc_max_bytes = 32768
-file_opener = "vscode"
-
-[history]
-persistence = "save-all"
-
-[profiles.review]
-# Substantive PRs. Inherits global model (gpt-5.3-codex) + sandbox_mode +
-# approval_policy; only effort/summary overrides here.
-model_reasoning_effort = "high"
-model_reasoning_summary = "detailed"
-
-[profiles.fast-triage]
-# Renovate / docs-only / single-file PRs — cheap pass on the smallest tier.
-# Overrides global model (cheaper tier); other globals inherited.
-model = "gpt-5.4-mini"
-model_reasoning_effort = "low"
-model_reasoning_summary = "concise"
-
-[shell_environment_policy]
-# Never expose secrets to shell tools the model invokes.
-inherit = "core"
-exclude = ["AWS_*", "AZURE_*", "GCP_*", "GCLOUD_*", "DOCKER_*", "VAULT_*", "*_TOKEN", "*_KEY", "*_SECRET", "*_PASSWORD", "*_CREDENTIALS", "*_CERT*", "GH_TOKEN", "GITHUB_TOKEN", "DATABASE_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
-EOF
-
 _write .markdownlint-cli2.jsonc 644 <<'EOF'
 {
   // Canonical markdownlint-cli2 configuration — byte-SSOT, propagated to every
@@ -1527,11 +1408,11 @@ reviews:
     #     encryption / secret-leak guards, deploy scripts). Glob-excluding them
     #     blinds CR to consumer security/ops code for ZERO canonical benefit.
     #   hooks/ + agents/ — MIXED (plugin mirrors + consumer-authored). A coarse
-    #     dir glob can't tell them apart. The hash-based LOCAL layers (phase1
-    #     prompt-scope + phase2 finding-filter via canonical-review-exclude.sh)
-    #     skip the byte-identical mirrors PRECISELY; CR-in-CI reviews those
-    #     mirrors but they're upstream-clean (→ ~0 findings) and, crucially,
-    #     consumer-authored files in those dirs stay reviewed.
+    #     dir glob can't tell them apart. The branch's local review leaves the
+    #     byte-identical mirrors out by comparing them with the pinned release
+    #     (_lib/branch-review.sh); CR-in-CI reviews those mirrors, but they're
+    #     upstream-clean (→ ~0 findings) and, crucially, consumer-authored
+    #     files in those dirs stay reviewed.
     - "!.claude/_lib/**"
     - "!.claude/skills/ship-pr-cycle/**"
 
@@ -1635,8 +1516,7 @@ knowledge_base:
     enabled: true
   code_guidelines:
     # Universal SSOT files present in every repo. Repos append repo-specific
-    # guideline files (.claude/review-config.yml, .claude/ssot-checks.yml, ...)
-    # via overlay.
+    # guideline files (.claude/ssot-checks.yml, ...) via overlay.
     filePatterns:
       - "CLAUDE.md"
       - "AGENTS.md"
@@ -1678,9 +1558,8 @@ issue_enrichment:
           title only: a body lists issues for many reasons (#2688). An epic
           made from a plan sits under its source issue and is still an epic.
           NEVER apply it to an issue whose title doesn't name it an epic,
-          however its body reads: a sub-issue with a `## Parent epic` section,
-          or a title that only mentions epics (`github-epic-creation`), is
-          not one.
+          however its body reads: a sub-issue, or a title that only
+          mentions epics (`github-epic-creation`), is not one.
       - label: "documentation"
         instructions: >-
           Apply when the issue is solely about CLAUDE.md / SKILL.md / docs
@@ -1725,7 +1604,9 @@ issue_enrichment:
           "Auto-generated by `cr-plan parse" — that issue is cr-plan
           decomposition output (scaffolding); planning it recursively
           exploded the board on 2026-08-25, and the parser refuses such
-          inputs anyway.
+          inputs anyway. ALSO SKIP an issue that is, or says it is, part of
+          an epic: the epic is its plan, and the parser refuses an issue
+          with a parent (#2719).
   planning:
     enabled: true
     auto_planning:
@@ -1892,8 +1773,8 @@ _compose_coderabbit() {
 # --- Full SSOT sync: copy the byte-identical generic runtime ----------
 # The heredocs above seed only the per-repo-flavored + bootstrap-critical
 # files. The LARGE generic surface — every .claude/hooks/* runtime hook, the
-# _lib/* helpers they source, and the hashed .github/.coderabbit/.gemini/.codex
-# byte-SSOTs — lives in .claude/.source-hashes.json and is propagated by
+# _lib/* helpers they source, and the hashed .github/.coderabbit byte-SSOTs —
+# lives in .claude/.source-hashes.json and is propagated by
 # refresh-from-source.sh (the same primitive that keeps existing consumers in
 # sync). Inlining ~100 hooks as heredocs would fork them from their SSOT, so we
 # CALL the propagator here instead: one `bootstrap-repo.sh <dir>` now lays the

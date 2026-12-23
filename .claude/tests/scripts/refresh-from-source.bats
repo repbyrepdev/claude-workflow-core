@@ -30,6 +30,8 @@ setup() {
 		cat >"$PLUGIN/.claude-plugin/plugin.json" <<'JSON'
 {"name":"test","version":"9.9.9","repository":"https://github.com/repbyrepdev/claude-workflow-core"}
 JSON
+		# The pre-commit hooks this release has (#2719).
+		printf -- '- id: bash-safety\n- id: hash-drift-verify\n' >"$PLUGIN/.pre-commit-hooks.yaml"
 		# Minimal consumers.yml
 		cat >"$PLUGIN/.github/consumers.yml" <<YAML
 schema_version: 1
@@ -483,6 +485,168 @@ YAML
 	[ "$status" -eq 3 ] || return 1
 	assert_output_contains "[FAIL] _lib/file-a.sh" || return 1
 	assert_output_contains "[PIN] .pre-commit-config.yaml left at v0.34.108" || return 1
+	[ "$(_pinned_rev)" = "v0.34.108" ]
+}
+
+# ---------------------------------------------------------------------------
+# #2719 — pre-commit runs no hook at all while a config lists one that its
+# pinned repository lacks. So the hooks a release dropped leave with the old pin.
+# ---------------------------------------------------------------------------
+
+_write_config_with_gone_hooks() { # $1 = the plugin's rev
+	cat >"$TEST_TMP/consumer/.pre-commit-config.yaml" <<YAML
+repos:
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+  - repo: https://github.com/repbyrepdev/claude-workflow-core
+    rev: $1
+    hooks:
+      - id: first-gone # why it was here
+      - id: bash-safety
+        args: [--x]
+      # about the next one
+      - id: "middle-gone"
+        name: its own name
+        # a word on the files
+        files: |
+          (?x)^(
+            a|b
+          )$
+# at the margin, and still between two hooks
+      # hash-drift-verify blocks a commit that drifts a mirror
+      - id: hash-drift-verify
+      - id: last-gone
+
+  # ---- Its own hooks ----
+  - repo: local
+    hooks:
+      - id: first-gone
+        name: a hook of its own, under the same id
+        entry: bash -c 'exit 1'
+        language: system
+YAML
+	cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+	cat >"$TEST_TMP/config.after" <<'YAML'
+repos:
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+  - repo: https://github.com/repbyrepdev/claude-workflow-core
+    rev: v9.9.9
+    hooks:
+      - id: bash-safety
+        args: [--x]
+      # about the next one
+# at the margin, and still between two hooks
+      # hash-drift-verify blocks a commit that drifts a mirror
+      - id: hash-drift-verify
+
+  # ---- Its own hooks ----
+  - repo: local
+    hooks:
+      - id: first-gone
+        name: a hook of its own, under the same id
+        entry: bash -c 'exit 1'
+        language: system
+YAML
+}
+
+@test "hooks the release does not have leave the plugin's entry, and nothing else does (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v0.34.108
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "v0.34.108 → v9.9.9" || return 1
+	assert_output_contains "removed hooks that v9.9.9 does not have: first-gone, middle-gone, last-gone" || return 1
+	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+	# The pin was moved some other way: they still have to go.
+	_write_config_with_gone_hooks v9.9.9
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "removed hooks that v9.9.9 does not have: first-gone, middle-gone, last-gone" || return 1
+	assert_output_lacks "→ v9.9.9" || return 1
+	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "rev already v9.9.9"
+}
+
+@test "a refresh to an older release says that no later one puts back the hooks it removes (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v9.10.0
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "(DOWNGRADE: this plugin checkout is older than the pin; no later refresh puts back the hooks removed now)" || return 1
+	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+	# Nothing removed, nothing to say about it.
+	_write_pinned_config v9.10.0
+	run scripts/refresh-from-source.sh --consumer alpha
+	assert_output_contains "(DOWNGRADE: this plugin checkout is older than the pin)"
+}
+
+@test "a dry run names the hooks that would go, a subset leaves them (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v0.34.108
+	run scripts/refresh-from-source.sh --consumer alpha --dry-run
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "hooks that v9.9.9 does not have (would remove): first-gone, middle-gone, last-gone" || return 1
+	cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+	run scripts/refresh-from-source.sh --consumer alpha --files _lib/file-a.sh
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "first-gone" || return 1
+	cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "refuses BEFORE copying, with their names, when such hooks cannot be taken out (#2719)" {
+	local rev hooks
+	cd "$TEST_TMP/plugin" || return 1
+	for rev in v0.34.108 v9.9.9; do
+		for hooks in ' [{id: bash-safety}, {id: first-gone}]' \
+			$'\n      - id: bash-safety\n      - name: x\n        id: first-gone' \
+			$'\n      - id: first-gone'; do
+			printf 'repos:\n  - repo: https://github.com/repbyrepdev/claude-workflow-core\n    rev: %s\n    hooks:%s\n' \
+				"$rev" "$hooks" >"$TEST_TMP/consumer/.pre-commit-config.yaml"
+			cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+			run scripts/refresh-from-source.sh --consumer alpha
+			[ "$status" -eq 2 ] || return 1
+			assert_output_contains "lists hooks that v9.9.9 does not have, and pre-commit would run none of the others: first-gone" || return 1
+			[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+			cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+		done
+	done
+	# A subset moves no pin, so they are no reason to refuse it.
+	run scripts/refresh-from-source.sh --consumer alpha --files _lib/file-a.sh
+	[ "$status" -eq 0 ] || return 1
+	[ -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ]
+}
+
+@test "refuses BEFORE copying when the config's repositories cannot be listed (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v0.34.108
+	printf '  - only a word\n' >>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "cannot compare the hooks" || return 1
+	[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+	cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
+@test "refuses BEFORE copying when this checkout does not say which hooks it has (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_pinned_config v0.34.108
+	: >.pre-commit-hooks.yaml
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "/.pre-commit-hooks.yaml: it is empty" || return 1
+	rm .pre-commit-hooks.yaml
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "cannot compare the hooks" || return 1
+	[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
 	[ "$(_pinned_rev)" = "v0.34.108" ]
 }
 

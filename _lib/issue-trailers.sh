@@ -5,18 +5,16 @@ set -u
 # (#2544) SSOT for GitHub's issue-closing trailers — `Closes #N` and its
 # variants — and for turning text containing them into a list of numbers.
 #
-# WHY THIS FILE EXISTS. The pattern was written twice, independently:
-# `_lib/epic-completeness-check.sh` used it to find which epics a PR claims
-# to close, and `skills/github-pr-merge/run.sh` used it to decide which
-# sub-issues to roll up after a merge. Two copies of one contract, in two
-# files, with no test tying them together.
+# WHY THIS FILE EXISTS. The pattern was written twice, independently, with no
+# test tying the copies together. `skills/github-pr-merge/run.sh` uses it to
+# decide which sub-issues to roll up after a merge.
 #
 # ON THE `set -u` ABOVE: it runs in the CALLER's shell, because that is what
 # a top-level `set` in a sourced file does. Phase 1 flagged that as a helper
 # mutating its caller's options — correctly — but it is not removable here:
 # `pre-commit-hooks/bash-safety.sh` requires `set -u*` in the first 20 lines
 # of every .sh in this repo, and the Write path enforces the same rule. The
-# leak is benign in practice because both real callers already run
+# leak is benign in practice because the merge skill already runs
 # `set -euo pipefail`. Recorded rather than silently accepted, since the next
 # reader will otherwise re-raise it.
 #
@@ -35,12 +33,7 @@ set -u
 # from.
 ISSUE_TRAILER_RE='(close[sd]?|fix(es|ed)?|resolve[sd]?)[[:space:]]+#[0-9]+'
 
-# The plausibility cap, shared by both callers.
-#
-# It started life in skills/github-pr-merge/run.sh, was then copied into
-# _lib/epic-completeness-check.sh when Phase 2 pointed out the asymmetry,
-# and a third copy is how the regex duplication that created this whole
-# library began. One constant, one counter.
+# The plausibility cap. One constant, one counter.
 #
 # WHY 50: the fallback scans text with no bound — a GitHub PR body may be
 # 65,536 characters, measured at roughly 6,000 extractable numbers — and
@@ -149,8 +142,8 @@ issue_trailers_extract() { # $@ = text blocks to scan
 #
 # THIS REPOSITORY ONLY. closingIssuesReferences also lists issues the PR
 # closes elsewhere (`Closes other/repo#42`), and keeping just `.number` turned
-# that into a bare 42 — which both callers then act on as THIS repository's
-# #42: the epic check inspects it, the merge rollup closes its parent epic.
+# that into a bare 42 — which the merge skill then acts on as THIS repository's
+# #42: it closes its parent epic.
 # The PR's own url names the repository it lives in; a reference from any
 # other repository comes out as `owner/repo#N`, which the digits-only filter
 # below drops and the note after it reports. A reference that names no

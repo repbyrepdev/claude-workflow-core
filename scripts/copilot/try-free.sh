@@ -2,15 +2,15 @@
 set -euo pipefail
 # bats-required: 0
 # (Thin wrapper over the GitHub Copilot CLI — exercising it needs the CLI +
-#  network, so it carries no standalone bats; the ship-pr-cycle dogfoods it
-#  live. #223.)
+#  network, so it carries no standalone bats; the commit, PR and epic skills
+#  run it live. #223.)
 # v4.24 (#597): Copilot free-tier fallback chain helper.
 #
 # Invokes `copilot -p [--model=$M]` against a prompt, trying any configured
 # free-tier models then ALWAYS the CLI's configured DEFAULT model (#223) until
 # one succeeds. The old gpt-4.1/gpt-5-mini/gpt-4o "0x" IDs were RETIRED from
 # Copilot CLI 1.0.57 (its default is now claude-sonnet-4.6) — pinning them
-# silently disabled phase0.5; the default-model fallback is drift-proof.
+# silently disabled every caller; the default-model fallback is drift-proof.
 #
 # Usage:
 #   echo "$CONTEXT" | .claude/scripts/copilot/try-free.sh "prompt text"
@@ -29,8 +29,8 @@ set -euo pipefail
 #                         NOT skip the chain; see #223)
 #   COPILOT_TIMEOUT_SEC   per-model timeout in seconds (default 150). The old
 #                         hard-coded 60s timed out the agentic CLI default model
-#                         (claude-sonnet-4.6) on a real diff — #223 phase0.5
-#                         dogfood logged rc=124 (timeout) for all 5 agents.
+#                         (claude-sonnet-4.6) on a real diff: five runs of
+#                         five ended in rc=124 (#223).
 #
 # Graceful behavior:
 #   - `copilot` binary missing → exit 1 silently, no error
@@ -59,8 +59,7 @@ command -v copilot >/dev/null 2>&1 || {
 # is a non-tty pipe that is OPEN but carries NO data (e.g. a detached/background
 # launch that inherited the parent's stdin), `cat` blocks until EOF — which never
 # arrives — hanging until any outer timeout fires (rc=124). CALLERS THAT PIPE NO
-# CONTEXT MUST CLOSE STDIN with `</dev/null` (the prefilter detached launches +
-# autofix-cycle fallback do this — #223 CR-CLI). Detecting "data available"
+# CONTEXT MUST CLOSE STDIN with `</dev/null` (#223). Detecting "data available"
 # portably is unreliable, so the contract lives on the caller side; do NOT add a
 # blanket `exec </dev/null` here — that would break the legitimate piped-context
 # path (github-pr-creation / git-commit / epic-creation all pipe a diff/log in).
@@ -81,10 +80,10 @@ fi
 # Determine model preference chain. The old gpt-4.1/gpt-5-mini/gpt-4o "free"
 # IDs were RETIRED from the GitHub Copilot CLI (1.0.57's default is
 # claude-sonnet-4.6) — passing them yields `Model "X" from --model flag is not
-# available` and silently disabled phase0.5 (#223). So: honor an explicit
+# available` and silently disabled this helper (#223). So: honor an explicit
 # COPILOT_MODEL / COPILOT_FREE_MODELS override, then ALWAYS fall back to the
 # CLI's CONFIGURED DEFAULT model (an appended empty entry => no --model flag) so
-# a stale pinned ID can never again take the prefilter offline.
+# a stale pinned ID can never again take it offline.
 if [ -n "${COPILOT_MODEL:-}" ]; then
 	MODELS="$COPILOT_MODEL"
 else
@@ -109,7 +108,7 @@ fi
 # falls through to the misleading "auth/outage?" message below (#223). A clear
 # dependency error is far easier to triage. exit 1 = caller falls back.
 command -v "$TIMEOUT_CMD" >/dev/null 2>&1 || {
-	echo "copilot prefilter: requires a timeout wrapper (GNU 'timeout' or 'gtimeout') — install coreutils" >&2
+	echo "copilot: requires a timeout wrapper (GNU 'timeout' or 'gtimeout') — install coreutils" >&2
 	exit 1
 }
 # Validate COPILOT_TIMEOUT_SEC up front (only defaulted before, never checked):
@@ -117,13 +116,13 @@ command -v "$TIMEOUT_CMD" >/dev/null 2>&1 || {
 # misleading auth/outage fallback. Must be a positive integer.
 TIMEOUT_SEC="${COPILOT_TIMEOUT_SEC:-150}"
 [[ $TIMEOUT_SEC =~ ^[1-9][0-9]*$ ]] || {
-	echo "copilot prefilter: COPILOT_TIMEOUT_SEC must be a positive integer (got: '$TIMEOUT_SEC')" >&2
+	echo "copilot: COPILOT_TIMEOUT_SEC must be a positive integer (got: '$TIMEOUT_SEC')" >&2
 	exit 2
 }
 
 # Try each model in order; first to succeed wins. A trailing EMPTY entry is
 # appended unconditionally = "use the CLI's default model" (no --model flag) —
-# the drift-proof fallback so phase0.5 keeps working through Copilot lineup
+# the drift-proof fallback so this keeps working through Copilot lineup
 # changes (#223).
 # `read` returns 1 at EOF (here-string has no trailing delimiter) but still
 # populates the array — `|| true` keeps it -e-safe (CR #478 r3 added set -e).
@@ -139,12 +138,12 @@ for model in "${MODEL_ARR[@]}"; do
 
 	# Timeout configurable via COPILOT_TIMEOUT_SEC (default 150s). The old
 	# hard-coded 60s timed out the agentic default model (claude-sonnet-4.6) on a
-	# real diff (#223 phase0.5 dogfood: rc=124 for all 5 agents). Under set -u,
+	# real diff (#223: rc=124 five times of five). Under set -u,
 	# expand possibly-empty arrays with the `+"${ARR[@]}"` guard. Copilot CLI's
 	# `-p` uses its arg directly and ignores stdin, so we DON'T pipe FULL_PROMPT
 	# into stdin (silent duplicate).
 	# stderr is NOT redirected (CR-CLI r8): copilot's auth / rate-limit / network /
-	# timeout errors must reach the caller (the prefilter logs them) — a prior
+	# timeout errors must reach the caller — a prior
 	# 2>/dev/null hid WHY every model "failed". stdout is still captured to OUTPUT.
 	if OUTPUT=$("$TIMEOUT_CMD" "$TIMEOUT_SEC" copilot \
 		-p "$FULL_PROMPT" \
@@ -159,5 +158,5 @@ for model in "${MODEL_ARR[@]}"; do
 done
 
 # Even the CLI default model failed — a genuine outage or auth problem.
-echo "copilot prefilter: all candidate models AND the CLI default failed (auth/outage?)" >&2
+echo "copilot: all candidate models AND the CLI default failed (auth/outage?)" >&2
 exit 1

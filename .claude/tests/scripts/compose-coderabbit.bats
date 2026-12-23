@@ -33,6 +33,10 @@ EOF
 	# (same net effect: no exclusions) while still existing.
 	mkdir -p "$TMP/empty-hooks" "$TMP/empty-lib"
 	export COMPOSE_CR_LIB_DIR="$TMP/empty-lib"
+	# The consumer's folders default to .claude/hooks and .claude/_lib of the
+	# checkout the suite runs in. Those are untracked, so a fresh clone or a
+	# worktree has none, and the NOTE about it would land in $output (#2719).
+	export COMPOSE_CR_CONSUMER_HOOKS_DIR="$TMP/empty-hooks" COMPOSE_CR_CONSUMER_LIB_DIR="$TMP/empty-lib"
 }
 
 teardown() {

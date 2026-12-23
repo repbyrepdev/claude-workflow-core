@@ -5,10 +5,10 @@
 #     rev: v0.4.0   (or later)
 #     hooks:
 #       - id: issue-template-schema-check
-#       - id: prove-yourself-gate
+#       - id: memory-drift-check
 #       # ...
 #
-# 20 portable hooks extracted from homelab + FCP toolkit. Behavior is
+# Portable hooks extracted from homelab + FCP toolkit. Behavior is
 # byte-for-byte identical to the local copies — only path-resolution for
 # _lib was updated to find the plugin's bundled helpers via relative
 # lookup ($(dirname "$0")/../_lib/), which also works when the script is
@@ -43,12 +43,6 @@
   language: script
   pass_filenames: false
   stages: [pre-commit]
-
-- id: check-review-accept-reason
-  name: Require Review-accept-reason trailer when Phase 1 reason fired
-  entry: pre-commit-hooks/check-review-accept-reason.sh
-  language: script
-  stages: [commit-msg]
 
 - id: bootstrap-heredoc-parity
   name: bootstrap-heredoc-parity — bootstrap-repo.sh heredocs ↔ live PARITY_PATHS byte-identical (#2277)
@@ -193,23 +187,9 @@
   pass_filenames: false
   stages: [pre-commit]
 
-- id: prove-yourself-gate
-  name: prove-yourself — rejections need dogfood evidence + external authority
-  entry: pre-commit-hooks/prove-yourself-gate.sh
-  language: script
-  pass_filenames: false
-  stages: [pre-commit]
-
 - id: release-template-check
   name: Validate release-template.yml + release.yml category sync
   entry: pre-commit-hooks/release-template-check.sh
-  language: script
-  pass_filenames: false
-  stages: [pre-commit]
-
-- id: review-config-check
-  name: Validate review-config.yml schema stability
-  entry: pre-commit-hooks/review-config-check.sh
   language: script
   pass_filenames: false
   stages: [pre-commit]

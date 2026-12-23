@@ -172,7 +172,7 @@ merged_at_verified_head() {
 # satisfies the ruleset is merged IMMEDIATELY by this call rather than
 # armed — the post-call verification below detects which outcome happened
 # and says so, because the post-merge steps (checkout main, tag, trivy,
-# auto-close-parent, marker cleanup) do NOT run in this path either way.
+# auto-close-parent) do NOT run in this path either way.
 if [ "$AUTO" = "1" ]; then
 	# Refuse deterministically before spending the approval on a PR that
 	# cannot be armed (already merged/closed).
@@ -390,26 +390,6 @@ if [ "$merge_rc" -ne 0 ]; then
 fi
 echo "✓ Merged PR #$PR ($METHOD)"
 
-# v0.27.0 #173 Layer 2: clear phase1-directive marker for the merged
-# branch HEAD sha. Without this, the marker stays orphaned until either
-# Layer 1 (phase1-directive-pending-guard self-heal) or Layer 3 (post-
-# merge git hook) catches it. Belt-and-suspenders: catch at the source.
-# #2567 (r2 simplifier): the merged head IS $HEAD_OID by construction —
-# the merge above is pinned to it via --match-head-commit (gh headRefOid
-# from the STATE fetch, 40-hex-validated), and the #2687 recovery above
-# goes on only when GitHub reports the PR merged at that same head. So
-# the pre-#2567 re-query and
-# its `git rev-parse HEAD` fallback (the wrong-sha hazard its comment
-# warned about) are gone. REPO_ROOT is the top-of-file resolution (its
-# fallback is the plugin-root ancestor, not the caller's cwd — a second
-# derivation here with a `pwd` fallback silently missed the marker when
-# run outside a work tree; CR-in-CI r1).
-MARKER_DIR="$REPO_ROOT/.claude/.session-state/ship-cycle"
-if [ -f "$MARKER_DIR/$HEAD_OID.phase1-directive.txt" ]; then
-	rm -f "$MARKER_DIR/$HEAD_OID.phase1-directive.txt"
-	echo "  cleaned phase1-directive marker for $HEAD_OID (merged via this skill)"
-fi
-
 # Resolve the exact merge-commit SHA via the GitHub API BEFORE any local
 # fetch/pull that could move origin/main. This guarantees the tag (if
 # --tag was passed) references the PR's actual mergeCommit.oid, not some
@@ -519,11 +499,7 @@ else
 		commit_body=""
 	fi
 
-	# Resolved relative to THIS script's location. _lib/epic-completeness-
-	# check.sh resolves the same library from ${BASH_SOURCE[0]} — a
-	# different mechanism for the same idea, and necessarily so: a file
-	# cannot source the resolver it is trying to locate. What matters is
-	# that neither carries a copy of the PATTERN.
+	# Resolved relative to THIS script's location.
 	closed_nums=""
 	rollup_state="ok"
 	pr_src="github"
@@ -537,12 +513,17 @@ else
 		# future top-level guard — terminates the wrapper right here, under
 		# `set -euo pipefail`, AFTER the merge has landed. Every other call
 		# in this block is guarded for exactly that reason; the source was
-		# the one that was not.
+		# the one that was not. `. file || …` is no guard on bash 3.2: there
+		# `set -e` ends the script inside the file all the same (#2719).
+		set +e
 		# shellcheck source=../../_lib/issue-trailers.sh
-		. "$_it_lib" || {
+		. "$_it_lib"
+		src_rc=$?
+		set -e
+		if [ "$src_rc" -ne 0 ]; then
 			echo "⚠ sourcing $_it_lib returned non-zero — treating the library as unusable." >&2
 			rollup_state="no-library"
-		}
+		fi
 		# Readability is not usability: a truncated library passes `-r` and
 		# then defines nothing, so the function itself is what gets checked.
 		if [ "$rollup_state" = "no-library" ]; then

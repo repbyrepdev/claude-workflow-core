@@ -153,32 +153,6 @@ _hooks_with_enforcement() {
 	}
 }
 
-@test "#2547 the de-registered phase1 panel hooks stay opted out (installer must not re-wire)" {
-	# phase1 r3 pr-test-analyzer: the #2564 de-registrations were pinned by
-	# no test — deleting an auto-register:false line silently re-wires a
-	# hook documented as deadlock-broken. By-name pins, same rationale as
-	# the lint-dispatch pin above.
-	local h _p auto
-	for h in phase1-log-pending-gate phase1-post-agent-nudge phase1-launch-completeness-gate phase1-directive-pending-guard; do
-		# Capture parse rc BEFORE slicing (phase1 r5, four reviewers: the
-		# piped form's guard was dead — sed's rc masked the parser's — so a
-		# parse failure misreported as a lost opt-out).
-		_p=$(event_frontmatter_parse "$HOOKS_DIR/$h.sh") || {
-			echo "parse failed for $h.sh"
-			return 1
-		}
-		{
-			read -r _
-			read -r _
-			read -r auto
-		} <<<"$_p"
-		[ "$auto" = "false" ] || {
-			echo "$h.sh lost its auto-register:false — the installer WILL re-wire the deadlocking panel (see #2564)"
-			return 1
-		}
-	done
-}
-
 @test "#2547 event_frontmatter_hook_routes: comment-only mention does NOT count; real calls do" {
 	# phase1 r3 pr-test-analyzer (conf 9): the predicate had no negative
 	# fixture — losing the non-comment anchor would leave the routing audit

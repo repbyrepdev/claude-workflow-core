@@ -24,23 +24,23 @@ If you've installed the plugin and a release breaks workflow in your consumer re
 
 ## Restore deleted local skills (per-consumer rollback)
 
-If a consumer repo's PR deleted the 8 local skill copies + later the plugin breaks, restore the local copies:
+If a consumer repo's PR deleted the 7 local skill copies + later the plugin breaks, restore the local copies:
 
 ### media-server
 
 ```bash
 cd ~/media-server
 # Find the pre-deletion SHA from ROLLBACK.md in this repo (or git log --oneline | grep plugin-extraction)
-git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,prove-yourself-audit,cr-plan}
-git commit -m "revert: restore local copies of 8 skills after plugin regression"
+git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,cr-plan}
+git commit -m "revert: restore local copies of 7 skills after plugin regression"
 ```
 
 ### pricing-team-toolkit
 
 ```bash
 cd ~/pricing-team-toolkit
-git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,prove-yourself-audit,cr-plan}
-git commit -m "revert: restore local copies of 8 skills after plugin regression"
+git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,cr-plan}
+git commit -m "revert: restore local copies of 7 skills after plugin regression"
 ```
 
 The pre-deletion SHAs are listed in each consumer's `ROLLBACK.md`. Cross-referenced here too as releases roll out.

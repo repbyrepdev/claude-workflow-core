@@ -3,19 +3,19 @@
 #
 # 2026-08-25 board explosion, p1r1 code-reviewer (c9): the recursion/state
 # guards must live at the CHOKE POINT every entrypoint funnels through —
-# auto-parse-plans is only ONE caller; ship-pr-cycle `epic parse` execs
-# this skill directly and SKILL.md documents direct `APPROVE=1 run.sh
+# auto-parse-plans is only ONE caller; SKILL.md documents direct `APPROVE=1 run.sh
 # parse <N>`. These tests drive the REAL skill with a PATH-stubbed gh and
-# pin: scaffolding bodies refuse, non-OPEN sources refuse, and a clean
-# open issue passes BOTH guards (proven by reaching the NEXT check's
-# distinct error, not by absence of failure).
+# pin: scaffolding bodies refuse, sub-issues refuse (#2719), non-OPEN
+# sources refuse, and a clean open issue passes ALL guards (proven by
+# reaching the NEXT check's distinct error, not by absence of failure).
 # shellcheck disable=SC2030,SC2031
 
-_issue_json() { # $1=labels csv  $2=state (""=absent)  $3=body
+_issue_json() { # $1=labels csv  $2=state (""=absent)  $3=body  $4=parent's number (none: null, as gh prints)
 	local labels_json
 	labels_json=$(printf '%s' "$1" | jq -Rc 'split(",") | map(select(length > 0) | {name: .})')
-	jq -nc --argjson labels "$labels_json" --arg state "$2" --arg body "$3" \
-		'{number: 999, labels: $labels, title: "feat: x"}
+	jq -nc --argjson labels "$labels_json" --arg state "$2" --arg body "$3" --argjson parent "${4:-null}" \
+		'{number: 999, labels: $labels, title: "feat: x",
+		  parent: (if $parent == null then null else {number: $parent, state: "OPEN"} end)}
 		 + (if $state != "" then {state: $state} else {} end)
 		 + {body: $body}'
 }
@@ -40,7 +40,8 @@ setup() {
 	}
 	# gh stub: the COMMENTS fetch (2nd view call, `--json comments`) gets
 	# $GH_PLAN_BODY when set (simulating the --jq'd plan text); every
-	# other view gets $GH_VIEW_JSON.
+	# other view gets the fields of $GH_VIEW_JSON it asked for, like gh: a
+	# guard on a field the skill does not fetch must not pass here.
 	cat >"$TEST_TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
@@ -50,9 +51,18 @@ if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
 		exit 0
 	} ;;
 	esac
-	printf "%s" "$GH_VIEW_JSON"
+	while [ $# -gt 1 ] && [ "$1" != "--json" ]; do shift; done
+	printf "%s" "$GH_VIEW_JSON" |
+		jq -c --arg asked "$2" '. as $all | [$asked | split(",")[] | {key: ., value: $all[.]}] | from_entries'
 	exit 0
 fi
+if [ "$1 $2" = "api repos/{owner}/{repo}/issues/999" ] && [ "$3" = "--jq" ]; then
+	[ -z "${GH_API_ERROR:-}" ] || { echo "$GH_API_ERROR" >&2; exit 1; }
+	jq '{parent_issue_url: (.parent | if . then "https://api.github.com/repos/o/r/issues/\(.number)" else null end)}' \
+		<<<"$GH_VIEW_JSON" | jq -r "$4"
+	exit 0
+fi
+[ -z "${GH_CHANGES:-}" ] || printf '%s\n' "$*" >>"$GH_CHANGES"
 exit 0
 EOF
 	chmod +x "$TEST_TMP/bin/gh"
@@ -82,6 +92,37 @@ _run_parse() {
 	[[ $output == *"SCAFFOLDING"* ]]
 }
 
+@test "choke point: a SUB-ISSUE refuses parse regardless of caller (#2719)" {
+	# No marker in its body: only the parent tells.
+	cd "$TEST_TMP"
+	_run_parse "$(_issue_json "plan-me" OPEN "ordinary hand-written issue body" 42)"
+	[ "$status" -eq 2 ]
+	[[ $output == *"#999 is a sub-issue"* ]] || return 1
+	[[ $output == *"its epic is the plan"* ]]
+}
+
+@test "choke point: a parent that cannot be looked up refuses, and says why (#2719)" {
+	cd "$TEST_TMP"
+	export GH_API_ERROR="HTTP 502: Bad Gateway"
+	_run_parse "$(_issue_json "plan-me" OPEN "ordinary hand-written issue body")"
+	[ "$status" -eq 2 ]
+	[[ $output == *"cannot tell whether issue #999 is a sub-issue"* ]] || return 1
+	[[ $output == *"HTTP 502"* ]]
+}
+
+@test "trigger asks for a plan on an issue of its own, and for none on a sub-issue (#2719)" {
+	cd "$TEST_TMP"
+	export GH_CHANGES="$TEST_TMP/changes.log"
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$(_issue_json "bug" OPEN "ordinary issue body" 42)" "$SKILL" trigger 999
+	[ "$status" -eq 2 ]
+	[[ $output == *"#999 is a sub-issue"* ]] || return 1
+	[ ! -e "$GH_CHANGES" ]
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$(_issue_json "bug" OPEN "ordinary issue body")" "$SKILL" trigger 999
+	[ "$status" -eq 0 ]
+	grep -q '^issue edit 999 --add-label plan-me$' "$GH_CHANGES"
+	grep -q '^issue comment 999 --body @coderabbitai plan$' "$GH_CHANGES"
+}
+
 @test "choke point: a CLOSED source refuses parse regardless of caller (p1r1 c9)" {
 	cd "$TEST_TMP"
 	_run_parse "$(_issue_json "plan-me" CLOSED "ordinary issue body")"
@@ -97,22 +138,23 @@ _run_parse() {
 	[[ $output == *"not OPEN"* ]]
 }
 
-@test "choke point: a clean OPEN issue passes BOTH guards (not over-broad)" {
+@test "choke point: a clean OPEN issue passes ALL guards (not over-broad)" {
 	# Positive control: guards must NOT trip — proven by reaching a check
-	# WELL BEYOND both guards: the stub ignores --jq and echoes the whole
-	# payload as the "plan body", so the run reaches the plan-STRUCTURE
+	# WELL BEYOND them: the stub ignores --jq and echoes its JSON as the
+	# "plan body", so the run reaches the plan-STRUCTURE
 	# validation (several checks past the guards) and fails with its
 	# distinct error.
 	cd "$TEST_TMP"
 	_run_parse "$(_issue_json "plan-me" OPEN "ordinary hand-written issue body")"
 	[ "$status" -eq 2 ]
 	[[ $output != *"SCAFFOLDING"* ]] || return 1
+	[[ $output != *"sub-issue"* ]] || return 1
 	[[ $output != *"not OPEN"* ]] || return 1
 	[[ $output == *"CR plan structure differs"* ]]
 }
 
 @test "a full parse passes --ensure-label auto:cr-plan to epic-creation (upstream trim)" {
-	# End-to-end past both guards with a REAL plan body; the epic-creation
+	# End-to-end past all guards with a REAL plan body; the epic-creation
 	# skill is stubbed to log its args — the stamp must be among them so
 	# every scaffolding issue is born auto:*-labelled (ai-triage skips it).
 	cd "$TEST_TMP"

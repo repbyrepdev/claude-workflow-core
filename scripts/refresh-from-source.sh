@@ -22,13 +22,18 @@ set -euo pipefail
 # plugin_pin_locate, the reader every pin check shares. --files (a
 # deliberate subset) leaves the pin and says so; --dry-run reports it.
 #
+# Hooks that are gone (#2719): pre-commit runs no hook at all while a config
+# lists one its pinned repository lacks. So the ids that .pre-commit-hooks.yaml
+# does not have leave the plugin's entry together with the old pin, and no
+# later refresh puts one back.
+#
 # Exit codes:
 #   0 — refresh succeeded (or dry-run completed)
 #   2 — precondition error (missing yq/jq, consumer not found, bad args,
 #       parse failure on consumers.yml / local-overrides.yml /
 #       .source-hashes.json / .pre-commit-config.yaml, or a plugin pin
-#       whose `rev:` line cannot be located or safely rewritten — refused
-#       BEFORE copying)
+#       whose `rev:` line cannot be located or safely rewritten, or a hook
+#       that is gone and cannot be taken out — refused BEFORE copying)
 #   3 — partial failure (some file copies failed mid-cascade — audit log
 #       lists which — or the pin rewrite failed after the copy; consumer
 #       left in inconsistent state, manual recovery required). Takes
@@ -264,41 +269,88 @@ _load_overrides_paths() {
 	fi
 }
 
+# (#2719) The hook ids config $1 lists for this plugin that this release does
+# not have, one on each line. rc 1, with the reason, when it cannot tell.
+_ids_gone() {
+	local cfg=$1 own="$PLUGIN_ROOT/.pre-commit-hooks.yaml" offered entries repos repo i=0
+	if ! offered=$(yq -o=json -I=0 '[.[].id]' "$own" 2>"$yq_err") ||
+		! entries=$(yq -o=json -I=0 '.repos // []' "$cfg" 2>"$yq_err") ||
+		! repos=$(jq -r '.[] | .repo // ""' <<<"$entries" 2>"$yq_err"); then
+		echo "refresh-from-source: cannot compare the hooks $cfg lists with the ones in $own: $(cat "$yq_err")" >&2
+		return 1
+	fi
+	if [ "$offered" = "[]" ]; then
+		echo "refresh-from-source: cannot compare the hooks $cfg lists with the ones in $own: it is empty" >&2
+		return 1
+	fi
+	while IFS= read -r repo; do
+		if plugin_pin_names "$repo"; then
+			jq -r --argjson i "$i" --argjson offered "$offered" \
+				'(.[$i].hooks // [])[] | .id // empty | select(. as $id | $offered | index($id) | not)' <<<"$entries"
+			return
+		fi
+		i=$((i + 1))
+	done <<<"$repos"
+}
+
 # (#2664) Write config $1 to file $5 with the value on line $2 — the plugin's
 # rev: line, read as $3 — changed to $4, keeping its indentation, quotes and
-# trailing comment. Then check the result two ways: plugin_pin_locate must
-# read $4 on that same line, and the YAML parser must see exactly one entry
-# changed — its rev: $3 → $4, its repo: one plugin_pin_names accepts. The
-# locator reads lines, so a layout it could misread (a tagged value, a `rev:`
-# inside a block scalar) fails the parser's half and is refused, never
-# misedited. (No YAML line numbers: yq counts them from the end of a leading
-# comment.) rc 1 on any failure.
+# trailing comment, and without that entry's hooks whose ids are in $6, one on
+# each line (#2719). Then check the result two ways: plugin_pin_locate must
+# read $4 on that same line, and the YAML parser must see exactly these changes
+# and no other, in an entry whose repo: plugin_pin_names accepts. Both edits go
+# by line, so a layout they could misread (a tagged value, a `rev:` inside a
+# block scalar, hooks in a flow list) fails the parser's half and is refused,
+# never misedited. So is an entry with no hook left: it reads as null. (No YAML
+# line numbers: yq counts them from the end of a leading comment.) rc 1 on any
+# failure.
 _pin_rewrite_to() {
-	local cfg=$1 ln=$2 old=$3 rev=$4 out=$5 got pairs before after repo
-	pairs='[(.repos // [])[] | [((.repo // "") | tostring), ((.rev // "") | tostring)]]'
-	sed -E "${ln}s/^([[:space:]]*rev:[[:space:]]*[\"']?)[^\"'[:space:]#]+/\\1${rev}/" "$cfg" >"$out" || return 1
+	local cfg=$1 ln=$2 old=$3 rev=$4 out=$5 gone=${6:-} got before after repo
+	# A hook is its `- id:` line and the lines further in than its dash.
+	sed -E "${ln}s/^([[:space:]]*rev:[[:space:]]*[\"']?)[^\"'[:space:]#]+/\\1${rev}/" "$cfg" |
+		GONE=$gone LC_ALL=C awk -v ln="$ln" '
+			BEGIN {
+				n = split(ENVIRON["GONE"], ids, "\n")
+				for (i = 1; i <= n; i++) gone[ids[i]] = 1
+			}
+			{ indent = match($0, /[^ ]/) - 1 }
+			NR == ln { key = indent }
+			NR <= ln || past || indent < 0 { print; next }
+			dropped && indent > dash { next }
+			/^ *#/ { print; next }
+			{ dropped = 0; past = indent < key }
+			!past && match($0, /^ *- +id:[ \t]*/) {
+				id = substr($0, RLENGTH + 1)
+				sub(/[ \t]+#.*$/, "", id)
+				sub(/[ \t]+$/, "", id)
+				gsub(/^["\047]|["\047]$/, "", id)
+				if (id in gone) { dash = indent; dropped = 1; next }
+			}
+			{ print }
+		' >"$out" || return 1
 	got=$(plugin_pin_locate "$out" 2>/dev/null) || return 1
 	[ "$got" = "$ln"$'\t'"$rev" ] || return 1
-	before=$(yq -o=json -I=0 "$pairs" "$cfg" 2>/dev/null) || return 1
-	after=$(yq -o=json -I=0 "$pairs" "$out" 2>/dev/null) || return 1
-	repo=$(jq -nr --argjson b "$before" --argjson a "$after" --arg o "$old" --arg n "$rev" '
-		[range($b | length) | select($b[.] != $a[.])] as $d
-		| if ($a | length) == ($b | length) and ($d | length) == 1
-			and $b[$d[0]][1] == $o and $a[$d[0]][1] == $n
-			and $b[$d[0]][0] == $a[$d[0]][0]
-		then $b[$d[0]][0] else empty end' 2>/dev/null) || return 1
+	before=$(yq -o=json -I=0 '.' "$cfg" 2>/dev/null) || return 1
+	after=$(yq -o=json -I=0 '.' "$out" 2>/dev/null) || return 1
+	repo=$(jq -nr --argjson b "$before" --argjson a "$after" --arg o "$old" --arg n "$rev" --arg gone "$gone" '
+		($gone | split("\n")) as $ids
+		| [range($b.repos | length) | select($b.repos[.] != $a.repos[.])][0] as $i
+		| if $i != null and ($b.repos[$i].rev | tostring) == $o and
+			$a == ($b | .repos[$i].rev = $n |
+				if $gone == "" then . else .repos[$i].hooks |= map(select(.id as $id | $ids | index($id) | not)) end)
+		then $b.repos[$i].repo else empty end' 2>/dev/null) || return 1
 	[ -n "$repo" ] && plugin_pin_names "$repo"
 }
 
 # Rewrite the plugin pin of config $1 (rev: on line $2, now $3) to rev $4 as
-# _pin_rewrite_to checks it, swapped in atomically; on any failure the config
-# is untouched and rc is 1.
+# _pin_rewrite_to checks it, without the hooks in $5, swapped in atomically; on
+# any failure the config is untouched and rc is 1.
 _plugin_pin_write() {
 	local cfg=$1 tmp
 	tmp=$(mktemp "$cfg.rfs.XXXXXX") || return 1
 	_in_flight_new+=("$tmp")
 	# cp -p first so the file swapped in keeps the config's permissions.
-	if ! cp -p "$cfg" "$tmp" || ! _pin_rewrite_to "$cfg" "$2" "$3" "$4" "$tmp" || ! mv "$tmp" "$cfg"; then
+	if ! cp -p "$cfg" "$tmp" || ! _pin_rewrite_to "$cfg" "$2" "$3" "$4" "$tmp" "$5" || ! mv "$tmp" "$cfg"; then
 		rm -f "$tmp"
 		return 1
 	fi
@@ -493,7 +545,7 @@ _mirror_test_drift_gate() {
 		# Run the CONSUMER-RELATIVE path after cd so a relative --consumer-
 		# path (e.g. ./consumer) doesn't double up into a non-existent path.
 		if out=$(cd "$cpath" && bats "$rel" 2>&1); then
-			if printf '%s\n' "$out" | grep -q '# skip'; then
+			if grep -q '# skip' <<<"$out"; then
 				echo "    ⚠ $rel (contains skipped case(s) — drift NOT fully verified)"
 				unverified+=("$rel")
 			else
@@ -578,6 +630,7 @@ _refresh_one_consumer() {
 	# files and the pin must move together, so a pin that cannot be rewritten
 	# refuses the whole refresh rather than leaving the two out of step.
 	local cfg="$cpath/.pre-commit-config.yaml" pin_old="" pin_ln="" pin_new="v$plugin_version" _loc _loc_rc=0 _probe
+	local pin_gone=""
 	if [ -f "$cfg" ]; then
 		_loc=$(plugin_pin_locate "$cfg") || _loc_rc=$?
 		case "$_loc_rc" in
@@ -590,14 +643,25 @@ _refresh_one_consumer() {
 				echo "refresh-from-source: plugin.json .version '$plugin_version' cannot be written as a pre-commit rev" >&2
 				return 2
 			fi
+			# A subset moves no pin, so the hooks of the old one stay too.
+			if [ -z "$FILES_FILTER" ]; then
+				pin_gone=$(_ids_gone "$cfg") || return 2
+			fi
 			# Try the rewrite on a scratch copy now: a pin it cannot move
 			# is refused before any file is copied.
+			_probe=$(mktemp -t rfs-pin.XXXXXX) || return 2
+			_in_flight_new+=("$_probe")
 			if [ "$pin_old" != "$pin_new" ]; then
-				_probe=$(mktemp -t rfs-pin.XXXXXX) || return 2
-				_in_flight_new+=("$_probe")
 				_pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" || _loc_rc=3
-				rm -f "$_probe"
 			fi
+			if [ "$_loc_rc" -eq 0 ] && [ -n "$pin_gone" ] &&
+				! _pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" "$pin_gone"; then
+				rm -f "$_probe"
+				echo "refresh-from-source: $cfg lists hooks that $pin_new does not have, and pre-commit would run none of the others: ${pin_gone//$'\n'/, }" >&2
+				echo "  They could not be taken out safely. Remove them by hand (and the plugin's entry, if none is left), then re-run." >&2
+				return 2
+			fi
+			rm -f "$_probe"
 			;;
 		1 | 3) ;;      # no plugin entry; or one whose rev: is not locatable (below)
 		*) return 2 ;; # unreadable (plugin_pin_locate said why)
@@ -652,7 +716,7 @@ _refresh_one_consumer() {
 	# BOTH the mapped form and the bare relpath are checked, so either may
 	# appear there.
 	_overridden() {
-		echo "$overrides" | grep -Fxq "$consumer_rel" || echo "$overrides" | grep -Fxq "$1"
+		grep -Fxq "$consumer_rel" <<<"$overrides" || grep -Fxq "$1" <<<"$overrides"
 	}
 
 	# (#2664) Every selected, non-overridden source must exist BEFORE the
@@ -815,18 +879,23 @@ _refresh_one_consumer() {
 		local _pin_note=""
 		if [[ ${pin_old#v} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
 			[ "$(printf '%s\n%s\n' "${pin_old#v}" "$plugin_version" | sort -V | tail -1)" = "${pin_old#v}" ]; then
-			_pin_note=" (DOWNGRADE: this plugin checkout is older than the pin)"
+			_pin_note=" (DOWNGRADE: this plugin checkout is older than the pin${pin_gone:+; no later refresh puts back the hooks removed now})"
 		fi
-		if [ "$pin_old" = "$pin_new" ]; then
+		local _pin_ids="${pin_gone//$'\n'/, }"
+		if [ "$pin_old" = "$pin_new" ] && [ -z "$pin_gone" ]; then
 			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev already $pin_new"
 		elif [ -n "$FILES_FILTER" ]; then
 			echo "  [PIN] WARN: --files refreshed a subset from $pin_new, so .pre-commit-config.yaml stays at $pin_old — the pin and the refreshed files are out of step until a full refresh" >&2
 		elif [ "$DRY_RUN" -eq 1 ]; then
-			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new (would bump)$_pin_note"
-		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_old" "$pin_new"; then
-			echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new$_pin_note"
+			[ "$pin_old" = "$pin_new" ] ||
+				echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new (would bump)$_pin_note"
+			[ -z "$pin_gone" ] || echo "  [PIN] hooks that $pin_new does not have (would remove): $_pin_ids"
+		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$pin_gone"; then
+			[ "$pin_old" = "$pin_new" ] ||
+				echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new$_pin_note"
+			[ -z "$pin_gone" ] || echo "  [PIN] removed hooks that $pin_new does not have: $_pin_ids"
 		else
-			echo "refresh-from-source: the files are now at $pin_new but rewriting the rev: on line $pin_ln of $cfg failed — it still pins $pin_old. Set 'rev: $pin_new' there before committing." >&2
+			echo "refresh-from-source: the files are now at $pin_new but rewriting the rev: on line $pin_ln of $cfg failed — it still pins $pin_old. Set 'rev: $pin_new' there before committing${_pin_ids:+, and remove the hooks $_pin_ids}." >&2
 			return 3
 		fi
 	fi

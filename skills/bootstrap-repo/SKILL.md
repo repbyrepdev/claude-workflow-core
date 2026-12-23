@@ -27,7 +27,7 @@ The wrapper sets `SKILL_WRAPPER=1` and execs `scripts/bootstrap-repo.sh`.
 - `.claude/hooks/`, `.claude/_lib/` and `.claude/skills/ship-pr-cycle/` — copies of the plugin's, by `scripts/refresh-from-source.sh`; `scripts/hash-drift.sh` keeps them at the pinned release
 - `.claude/local-overrides.yml`
 - `.github/` — PR template, commit-template, labels, required-checks, `ISSUE_TEMPLATE/*`, labeler, gitleaks/pr-lint/pr-labeler workflows
-- `.gemini/`, `.codex/config.toml`, `.coderabbit.base.yaml` (+ composes `.coderabbit.yaml`)
+- `.coderabbit.base.yaml` (+ composes `.coderabbit.yaml`)
 - does **NOT** mutate the target's GitHub label set by default. Label sync is an explicit **opt-in** via `--apply-labels` (a remote write, so it sits behind a flag). Without the flag the scaffold NOTEs that sync is skipped; labels are only applied once you re-run with `--apply-labels` or add/run a `label-sync.yml` workflow yourself. Even WITH `--apply-labels`, the sync is still skipped-with-NOTE unless the target already has a GitHub `origin` remote (plus gh + yq present + `labels.yml` exists); when it runs it is idempotent (`gh label create --force` upserts)
 
 ## After scaffolding (the script prints these)

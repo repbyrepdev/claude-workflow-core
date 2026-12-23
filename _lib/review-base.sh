@@ -17,19 +17,10 @@
 # the only point that means "where this branch started".
 #
 # READERS, each resolving its base here:
-#   hooks/phase1-launcher.sh, _lib/phase1-agent-prompt.sh  the Phase 1 scope and prompt
-#   hooks/list-phase1-agents.sh, hooks/list-agent-files.sh which agents, on which files
-#   hooks/_phase1-collect-logs.sh                          this branch's review rounds
-#   hooks/phase0.5-{copilot,codex,gemini}-prefilter.sh     the prefilter diff
-#   hooks/phase1-scaler.sh                                 the sensitive-path floor
-#   scripts/ship-pr-cycle.sh (_review_base)                the phase-1 and phase-2 round
-#                                                          counts, the branch-ready count
-#   _lib/cr-phase2-coverage.sh                             the phase-2 graduation scope
-#   _lib/branch-review.sh                                  what a branch changes: for its one
-#                                                          review, and for the push gate
-#   hooks/lint-gate-bash.sh                                the files that must lint clean
-#   scripts/test-touched.sh                                the suites that route
-#   _lib/prove-yourself-scope.sh                           the records that count
+#   _lib/branch-review.sh     what the branch's one review reads, and what the
+#                             push gate compares it with
+#   hooks/lint-gate-bash.sh   the files that must lint clean
+#   scripts/test-touched.sh   the suites that route
 #
 # RESOLUTION. The scope starts at merge-base(<head>, R), where R is the
 # freshest ref available for the base name:

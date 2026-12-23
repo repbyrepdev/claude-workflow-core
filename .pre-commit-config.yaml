@@ -146,12 +146,6 @@ repos:
         language: script
         pass_filenames: false
         stages: [pre-commit]
-      - id: review-config-check
-        name: Validate review-config.yml schema stability
-        entry: pre-commit-hooks/review-config-check.sh
-        language: script
-        pass_filenames: false
-        stages: [pre-commit]
       - id: release-template-check
         name: Validate release-template.yml + release.yml category sync
         entry: pre-commit-hooks/release-template-check.sh
@@ -167,12 +161,6 @@ repos:
       - id: check-ssot-drift
         name: SSOT drift — numeric claims must match their source of truth
         entry: pre-commit-hooks/check-ssot-drift.sh
-        language: script
-        pass_filenames: false
-        stages: [pre-commit]
-      - id: check-review-accept-reason
-        name: review-accept — accepted findings need recorded reason
-        entry: pre-commit-hooks/check-review-accept-reason.sh
         language: script
         pass_filenames: false
         stages: [pre-commit]
@@ -193,12 +181,6 @@ repos:
         entry: pre-commit-hooks/label-sync-on-labels-change.sh
         language: script
         files: '^\.github/labels\.yml$'
-        pass_filenames: false
-        stages: [pre-commit]
-      - id: prove-yourself-gate
-        name: prove-yourself — rejections need dogfood evidence + ext authority
-        entry: pre-commit-hooks/prove-yourself-gate.sh
-        language: script
         pass_filenames: false
         stages: [pre-commit]
       - id: bats-gate

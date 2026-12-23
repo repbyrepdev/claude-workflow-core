@@ -8,7 +8,7 @@ Damien Adams' Claude Code plugin — **portable workflow skills + session-resili
 
 The current canonical version is the `version` field in `.claude-plugin/plugin.json` (SSOT — see GitHub Releases / CHANGELOG for per-version notes). The inventory below tracks the SHAPE of the plugin (skills + hooks), not version-specific deltas, so the document doesn't rot every release.
 
-### Skills (19 total)
+### Skills (18 total)
 
 **Ship-PR workflow** — extracted from homelab and FCP toolkit where they were duplicated:
 
@@ -34,7 +34,6 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 | `deep-audit` | N parallel agents + triple-check, fix-in-place |
 | `memory-consolidate` | Dedupe + merge memory files |
 | `retro` | Session retrospective from `.claude/session-log.jsonl` |
-| `prove-yourself-audit` | Mechanical enforcement of the prove-yourself rule |
 | `cr-plan` | CodeRabbit Issue Planner parser → epic + sub-issues |
 | `openwiki-lane` | OpenWiki generated-docs lane — free in-chat MCP generation vs metered CI deltas, preflight refusals, the INSTRUCTIONS.md steering channel |
 | `bootstrap-repo` | Seed a new or existing repo with the canonical SSOT (hooks, configs, templates) from the plugin |
@@ -141,7 +140,7 @@ If divergence becomes problematic, future v0.x can split content into `recipes/<
 | --- | --- |
 | v0.4 | 15 generic pre-commit-hooks + `.pre-commit-hooks.yaml` for gold-standard pre-commit `repo:` consumption |
 | v0.5 | 18 `_lib/` helpers |
-| v0.6 | ~40 generic `.claude/hooks/` (Phase 0.5/1, lint-gate, memory-guard, etc.) |
+| v0.6 | ~40 generic `.claude/hooks/` (lint-gate, memory-guard, etc.) |
 | v0.7 | Portable scripts (try-free.sh, board helpers); canonical version both consumers pin to |
 
 See FCP toolkit issue [#22](https://github.com/FCP-Euro-Pricing-Team/pricing-team-toolkit/issues/22) for the full unification roadmap.

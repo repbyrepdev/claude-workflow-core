@@ -1,8 +1,9 @@
 # AGENTS.md
 
-Single source of truth for **non-Claude CLI agents** working in this repo
-(GitHub Copilot, Gemini CLI, OpenAI Codex). Claude Code itself is configured
-separately via `CLAUDE.md` plus the plugin's own skills and hooks.
+Single source of truth for the agents that work here and are not Claude Code:
+CodeRabbit, which reviews every pull request, and GitHub Copilot, which drafts
+commit, PR and epic texts. Claude Code itself is configured separately via
+`CLAUDE.md` plus the plugin's own skills and hooks.
 
 ## Repo purpose
 
@@ -18,49 +19,22 @@ workflow contract.
 
 ## Reviewer contract
 
-When invoked as a **code reviewer**, you are READ-ONLY — do **not** modify
+When invoked as a **code reviewer**, you are READ-ONLY: do **not** modify
 files; return findings only.
 
-The output contract is defined by the reviewer definitions under `agents/`
-(each `*-readonly.md`) — they are canonical, so follow them exactly rather
-than the summary here. Emit a JSON array of findings (empty `[]` if clean),
-each of the shape:
+Review the diff on the current branch (`git diff main...HEAD`), not pre-existing
+code. A finding names one file and the line it is about, says what goes wrong
+and when, and tells a defect that has to be fixed from a remark. The fresh agent
+that reads a branch before its first push gets its exact format from the brief
+`skills/ship-pr-cycle/run.sh start` writes.
 
-```
-{severity: high|medium|low, file: <path>, line: <number|null>, category: <string>, description: <1-2 sentences; fold any suggested change into this field>, confidence: 0-10}
-```
-
-`line` is the single source line for the finding, or `null` when it does not
-map to one line (a missing file, or a structural / whole-file issue).
-
-Review only the diff on the current branch (`git diff main...HEAD`), not
-pre-existing code. The per-agent lenses:
-
-| Agent | Lens |
-| --- | --- |
-| `code-reviewer-readonly.md` | Correctness, project-guideline adherence |
-| `code-simplifier-readonly.md` | Clarity, dead code, redundancy |
-| `comment-analyzer-readonly.md` | Comment accuracy vs code |
-| `pr-test-analyzer-readonly.md` | Test coverage + edge-case gaps |
-| `security-review-readonly.md` | High-confidence vulnerabilities only |
-| `silent-failure-hunter-readonly.md` | Swallowed errors / bad fallbacks |
-
-## Per-CLI invocation context
-
-| CLI | Config | Notes |
-| --- | --- | --- |
-| **GitHub Copilot** | `.github/copilot-instructions.md` | Delegates here; see the section below |
-| **Gemini CLI** | `.gemini/policy.toml`, `.gemini/settings.json` | Free-tier review lane |
-| **OpenAI Codex** | `.codex/config.toml` | Scoped for a future Phase 0.7 — **not yet wired**; ChatGPT-Plus auth, gpt-5.x review models |
-
-All three default to their best free / already-paid tier — never a paid API
-key unless the operator opts in explicitly.
-
-### When invoked as Copilot
+## When invoked as Copilot
 
 - Draft commit / PR / issue bodies on request.
 - Never push, merge, or open / close issues; the operator drives those
   through the plugin skills.
+- Use the free / already-paid tier — never a paid API key unless the operator
+  opts in explicitly.
 
 ## Conventions
 
