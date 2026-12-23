@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: hooks/install-hooks.sh
+# covers: hooks/install-hooks.sh _lib/hook-limits.sh
 #
 # (#2678) hooks/install-hooks.sh's own suite. Its cases used to live in
 # .claude/tests/scripts/install-hook-launchers.bats, which tests the launcher
@@ -141,4 +141,45 @@ _plugin_checkout() { # the repo these tests run from: a real checkout of the plu
 	run jq -r --arg l "$l" '[.hooks.PreToolUse[] | select(has("matcher") | not) | .hooks[] | select(.command == $l)] | length' \
 		"$TEST_TMP/home/.claude/settings.json"
 	[ "$output" = "0" ]
+}
+
+@test "install-hooks.sh sets the limits of the headers, on entries it finds too (#2720)" {
+	"$SCRIPT" --generate
+	mkdir -p "$TEST_TMP/home/.claude"
+	local settings="$TEST_TMP/home/.claude/settings.json" l="$PLUGIN_LAUNCHER_DIR/skill-bypass-guard.sh"
+	local installer="${BATS_TEST_DIRNAME}/../../../hooks/install-hooks.sh"
+	printf '{}' >"$settings"
+	env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" "$installer" >/dev/null || return 1
+	run jq -c --arg l "$l" '[.hooks.PreToolUse[].hooks[] | select(.command == $l) | [.timeout, .onFailure]]' "$settings"
+	[ "$output" = '[[30,"block"]]' ] || return 1
+	# only the limits are off: they are put right, and nothing is added
+	jq --arg l "$l" '(.hooks.PreToolUse[].hooks[] | select(.command == $l)) |= (.timeout = 5 | del(.onFailure))' \
+		"$settings" >"$TEST_TMP/s.next" || return 1
+	mv "$TEST_TMP/s.next" "$settings"
+	run env HOME="$TEST_TMP/home" PLUGIN_LAUNCHER_DIR="$PLUGIN_LAUNCHER_DIR" "$installer"
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "limits set: skill-bypass-guard.sh (PreToolUse" || return 1
+	run jq -c --arg l "$l" '[.hooks.PreToolUse[].hooks[] | select(.command == $l) | [.timeout, .onFailure]]' "$settings"
+	[ "$output" = '[[30,"block"]]' ]
+}
+
+@test "a header with a limit that cannot be meant stops it, settings untouched (#2720)" {
+	local own="$TEST_TMP/repo/.claude" src="${BATS_TEST_DIRNAME}/../../.."
+	mkdir -p "$own/hooks" "$own/_lib" "$TEST_TMP/home/.claude"
+	cp "$src/hooks/install-hooks.sh" "$own/hooks/"
+	cp "$src/_lib/event-frontmatter.sh" "$src/_lib/hook-limits.sh" "$src/_lib/plugin-cache-resolve.sh" "$own/_lib/"
+	printf '#!/bin/bash\nset -u\n# event: Stop\n# timeout: 60\nexit 0\n' >"$own/hooks/mine.sh"
+	chmod +x "$own/hooks/mine.sh"
+	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
+	run env HOME="$TEST_TMP/home" "$own/hooks/install-hooks.sh"
+	[ "$status" -eq 0 ] || return 1
+	run jq -c '[.hooks.Stop[].hooks[] | [.command, .timeout]]' "$TEST_TMP/home/.claude/settings.json"
+	[ "$output" = "[[\"$own/hooks/mine.sh\",60]]" ] || return 1
+
+	printf '{}' >"$TEST_TMP/home/.claude/settings.json"
+	sed -i.bak 's/^# timeout: 60$/# timeout: 6000/' "$own/hooks/mine.sh"
+	run env HOME="$TEST_TMP/home" "$own/hooks/install-hooks.sh"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "'# timeout: 6000' is not a number of seconds from 1 to 600" || return 1
+	[ "$(cat "$TEST_TMP/home/.claude/settings.json")" = "{}" ]
 }

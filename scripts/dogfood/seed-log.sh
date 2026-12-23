@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, after the dogfood registry has grown
 # v4.28-B1 (#648): one-time seed for .claude/logs/dogfood-runs.jsonl.
 #
 # WHY: when the registry expands (e.g., this PR's 6→20 entries), every

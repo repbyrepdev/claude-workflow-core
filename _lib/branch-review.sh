@@ -188,18 +188,20 @@ branch_review_patch() (
 	#
 	# Hunk headers carry the line counts, so an added line that itself reads
 	# "+++ b/x" is never taken for a file header.
+	#
+	# The list goes in through a file: Linux takes 128 KB in a variable.
 	git -C "${1:-.}" -c core.quotePath=false diff --no-renames --text -U0 --inter-hunk-context=0 \
 		--no-color --no-ext-diff --no-textconv --submodule=short --diff-algorithm=myers \
-		--src-prefix=a/ --dst-prefix=b/ "$2" "$3" -- | LC_ALL=C tr -d '\000' | BRANCH_REVIEW_FILES="$4" LC_ALL=C awk '
+		--src-prefix=a/ --dst-prefix=b/ "$2" "$3" -- | LC_ALL=C tr -d '\000' | LC_ALL=C awk '
 		function name(s) { sub(/\t$/, "", s); sub(/^"/, "", s); sub(/"$/, "", s); return substr(s, 3) }
 		function count(s,  a) { return split(s, a, ",") > 1 ? a[2] + 0 : 1 }
-		BEGIN { n = split(ENVIRON["BRANCH_REVIEW_FILES"], f, "\n"); for (i = 1; i <= n; i++) want[f[i]] = 1 }
+		FILENAME == ARGV[1] { want[$0] = 1; next }
 		/^\\/ { next }
 		left > 0 { left--; if (path in want) print path "\t" $0; next }
 		/^--- / { old = substr($0, 5); next }
 		/^\+\+\+ / { new = substr($0, 5); path = name(new == "/dev/null" ? old : new); next }
 		/^@@ / { left = count($2) + count($3); next }
-	'
+	' <(printf '%s\n' "$4") -
 )
 
 # Blank lines are left out here and below: they match anything and say nothing.

@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: consumers that register it in their .claude/settings.json
+# auto-register: false
 # v4.15.BB — Stop hook: catch hand-off-to-user language in my last assistant
 # message and inject a directive to run the command myself.
 #
@@ -50,16 +52,16 @@ LAST_ASSISTANT=$(jq -rs '[.[] | select(.type=="assistant") | .message.content[]?
 # Patterns that indicate asking user to run a terminal command.
 # Deliberately strict — want to catch real hand-offs, not refs/mentions.
 MATCHES=""
-if echo "$LAST_ASSISTANT" | grep -qiE '(please|you need to|you should|you must) (run|install|execute|invoke|try)'; then
+if grep -qiE '(please|you need to|you should|you must) (run|install|execute|invoke|try)' <<<"$LAST_ASSISTANT"; then
 	MATCHES="$MATCHES · imperative: 'you need/should run/install'"
 fi
-if echo "$LAST_ASSISTANT" | grep -qiE '(run|execute) (this|that|the) (command|script) (yourself|manually)'; then
+if grep -qiE '(run|execute) (this|that|the) (command|script) (yourself|manually)' <<<"$LAST_ASSISTANT"; then
 	MATCHES="$MATCHES · explicit: 'run this yourself'"
 fi
-if echo "$LAST_ASSISTANT" | grep -qiE 'in (your|a) terminal'; then
+if grep -qiE 'in (your|a) terminal' <<<"$LAST_ASSISTANT"; then
 	MATCHES="$MATCHES · phrase: 'in your terminal'"
 fi
-if echo "$LAST_ASSISTANT" | grep -qiE '(manually install|manually run|install it manually)'; then
+if grep -qiE '(manually install|manually run|install it manually)' <<<"$LAST_ASSISTANT"; then
 	MATCHES="$MATCHES · phrase: 'manually install/run'"
 fi
 

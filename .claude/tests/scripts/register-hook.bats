@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/register-hook.sh
+# covers: scripts/register-hook.sh _lib/hook-limits.sh
 #
 # Regression tests for register-hook.sh (#68 + #69). Covers arg parsing,
 # frontmatter discovery, idempotent register/unregister, drift --check,
@@ -654,4 +654,58 @@ _launcher_fixture() {
 	# the launcher it wrote is the generator's, byte for byte
 	run bash -c '. "$1" && pcr_launcher_current task-queue-track.sh' _ "$LIB"
 	[ "$status" -eq 0 ]
+}
+
+# --- the limits a hook's header asks for (#2720) ------------------------------
+
+# A hook of somebody else's repo, with the header lines given.
+_own_hook() {
+	mkdir -p "$TEST_TMP/own/hooks"
+	cd "$TEST_TMP/own" || return 1
+	[ -d .git ] || git init -q
+	{
+		printf '#!/bin/bash\n# event: PreToolUse\n# matcher: Bash\n'
+		[ "$#" -eq 0 ] || printf '%s\n' "$@"
+		echo 'exit 0'
+	} >hooks/mine.sh
+	chmod +x hooks/mine.sh
+}
+_mine() { jq -c '[.hooks.PreToolUse[].hooks[] | select(.command | endswith("/mine.sh")) | [.timeout, .onFailure]]' "$CLAUDE_SETTINGS_FILE"; }
+
+@test "a registration carries the limits of the header, and follows them when they change (#2720)" {
+	_own_hook '# timeout: 120' '# on-failure: block' || return 1
+	run "$SCRIPT" hooks/mine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_mine)" = '[[120,"block"]]' ] || return 1
+	_own_hook || return 1
+	run "$SCRIPT" hooks/mine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_mine)" = '[[30,null]]' ]
+}
+
+@test "an entry written by hand with another limit is corrected, its neighbours are not (#2720)" {
+	_own_hook || return 1
+	jq -n --arg c "$(pwd -P)/hooks/mine.sh" '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [
+		{type: "command", command: $c, timeout: 3},
+		{type: "command", command: "/opt/other/thing.sh", timeout: 3}]}]}}' >"$CLAUDE_SETTINGS_FILE"
+	run "$SCRIPT" hooks/mine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(jq -c '[.hooks.PreToolUse[].hooks[].timeout]' "$CLAUDE_SETTINGS_FILE")" = '[30,3]' ]
+}
+
+@test "two hooks of one name get each its own limits (#2720)" {
+	_own_hook '# timeout: 120' || return 1
+	mkdir other
+	sed 's/120/60/' hooks/mine.sh >other/mine.sh
+	run "$SCRIPT" hooks/mine.sh other/mine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_mine)" = '[[120,null],[60,null]]' ]
+}
+
+@test "a header whose limit cannot be read is refused, and nothing is registered (#2720)" {
+	_own_hook '# timeout: 0' || return 1
+	run "$SCRIPT" hooks/mine.sh
+	[ "$status" -ne 0 ] || return 1
+	assert_output_contains "'# timeout: 0'" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = '{}' ]
 }

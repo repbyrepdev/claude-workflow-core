@@ -107,6 +107,64 @@ teardown() {
 	)
 }
 
+@test "a verdict counts for the version and the options that gave it (#2720)" {
+	local verdict options="-S warning" version
+	cd "$TEST_TMP" || return 1
+	echo 'echo hi' >f.sh
+	# As Homebrew does it: the link stays, and points to another version.
+	mkdir bin
+	for version in 1 2; do
+		mkdir -p "cellar/$version"
+		printf '#!/bin/sh\n' >"cellar/$version/shellcheck"
+		chmod +x "cellar/$version/shellcheck"
+	done
+	ln -s ../cellar/1/shellcheck bin/shellcheck
+	# What lint_tool finds: this program, with the options of the moment.
+	# shellcheck disable=SC2329  # called by the library under test
+	lint_tool() {
+		# shellcheck disable=SC2034,SC2206  # read there; two words
+		LINT_TOOL=("$TEST_TMP/bin/$1" $options)
+	}
+	# shellcheck source=/dev/null
+	source "$LIB"
+	verdict() { verdict=$(lint_log_verdict f.sh shellcheck 2>/dev/null) || true; }
+	lint_log_append f.sh shellcheck pass 0 ""
+	[ "$(jq -r .tool .claude/logs/lint-run.jsonl)" = "$TEST_TMP/bin/shellcheck -S warning (../cellar/1/shellcheck)" ]
+	verdict
+	[ "$verdict" = pass ]
+	ln -sfn ../cellar/2/shellcheck bin/shellcheck
+	verdict
+	[ "$verdict" = unknown ]
+	lint_log_append f.sh shellcheck fail 1 "a new rule"
+	verdict
+	[ "$verdict" = fail ]
+	ln -sfn ../cellar/1/shellcheck bin/shellcheck
+	verdict
+	[ "$verdict" = pass ]
+	options="-S style"
+	verdict
+	[ "$verdict" = unknown ]
+	# Nor does a row from before the field was there.
+	options="-S warning"
+	jq -c 'del(.tool)' .claude/logs/lint-run.jsonl >old.jsonl
+	mv old.jsonl .claude/logs/lint-run.jsonl
+	verdict
+	[ "$verdict" = unknown ]
+}
+
+@test "the library finds the tools by itself, and a verdict names one (#2720)" {
+	cd "$TEST_TMP" || return 1
+	echo 'echo hi' >f.sh
+	mkdir bin
+	printf '#!/bin/sh\n' >bin/shellcheck
+	chmod +x bin/shellcheck
+	PATH="$TEST_TMP/bin:$PATH" REPO_ROOT="$TEST_TMP" run bash -c '. "$1" && lint_log_append f.sh shellcheck pass 0 "" &&
+		lint_log_verdict f.sh shellcheck' _ "$LIB"
+	[ "$status" -eq 0 ]
+	[ "$output" = pass ]
+	[ "$(jq -r .tool .claude/logs/lint-run.jsonl)" = "$TEST_TMP/bin/shellcheck -S warning" ]
+}
+
 @test "multi-linter: verdict selects the right linter (no cross-linter bleed)" {
 	# file + content_hash match but a DIFFERENT linter must not satisfy the
 	# query — guards the .linter clause in the verdict selector.
@@ -273,4 +331,46 @@ _lg_refused() { # the copy was linted and refused, and not skipped
 	printf '{ broken\n' >"$CACHE/9.9.9/.claude/.source-hashes.json"
 	_lg_gate
 	_lg_refused || return 1
+}
+
+# ---- the linters that the commit hooks run (#2720) ----------------------------
+
+# The linters that $ROOT pins, as pre-commit would have installed them: each
+# notes how it was called, and shfmt sees a formatting diff until it writes.
+_pinned_linters() {
+	local name
+	export PRE_COMMIT_HOME="$TEST_TMP/store"
+	mkdir -p "$PRE_COMMIT_HOME/pinned/py_env-python3/bin" || return 1
+	sqlite3 "$PRE_COMMIT_HOME/db.db" 'CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)' \
+		"INSERT INTO repos VALUES ('https://example.com/linters', 'v1', '$PRE_COMMIT_HOME/pinned')" || return 1
+	printf '%s\n' 'repos:' '  - repo: https://example.com/linters' '    rev: v1' '    hooks:' \
+		'      - id: shellcheck' '        args: [-S, info]' '      - id: shfmt' '        args: [-w, -s]' \
+		'      - id: yamllint' '        args: []' '      - id: actionlint' '        args: []' >"$ROOT/.pre-commit-config.yaml"
+	for name in shellcheck shfmt yamllint actionlint; do
+		printf '%s\n' '#!/bin/sh' "echo \"$name \$*\" >>'$TEST_TMP/called'" 'case "$*" in *-d*) echo a-diff ;; esac' \
+			>"$PRE_COMMIT_HOME/pinned/py_env-python3/bin/$name"
+	done
+	chmod +x "$PRE_COMMIT_HOME"/pinned/py_env-python3/bin/*
+}
+
+@test "#2720: the gate lints with the version and the options that the commit hooks use" {
+	ROOT="$TEST_TMP/repo"
+	mkdir -p "$ROOT/.github/workflows"
+	git -C "$ROOT" init -q
+	_pinned_linters
+	# The ones on PATH would refuse each of these files.
+	printf '#!/bin/bash\nset -u\ncd nowhere\n' >"$ROOT/a.sh"
+	printf 'key: [unclosed\n' >"$ROOT/a.yml"
+	printf 'on: push\nnope: 1\n' >"$ROOT/.github/workflows/a.yml"
+	git -C "$ROOT" add -A
+	run bash -c 'cd "$1" && "$2"' _ "$ROOT" "$BATS_TEST_DIRNAME/../../../pre-commit-hooks/lint-gate.sh"
+	# Of the four, only the stand-in for shfmt finds something.
+	[ "$status" -eq 1 ]
+	[ "$(grep -c '✗' <<<"$output")" -eq 1 ]
+	grep -qF '✗ a.sh (shfmt): fail' <<<"$output"
+	sort "$TEST_TMP/called" | diff - <(printf '%s\n' 'actionlint .github/workflows/a.yml' 'shellcheck -S info a.sh' \
+		'shfmt -s -d a.sh' 'yamllint .github/workflows/a.yml' 'yamllint .pre-commit-config.yaml' 'yamllint a.yml')
+	# What to run is the pinned one too.
+	run jq -r 'select(.linter == "shfmt") | .detail' "$ROOT/.claude/logs/lint-run.jsonl"
+	[ "$output" = "formatting diff — run $PRE_COMMIT_HOME/pinned/py_env-python3/bin/shfmt -s -w a.sh" ]
 }

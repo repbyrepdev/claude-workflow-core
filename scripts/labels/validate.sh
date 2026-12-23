@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, to find open issues that lack a label
 # v4.21 (#520): validate that every open issue has one type label + one
 # area label. Reports violations. READ-ONLY — no mutations.
 #
@@ -18,6 +19,7 @@ set -euo pipefail
 # or CI-style checks.
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC2034 # _common.sh reads it
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$SCRIPT_DIR/../../.." && pwd; })
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"

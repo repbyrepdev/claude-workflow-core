@@ -376,8 +376,8 @@ if [ "$HEAD_BEFORE" = "$HEAD_AFTER" ]; then
 		# nothing is defined. The tests caught that immediately, which is
 		# the only reason it is not still in this file.
 		#
-		# The mktemp-or-give-up pattern is the repo's /dev/null idiom
-		# (scripts/ship-pr-cycle.sh does the same): a failed mktemp yields
+		# The mktemp-or-give-up pattern is the repo's /dev/null idiom: a
+		# failed mktemp yields
 		# "/dev/null", the redirect is unconditional, and the read is
 		# guarded by the sentinel — `[ -s /dev/null ]` is already false, so
 		# no duplicated call and no second else-arm.

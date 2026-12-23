@@ -48,6 +48,14 @@ setup() {
 	[ -z "$output" ] # matchers are silent — output would mean a regression
 }
 
+@test "both matchers find the verb in front of more text than a pipe holds (#2720)" {
+	local long
+	long="git commit -m x"$'\n'"$(awk 'BEGIN { for (i = 0; i < 2000; i++) printf "echo %0100d\n", i }')"
+	set -o pipefail
+	match_cmd_at_anchor "$GC" "$long" || return 1
+	match_cmd_at_anchor_hardened "$GC" "$long"
+}
+
 @test "hardened: brace group and subshell prefixes hit (#2396)" {
 	match_cmd_at_anchor_hardened "$GPM" "{ gh pr merge 5; }"
 	match_cmd_at_anchor_hardened "$GPM" "( gh pr merge 5 )"

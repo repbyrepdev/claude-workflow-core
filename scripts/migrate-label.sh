@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: a maintainer, by hand, to rename a label everywhere
 # migrate-label.sh — rename a GitHub label across all four SSOT sites (#2288 of
 # #2286 / #2278). One-shot, idempotent, --dry-run-able.
 #
@@ -99,7 +100,7 @@ command -v yq >/dev/null 2>&1 || {
 # python/kislyuk yq on PATH would error on them. Without this check those
 # errors would be swallowed by the per-site existence probes and every site
 # would silently report "absent — skip" while changing nothing.
-yq --version 2>&1 | grep -qi mikefarah || {
+grep -qi mikefarah <<<"$(yq --version 2>&1)" || {
 	echo "migrate-label: requires the mikefarah yq (a different yq is on PATH) — refusing" >&2
 	exit 2
 }

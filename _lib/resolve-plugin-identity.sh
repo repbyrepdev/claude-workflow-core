@@ -12,7 +12,7 @@
 # not hardcoded (per #2309 Task 1); the exported constant names match #2316.
 #
 # `set -euo pipefail` is intentionally OMITTED — repo convention for sourced
-# libs (see resolve-plugin-helper.sh, canonical-review-exclude.sh): a sourced
+# libs (see resolve-plugin-helper.sh): a sourced
 # `set -e` would mutate the caller's options. Functions instead use explicit
 # return codes: 0 = ok, 1 = not-found, 2 = hard-error.
 #

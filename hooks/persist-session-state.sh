@@ -14,11 +14,8 @@ set -euo pipefail
 #   last-tool-cmd.txt    — last meaningful Bash command (gh/git/cr/test/bats)
 #   cr-round-state.jsonl — append-only {ts, pr, branch, cmd} snapshots
 #
-# Registration: this is a USER-SCOPE PostToolUse hook — Claude Code only
-# loads PreToolUse/PostToolUse handlers from `~/.claude/settings.json`, not
-# project-scope `.claude/settings.json`. Run
-# `.claude/hooks/install-session-state-hook.sh` once on a fresh clone to wire
-# this script into your user settings.
+# Registration: at user scope, in `~/.claude/settings.json`, by
+# `scripts/register-hook.sh hooks/persist-session-state.sh`.
 
 _HOOK_START=$(date +%s)
 # shellcheck source=/dev/null

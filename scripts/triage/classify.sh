@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, to triage one issue
 # v4.21 (#520): user-facing CLI wrapper for ai-triage. Delegates to the
 # existing `.claude/local-backups/ai-triage.sh` (which reads the
 # workflow prompt from `.github/workflows/ai-triage.yml` as SSOT +
@@ -41,7 +42,7 @@ done
 
 [ "${#ARGS[@]}" -eq 1 ] || scm_fail "usage: $0 <issue-num> [--dry-run] [--json]"
 ISSUE="${ARGS[0]}"
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
+[[ $ISSUE =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
 
 [ -x "$BACKING" ] || scm_fail "backing script missing/not executable: $BACKING"
 

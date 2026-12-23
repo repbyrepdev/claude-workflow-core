@@ -1,0 +1,45 @@
+name: settings-check
+
+# (#2720) Once a week, the checks GitHub really enforces against the list in
+# .github/required-checks-list.yml. A check that is on the list and not enforced
+# lets a pull request merge while it fails, and nothing else would say so. One
+# issue is open for as long as they differ, and this run is red.
+#
+# The file works in the plugin and, copied, in a repository that uses it: that
+# one gets the script from the plugin release in its .pre-commit-config.yaml.
+on:
+  schedule:
+    - cron: "20 10 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: settings-check
+  cancel-in-progress: false
+
+jobs:
+  required-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Compare GitHub's rules with the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN: https://github.com/repbyrepdev/claude-workflow-core
+        run: |
+          set -euo pipefail
+          script=scripts/apply-branch-protection.sh
+          if [ ! -f "$script" ]; then
+            rev=$(yq -r '.repos[] | select((.repo | sub("\.git$", "")) == env(PLUGIN)) | .rev' .pre-commit-config.yaml)
+            git init --quiet "$RUNNER_TEMP/plugin" # a clone cannot start at a commit
+            git -C "$RUNNER_TEMP/plugin" fetch --quiet --depth 1 "$PLUGIN" "${rev:?no pin of the plugin}"
+            git -C "$RUNNER_TEMP/plugin" checkout --quiet FETCH_HEAD
+            script="$RUNNER_TEMP/plugin/$script"
+          fi
+          bash "$script" --check --issue

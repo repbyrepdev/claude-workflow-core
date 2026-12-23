@@ -27,6 +27,9 @@ set -euo pipefail
 #     ($EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS, in the same lib):
 #       (c) `# enforcement: enforce|inform — <reason>` (closed vocabulary;
 #           consumer .claude/hooks/ exempt until migrated — epic #2566)
+#   - #2720, a hook with an event, opted out or not: `# timeout:` and
+#     `# on-failure:` are optional, and have to be readable when they are there
+#     (_lib/hook-limits.sh). An installer stops at one it cannot read.
 #
 # Bypasses (each emits a SKIP message to stderr; no automatic audit-log):
 #   EVENT_FRONTMATTER_SKIP=1              — whole gate (use sparingly)
@@ -49,6 +52,8 @@ fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../_lib/event-frontmatter.sh disable=SC1091
 . "$SCRIPT_DIR/../_lib/event-frontmatter.sh"
+# shellcheck source=../_lib/hook-limits.sh disable=SC1091
+. "$SCRIPT_DIR/../_lib/hook-limits.sh"
 # v0.34.31 (#2235): consumer-aware canonical-skip — no-op in the plugin itself.
 # shellcheck source=../_lib/canonical-consumer-skip.sh disable=SC1091
 [ -f "$SCRIPT_DIR/../_lib/canonical-consumer-skip.sh" ] && . "$SCRIPT_DIR/../_lib/canonical-consumer-skip.sh"
@@ -65,6 +70,7 @@ fi
 
 FAILED=()
 ENF_FAILED=()
+LIMITS_FAILED=()
 
 for f in "$@"; do
 	# Normalize absolute → repo-relative so `case` glob works regardless of
@@ -127,6 +133,10 @@ for f in "$@"; do
 	auto_register="${_parsed[2]:-true}"
 	enforcement="${_parsed[3]:-}"
 
+	if [ -n "$event" ] && ! _limits_err=$(hook_limits_of "$f" 2>&1 >/dev/null); then
+		LIMITS_FAILED+=("$_limits_err")
+	fi
+
 	# (a) explicit opt-out
 	[ "$auto_register" = "false" ] && continue
 	# (b) valid event
@@ -182,6 +192,12 @@ decision:block JSON response) — .claude/tests/_lib/event-frontmatter-audit.bat
 that; this gate pins that the classification EXISTS.
 Bypass (this rule only): EVENT_FRONTMATTER_ENFORCEMENT_SKIP=1 git commit ...
 EOF
+	rc=1
+fi
+
+if [ "${#LIMITS_FAILED[@]}" -gt 0 ]; then
+	echo "event-frontmatter-check: ${#LIMITS_FAILED[@]} staged hook(s) ask for limits that cannot be read (#2720):" >&2
+	printf '  %s\n' "${LIMITS_FAILED[@]}" >&2
 	rc=1
 fi
 

@@ -10,6 +10,7 @@ set -euo pipefail
 #   # event: <one of EVENT_FRONTMATTER_VALID_EVENTS in _lib/event-frontmatter.sh>
 #   # matcher: Bash | Edit | Write | "Edit|Write" | (omit for matcherless events)
 #   # auto-register: true | false  (default: true if # event: is present)
+#   # timeout: SECONDS, # on-failure: block  (see _lib/hook-limits.sh)
 #
 # Filename-based skips (independent of frontmatter):
 #   `_*.sh`         — helpers called by other hooks, by convention
@@ -21,6 +22,7 @@ set -euo pipefail
 # existing settings.json entries are preserved — except a PLUGIN hook's own
 # registration filed in the same event under a matcher its frontmatter no
 # longer declares, which is replaced (pcr_prune_stale_matchers says why).
+# The limits of every hook registered here follow its header (#2720).
 # Renaming or deleting a hook still does NOT prune its stale entry — manual
 # cleanup is required until a prune phase is added (v4.28 follow-up, #635).
 # Idempotent: re-running with nothing new or stale is a no-op.
@@ -38,10 +40,6 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HOOKS_DIR="$SCRIPT_DIR"
 USER_SETTINGS="$HOME/.claude/settings.json"
 
-# Per-hook timeout (seconds) inserted into every settings.json entry.
-# Override via env: HOOK_TIMEOUT=10 .claude/hooks/install-hooks.sh
-HOOK_TIMEOUT="${HOOK_TIMEOUT:-5}"
-
 # Source the shared frontmatter library — same SSOT used by the pre-commit
 # event-frontmatter-check.sh gate. Renaming the helper convention or adding
 # a 7th event is a one-file edit.
@@ -52,8 +50,8 @@ HOOK_TIMEOUT="${HOOK_TIMEOUT:-5}"
 # from the plugin itself (checked below): every plugin hook then registers
 # through its launcher. Optional elsewhere (a consumer's own .claude/hooks/):
 # without it, those hooks register by their own paths.
-# Try BOTH supported layouts (../_lib and ../../_lib) before giving up — the
-# same candidate list the phase1 guards use. A single hardcoded hop silently
+# Try BOTH supported layouts (../_lib and ../../_lib) before giving up. A
+# single hardcoded hop silently
 # fell through to version-pinned registration in the other layout, which is the
 # exact dangling-ref failure #2536 exists to end (CR-in-CI #2540).
 _IH_LIB=""
@@ -74,6 +72,11 @@ if [ -n "$_IH_LIB" ]; then
 else
 	echo "install-hooks: WARN: plugin-cache-resolve.sh not found in either layout — hooks register by their own paths" >&2
 fi
+
+# (#2720) The limits a hook's header asks for. It lies beside the frontmatter
+# library, and brings plugin-cache-resolve.sh with it.
+# shellcheck source=../_lib/hook-limits.sh
+. "$SCRIPT_DIR/../_lib/hook-limits.sh"
 
 # (#2659) Is this installer running from the plugin itself (its source checkout
 # or a cache copy)? Then every hook it registers is a plugin hook, and goes
@@ -120,6 +123,7 @@ command -v jq >/dev/null 2>&1 || {
 declare -a TGT_EVENT=()
 declare -a TGT_MATCHER=()
 declare -a TGT_HOOK=()
+LIMITS='{}'
 
 # nullglob: empty `*.sh` glob expands to nothing instead of the literal pattern.
 # Restored after the loop so we don't leak the option to callers/tests.
@@ -174,6 +178,9 @@ for hook in "$HOOKS_DIR"/*.sh; do
 		exit 1
 	}
 
+	_limits=$(hook_limits_of "$hook") || exit 1
+	LIMITS=$(jq -c --arg n "$base" --argjson l "$_limits" '.[$n] = $l' <<<"$LIMITS")
+
 	TGT_EVENT+=("$event")
 	TGT_MATCHER+=("$matcher")
 	# (#2536) Register the version-agnostic LAUNCHER when one exists, not this
@@ -216,6 +223,7 @@ cp "$USER_SETTINGS" "$WORKING"
 
 NEW_COUNT=0
 PRUNED=0
+LIMITED=0
 
 for i in "${!TGT_HOOK[@]}"; do
 	event="${TGT_EVENT[$i]}"
@@ -267,7 +275,7 @@ for i in "${!TGT_HOOK[@]}"; do
 
 	# First-match-only insertion — append to existing matcher group OR create new group.
 	if [ -n "$matcher" ]; then
-		jq --arg e "$event" --arg m "$matcher" --arg c "$hook" --argjson t "$HOOK_TIMEOUT" '
+		jq --arg e "$event" --arg m "$matcher" --arg c "$hook" '
 			. as $root |
 			if (.hooks[$e] // [] | map(select(.matcher == $m)) | length) > 0 then
 				reduce range(0; .hooks[$e] | length) as $i (
@@ -275,20 +283,20 @@ for i in "${!TGT_HOOK[@]}"; do
 					if .done or (.root.hooks[$e][$i].matcher != $m) then .
 					else
 						.root.hooks[$e][$i].hooks //= []
-						| .root.hooks[$e][$i].hooks += [{type:"command", command:$c, timeout:$t}]
+						| .root.hooks[$e][$i].hooks += [{type:"command", command:$c}]
 						| .done = true
 					end
 				) | .root
 			else
 				.hooks //= {}
 				| .hooks[$e] //= []
-				| .hooks[$e] += [{matcher:$m, hooks:[{type:"command", command:$c, timeout:$t}]}]
+				| .hooks[$e] += [{matcher:$m, hooks:[{type:"command", command:$c}]}]
 			end
 		' "$WORKING" >"$WORKING.next"
 	else
 		# Matcherless insert: only target groups WITHOUT a matcher field, so
 		# a matcherless hook never lands inside a matcher-scoped group.
-		jq --arg e "$event" --arg c "$hook" --argjson t "$HOOK_TIMEOUT" '
+		jq --arg e "$event" --arg c "$hook" '
 			. as $root |
 			if (.hooks[$e] // [] | map(select(has("matcher") | not)) | length) > 0 then
 				reduce range(0; .hooks[$e] | length) as $i (
@@ -296,14 +304,14 @@ for i in "${!TGT_HOOK[@]}"; do
 					if .done or (.root.hooks[$e][$i] | has("matcher")) then .
 					else
 						.root.hooks[$e][$i].hooks //= []
-						| .root.hooks[$e][$i].hooks += [{type:"command", command:$c, timeout:$t}]
+						| .root.hooks[$e][$i].hooks += [{type:"command", command:$c}]
 						| .done = true
 					end
 				) | .root
 			else
 				.hooks //= {}
 				| .hooks[$e] //= []
-				| .hooks[$e] += [{hooks:[{type:"command", command:$c, timeout:$t}]}]
+				| .hooks[$e] += [{hooks:[{type:"command", command:$c}]}]
 			end
 		' "$WORKING" >"$WORKING.next"
 	fi
@@ -313,14 +321,31 @@ for i in "${!TGT_HOOK[@]}"; do
 	echo "+ registered: $event${matcher:+ $matcher} → $(basename "$hook")"
 done
 
+# (#2720) The limits last, on every registration of these hooks: an old one
+# still has the limit of the day it was made.
+if [ "${#TGT_HOOK[@]}" -gt 0 ]; then
+	_cmds=$(printf '%s\n' "${TGT_HOOK[@]}" | jq -Rnc '[inputs]')
+	if ! _diff=$(hook_limits_diff "$LIMITS" "$_cmds" <"$WORKING") ||
+		! hook_limits_set "$LIMITS" "$_cmds" <"$WORKING" >"$WORKING.next"; then
+		echo "install-hooks: could not set the hooks' limits — $USER_SETTINGS untouched" >&2
+		exit 1
+	fi
+	mv "$WORKING.next" "$WORKING"
+	while IFS= read -r _line; do
+		[ -n "$_line" ] || continue
+		LIMITED=$((LIMITED + 1))
+		echo "~ limits set: $_line"
+	done <<<"$_diff"
+fi
+
 # ---- atomic commit ------------------------------------------------------
 
-if [ "$NEW_COUNT" -gt 0 ] || [ "$PRUNED" -gt 0 ]; then
+if [ "$NEW_COUNT" -gt 0 ] || [ "$PRUNED" -gt 0 ] || [ "$LIMITED" -gt 0 ]; then
 	mv "$WORKING" "$USER_SETTINGS"
 	# Clear the cleanup trap so the EXIT handler can't delete the moved file.
 	trap - EXIT
 	echo
-	echo "install-hooks complete: $NEW_COUNT new registration(s), $PRUNED stale-matcher registration(s) replaced"
+	echo "install-hooks complete: $NEW_COUNT new registration(s), $PRUNED stale-matcher registration(s) replaced, limits set on $LIMITED"
 else
 	rm -f "$WORKING"
 	trap - EXIT

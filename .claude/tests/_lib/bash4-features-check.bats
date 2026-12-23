@@ -5,8 +5,8 @@
 # pattern-matched, never executed, and had zero tests). Locks three contracts:
 #   1. every detector fires on CODE using its feature (old six + new six);
 #   2. comment-only mentions do NOT flag (the false-positive that hit three
-#      shipped files: scripts/test.sh, skills/_lib/skill-common.sh,
-#      hooks/phase1-launcher.sh);
+#      shipped files, scripts/test.sh and skills/_lib/skill-common.sh among
+#      them);
 #   3. delimiter negatives — legal 3.2 constructs that LOOK like features
 #      (`cmd; &`, `2>&1`, `${1:-x}`, `local -i n=5`) stay clean.
 # Plus one honest execution proof: on a machine whose /bin/bash IS 3.2, `;&`

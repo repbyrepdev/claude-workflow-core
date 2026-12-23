@@ -2,6 +2,7 @@
 set -u
 # event: PreToolUse
 # matcher: Bash
+# timeout: 60
 # v4.24-L (#577) · #2416 — PreToolUse Bash: refuses branch-creation
 # (`git checkout -b <name>` / `git switch -c <name>`) for ALL work-branch
 # types unless the name follows the canonical convention AND embeds a linked

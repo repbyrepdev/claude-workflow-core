@@ -43,7 +43,9 @@
 #   source "$(dirname "${BASH_SOURCE[0]}")/../_lib/cmd-anchor.sh"
 #   if match_cmd_at_anchor 'git[[:space:]]+commit' "$CMD"; then ...
 #   # OR build inline:
-#   if printf '%s' "$CMD" | grep -qE "${CMD_SEGMENT_ANCHOR}git[[:space:]]+commit${CMD_SEGMENT_END}"; then ...
+#   if grep -qE "${CMD_SEGMENT_ANCHOR}git[[:space:]]+commit${CMD_SEGMENT_END}" <<<"$CMD"; then ...
+# Not `printf | grep -q`: grep stops at the match, and pipefail then turns that
+# into a miss when the command is long (#2720).
 
 # History: r4 (#748) deliberately kept the env-var prefix OUT of this lib
 # (callers carried an inline ENV_PREFIX). #2396 reverses that: two gate
@@ -85,7 +87,7 @@ match_cmd_at_anchor() {
 	local pattern=$1
 	local cmd=$2
 	[ -n "$pattern" ] || return 1
-	printf '%s' "$cmd" | grep -qE "${CMD_SEGMENT_ANCHOR}${pattern}${CMD_SEGMENT_END}"
+	grep -qE "${CMD_SEGMENT_ANCHOR}${pattern}${CMD_SEGMENT_END}" <<<"$cmd"
 }
 
 # #2396: anchor match that ALSO accepts wrapper/grouping/env prefixes
@@ -100,5 +102,5 @@ match_cmd_at_anchor_hardened() {
 	# Grouped-end boundary: the hardened matcher accepts grouping openers, so
 	# it must also accept the verb GLUED to the closing token. Not delegated
 	# to match_cmd_at_anchor — that helper appends the strict CMD_SEGMENT_END.
-	printf '%s' "$cmd" | grep -qE "${CMD_SEGMENT_ANCHOR}${CMD_HARDENED_PREFIX}(${pattern})${CMD_SEGMENT_END_GROUPED}"
+	grep -qE "${CMD_SEGMENT_ANCHOR}${CMD_HARDENED_PREFIX}(${pattern})${CMD_SEGMENT_END_GROUPED}" <<<"$cmd"
 }

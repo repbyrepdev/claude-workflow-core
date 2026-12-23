@@ -173,7 +173,7 @@ case "$CMD" in
 
 For iteration: scripts/test-touched.sh (scoped via # covers: headers, 10-50× faster).
 For one file:  scripts/test.sh path/to/file.bats
-For the FULL suite (pre-push / baseline): TEST_SH_FULL_OK=1 scripts/test.sh
+For the FULL suite (the weekly baseline runs it, no push needs it): TEST_SH_FULL_OK=1 scripts/test.sh
 Other modes:   --coverage (inventory only, runs no tests) / --baseline / --no-log'
 	if command -v jq >/dev/null 2>&1; then
 		jq -nc --arg r "$REASON" \

@@ -17,6 +17,8 @@
 # @test's `run` sets in that test's own subshell — the intended scope.
 # shellcheck disable=SC2030,SC2031
 
+load ../assert
+
 setup() {
 	REPO_ROOT=$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)
 	GATE="$REPO_ROOT/pre-commit-hooks/bats-gate.sh"
@@ -230,6 +232,153 @@ echo hi'
 		echo "the refusal does not name the missing library: $output"
 		return 1
 	}
+	# (#2720) Nor without the rule for what counts as a pass.
+	cp "$REPO_ROOT/_lib/bats-scope.sh" "$fake/_lib/"
+	run bash -c "cd '$WORK' && BATS_GATE_AUTORUN=0 '$fake/pre-commit-hooks/bats-gate.sh'"
+	[ "$status" -eq 2 ]
+	assert_output_contains "_lib/test-pass.sh did not load"
+}
+
+# ---- what counts as tested (#2720) -----------------------------------------
+#
+# The rule itself is in _lib/test-pass.sh, and tested with it.
+
+# hooks/thing.sh with the suites thing.bats and other.bats, and a runner that
+# notes how it was called and does what is in $WORK/runner. Like the real one it
+# takes one suite, and no word more.
+_stage_two_suites() {
+	_stage hooks/thing.sh '#!/bin/bash
+echo hi'
+	_stage .claude/tests/hooks/thing.bats '# covers: hooks/none.sh hooks/thing.sh'
+	_stage .claude/tests/hooks/other.bats '# covers: hooks/thing.sh'
+	printf '%s\n' '#!/bin/bash' '[ "$#" -eq 1 ] || [ "$1 $#" = "--shell 3" ] || exit 64' \
+		'echo "$*" >>called' '. ./runner' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+	: >"$WORK/runner"
+}
+
+# A row of the test log: <suite> ran hooks/thing.sh as it is staged.
+_row() { # <suite> <hours ago> <status> <major version of bash>
+	local hash
+	hash=$(cd "$WORK" && . "$REPO_ROOT/_lib/semantic-hash.sh" && compute_semantic_hash_staged hooks/thing.sh) || return 1
+	jq -nc --argjson hours "$2" --arg status "$3" --argjson major "$4" --arg hash "$hash" \
+		--arg file ".claude/tests/hooks/$1.bats" --arg own "$(shasum -a 256 <"$WORK/.claude/tests/hooks/$1.bats" | cut -c 1-64)" \
+		'{ts: (now - $hours * 3600 | todateiso8601), file: $file, file_hash: $own, status: $status, shell_major: $major,
+			tested_files: [{path: "hooks/thing.sh", hash: $hash}]}'
+}
+
+_ran() { _row "$@" >>"$WORK/.claude/logs/bats-run.jsonl"; }
+
+# The gate, with the runner's next run logged as this row.
+_run_gate_and_log() {
+	_row "$@" >"$WORK/fresh"
+	echo 'cat fresh >>.claude/logs/bats-run.jsonl' >"$WORK/runner"
+	run bash -c "cd '$WORK' && '$GATE'"
+}
+
+@test "#2720: tests that passed today at the staged content are not run again" {
+	_stage_two_suites
+	_ran thing 20 pass 5
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 0 ]
+	[ ! -e "$WORK/called" ]
+	# Yesterday's are.
+	rm "$WORK/.claude/logs/bats-run.jsonl"
+	_ran thing 25 pass 5
+	_run_gate_and_log other 0 pass 5
+	[ "$status" -eq 0 ]
+	assert_output_contains "hooks/thing.sh has no test pass at its staged content: running scripts/test.sh .claude/tests/hooks/"
+	[ "$(wc -l <"$WORK/called")" -eq 1 ]
+}
+
+@test "#2720: a suite that failed last is the one that runs, under its own bash" {
+	_stage_two_suites
+	_ran thing 2 fail 3
+	_ran thing 1 pass 5
+	_ran other 1 pass 5
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  It failed last under bash 3. Run: scripts/test.sh --shell /bin/bash .claude/tests/hooks/thing.bats"
+	_run_gate_and_log thing 0 pass 3
+	[ "$status" -eq 0 ]
+	[ "$(cat "$WORK/called")" = "--shell /bin/bash .claude/tests/hooks/thing.bats" ]
+}
+
+@test "#2720: the gate's own run is one that the real runner takes, and its pass counts" {
+	local suite major
+	_stage_two_suites
+	# As a repository that only calls the plugin's runner has it.
+	printf '%s\n' '#!/bin/bash' "TEST_REPO_ROOT=\$PWD exec '$REPO_ROOT/scripts/test.sh' \"\$@\"" >"$WORK/scripts/test.sh"
+	for suite in thing other; do
+		_stage ".claude/tests/hooks/$suite.bats" $'# covers: hooks/thing.sh\n@test "fine" { true; }'
+	done
+	unset BATS_LOG
+	for major in grep.lineNumber=true grep.column=true color.ui=always; do git -C "$WORK" config "${major%=*}" "${major#*=}"; done
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 0 ]
+	assert_output_contains "running scripts/test.sh .claude/tests/hooks/other.bats"
+	# The bash of this run: 3.2 has to be named, a modern one must not be.
+	major=$(bash -c 'echo "${BASH_VERSINFO[0]}"')
+	rm "$WORK/.claude/logs/bats-run.jsonl"
+	_ran thing 2 fail "$major"
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 0 ]
+	[ "$(jq -rs 'map("\(.file) \(.status) \(.shell_major)") | last' "$WORK/.claude/logs/bats-run.jsonl")" = \
+		".claude/tests/hooks/thing.bats pass $major" ]
+}
+
+@test "#2720: a suite that fails, or passes at other content, refuses the commit" {
+	_stage_two_suites
+	echo 'exit 1' >"$WORK/runner"
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains ".bats failed. Fix the failure above, and retry"
+	: >"$WORK/runner"
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains "bats-gate: .claude/tests/hooks/other.bats passed, and there is still no pass at the staged content of hooks/thing.sh"
+	assert_output_contains "changes that are not staged"
+	# Each suite that ran is named.
+	_ran thing 2 fail 5
+	_ran other 2 fail 5
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains "bats-gate: .claude/tests/hooks/other.bats .claude/tests/hooks/thing.bats passed, and there is still no pass"
+}
+
+@test "#2720: a script that no suite covers is refused, also when a later line names it" {
+	_stage hooks/thing.sh '#!/bin/bash
+echo hi'
+	_stage .claude/tests/hooks/thing.bats '# covers: hooks/thing.shell hooks/thing
+# covers: hooks/thing.sh'
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains "hooks/thing.sh has no matching .bats"
+}
+
+@test "#2720: a comment in a script that no suite covers needs no test, a line of code does" {
+	_stage hooks/thing.sh '#!/bin/bash
+echo hi'
+	git -C "$WORK" commit -qm base
+	_stage hooks/thing.sh '#!/bin/bash
+# says hi
+echo hi'
+	_run_gate
+	[ "$status" -eq 0 ]
+	_stage hooks/thing.sh '#!/bin/bash
+echo bye'
+	_run_gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "hooks/thing.sh has no matching .bats"
+}
+
+@test "#2720: a test log that cannot be read refuses the commit" {
+	_stage_two_suites
+	mkdir "$WORK/.claude/logs/bats-run.jsonl"
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains "cannot tell whether the tests of hooks/thing.sh have passed"
+	[ ! -e "$WORK/called" ]
 }
 
 # ---- an auto-run suite gets a clean git environment ------------------------
@@ -276,8 +425,8 @@ _assert_suite_saw_clean_git_env() {
 	_stage_env_recording_suite
 	_run_gate_in_commit_env
 	_assert_suite_saw_clean_git_env || return 1
-	[[ $output == *"no bats log yet"* ]] || {
-		echo "expected the no-log auto-run branch: $output"
+	[[ $output == *"no test pass at its staged content: running"* ]] || {
+		echo "expected an auto-run: $output"
 		return 1
 	}
 }
@@ -293,8 +442,8 @@ _assert_suite_saw_clean_git_env() {
 		>"$WORK/.claude/logs/bats-run.jsonl"
 	_run_gate_in_commit_env
 	_assert_suite_saw_clean_git_env || return 1
-	[[ $output == *"content not verified"*"auto-running"* ]] || {
-		echo "expected the stale-log auto-run branch: $output"
+	[[ $output == *"no test pass at its staged content: running"* ]] || {
+		echo "expected an auto-run: $output"
 		return 1
 	}
 }

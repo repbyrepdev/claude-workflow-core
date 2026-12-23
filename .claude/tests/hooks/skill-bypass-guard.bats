@@ -240,6 +240,55 @@ _assert_allowed() {
 	_assert_allowed "git push --no-verify"
 }
 
+@test "a marker lets through the command it stands in front of, and no other (#2720)" {
+	local c
+	# In a comment, in quotes or behind the command, nobody is asked about it.
+	for c in "gh pr merge 5 # GH_SKILL_BYPASS_SKIP=1" "gh pr merge 5 # SKILL_WRAPPER=1" \
+		"gh pr merge 5 --subject 'x GH_SKILL_BYPASS_SKIP=1 y'" "gh pr merge 5 --subject 'GH_SKILL_BYPASS_SKIP=1'" \
+		"SKILL_WRAPPER=1 gh issue create --title x && gh pr merge 5" "SKILL_WRAPPER=1 true; git commit -m x" \
+		"SKILL_WRAPPER=1 gh pr view 5 && bash -c 'gh pr merge 5'" "echo SKILL_WRAPPER=1 && bats x.bats" \
+		$'# SKILL_WRAPPER=1\ngit -C "/a b" -c user.name="O\'Neil" commit -m x' \
+		"{ git commit -m x; } # GH_SKILL_BYPASS_SKIP=1" $'{ gh pr merge 5; }\n# SKILL_WRAPPER=1' \
+		"[ -d x ] && { bats x.bats; } # SKILL_WRAPPER=1" "{ { gh pr create --title x; }; } # SKILL_WRAPPER=1" \
+		"time { git commit -m x; } # SKILL_WRAPPER=1" "time -p git commit -m x # GH_SKILL_BYPASS_SKIP=1" \
+		"/usr/bin/time -l gh pr merge 5 # SKILL_WRAPPER=1" "builtin command bats x.bats # SKILL_WRAPPER=1" \
+		"SKILL_WRAPPER=1 true; { git commit -m x; }" \
+		"git push --no-verify origin 'GH_SKILL_BYPASS_SKIP=1'" \
+		"/usr/bin/git push --no-verify origin 'GH_SKILL_BYPASS_SKIP=1'"; do
+		_assert_denied "$c" || return 1
+	done
+	for c in "cd /tmp && SKILL_WRAPPER=1 gh pr create --title 'a; gh pr merge 5'" \
+		"{ SKILL_WRAPPER=1 git commit -m x; }" "SKILL_WRAPPER=1 time -p git commit -m x" \
+		"env GH_SKILL_BYPASS_SKIP=1 /usr/bin/git commit -m x" "(SKILL_WRAPPER=1 FOO= bats x.bats)" \
+		"SKILL_WRAPPER=1 gh pr create --title x && gh pr view --json number" \
+		"SKILL_WRAPPER=1 git commit -m x && git log --grep '; git commit'" \
+		$'cat >notes.md <<\'EOF\'\ngh pr merge 5\nSKILL_WRAPPER=1 goes in front.\nEOF'; do
+		_assert_allowed "$c" || return 1
+	done
+	# Text that cannot be read to its end does not say where the marker stands.
+	_assert_denied "SKILL_WRAPPER=1 gh pr merge 5 --body 'open"
+}
+
+# A crash would refuse the call, and a timeout too (# on-failure: block).
+@test "a long command is judged in seconds, and like a short one (#2720)" {
+	local long
+	long=$(awk 'BEGIN { for (i = 0; i < 1500; i++) printf "bash -c '\''echo %d, a harmless line that makes it long'\''\n", i }')
+	SECONDS=0
+	_assert_allowed "$long" || return 1
+	_assert_denied "$long"$'\nbash -c \'gh pr merge 5\'' || return 1
+	# With a marker in it, every command is taken apart.
+	_assert_allowed "$long"$'\n: SKILL_WRAPPER=1' || return 1
+	_assert_denied "$long"$'\ngh pr merge 5 # SKILL_WRAPPER=1' || return 1
+	_assert_allowed "SKILL_WRAPPER=1 git commit -m '$(tr "'" ' ' <<<"$long")'" || return 1
+	[ "$SECONDS" -lt 60 ]
+}
+
+@test "it is there for every Bash call, and refuses the call when it fails (#2720)" {
+	[ "$(. "$BATS_TEST_DIRNAME/../../../_lib/event-frontmatter.sh" && event_frontmatter_parse "$GUARD" | sed -n '1,2p;6p')" = "PreToolUse
+Bash
+block" ]
+}
+
 @test "a push the lexer cannot read, or no lexer, is refused when it names the option (#2717)" {
 	_assert_denied "git push --no-verify 'origin" || return 1
 	_assert_allowed "git push 'origin" || return 1

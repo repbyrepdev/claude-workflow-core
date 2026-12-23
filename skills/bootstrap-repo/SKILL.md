@@ -35,7 +35,7 @@ The wrapper sets `SKILL_WRAPPER=1` and execs `scripts/bootstrap-repo.sh`.
 1. `cd <target-dir> && git init && git add . && git commit -m 'initial: bootstrap from claude-workflow-core'`
 2. `gh repo create <owner>/<repo> --source=. --push`
 3. Enable GitHub Actions (Settings → Actions → General)
-4. Branch protection on `main` (required checks per `.github/required-checks-list.yml`)
+4. Branch protection on `main`: run the plugin's `scripts/apply-branch-protection.sh` in the new repo (required checks per `.github/required-checks-list.yml`), and copy its `.github/workflows/settings-check.yml`, which compares the two every week
 5. `pre-commit install`
 6. Enable the marketplace plugin + add the repo to `MEMORY_DRIFT_EXTERNAL_ROOTS` (shell rc)
 7. Run `scripts/bootstrap-machine.sh` if the machine isn't wired yet

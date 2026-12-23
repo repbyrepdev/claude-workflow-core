@@ -65,13 +65,6 @@ setup() {
 		echo "FATAL: npm present in /usr/bin or /bin — fixture PATH isolation broken" >&2
 		return 1
 	fi
-	# Earlier steps `exit 2` when these are missing (semgrep block on pip3,
-	# coderabbit block on npm), which would abort before the openwiki section
-	# under test. Stubs make those steps take their already-installed path.
-	for t in semgrep coderabbit pip3; do
-		printf '#!/usr/bin/env bash\nexit 0\n' >"$TEST_TMP/bin/$t"
-		chmod +x "$TEST_TMP/bin/$t"
-	done
 }
 
 teardown() {
@@ -392,7 +385,7 @@ _dry_run() {
 @test "REAL run with no CLI on PATH WARNS that it skipped the wiring (not silent)" {
 	# The DRY_RUN guard fixed the preview; this pins the ACTUAL run, which is
 	# where the silent skip lived. Reachable because the npm-absent branch
-	# warns-and-continues (unlike its siblings, which exit 2) and because the
+	# warns-and-continues and because the
 	# npm global bin may not be on PATH.
 	#
 	# SAFETY: this is the one test that runs without --dry-run, so every

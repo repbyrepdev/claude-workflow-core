@@ -16,8 +16,8 @@ set -u
 #
 #   FAILURE IS LOUD, rc 1 — and the CALLER decides policy on it. All
 #   production callers now REFUSE their override when the append fails
-#   (ship-pr-cycle cap overrides since #2575; the approval-gate skip;
-#   the pre-push bypass since the #2567-r2 hardening): no audit row → no
+#   (the approval-gate skip; the pre-push bypass since the #2567-r2
+#   hardening): no audit row → no
 #   bypass, because the row is the only durable record that the operator
 #   approved that specific skip. A caller that must stay fail-open can
 #   still `|| true` — the stderr line keeps the failure visible either way.
@@ -37,12 +37,12 @@ pipeline_skip_log() {
 	# its stdout appends to the log — the failure message reports the ACTUAL
 	# error instead of guessed causes (phase2 r1 on this branch).
 	local _psl_err
-	_psl_err=$(jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$sha" \
+	if ! _psl_err=$(jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "$sha" \
 		--arg branch "$branch" --arg reason "${PIPELINE_GATE_SKIP_REASON:-}" \
 		--arg gate "$gate" \
 		'{ts: $ts, sha: $sha, branch: $branch, reason: $reason, gate: $gate}' \
-		2>&1 >>"$skip_log") || {
+		2>&1 >>"$skip_log"); then
 		echo "pipeline_skip_log: audit append FAILED for gate=$gate (target=$skip_log): ${_psl_err:-<no stderr>} — caller decides whether the override may proceed" >&2
 		return 1
-	}
+	fi
 }

@@ -72,7 +72,7 @@ canonical_consumer_skip() {
 
 	# Map consumer path → canonical. The plugin keeps hooks/_lib/pre-commit-
 	# hooks/scripts/skills at top-level (consumer mirrors them under .claude/),
-	# but .claude/tests/ + .github/ + .gemini/ + .semgrep/ share the same path
+	# but .claude/tests/ + .github/ share the same path
 	# in both. Try the stripped mapping first, then as-is; skip on the first
 	# byte-identical match. Byte-identity (cmp -s) is the backstop: even if the
 	# two candidates collided, a skip only ever fires on identical content.

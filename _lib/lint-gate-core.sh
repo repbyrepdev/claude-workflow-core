@@ -16,6 +16,9 @@ set -u
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # shellcheck source=lint-log.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lint-log.sh"
+# The version and the options that the commit hooks use (#2720).
+# shellcheck source=lint-tool.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lint-tool.sh"
 
 # Which linters apply to a given file path? Echoes space-separated list.
 # Empty output = no applicable linters → file is not gated.
@@ -53,12 +56,12 @@ _lint_run_on_miss() {
 	local file=$1 linter=$2 out count
 	case "$linter" in
 	shellcheck)
-		if ! command -v shellcheck >/dev/null 2>&1; then
+		if ! lint_tool shellcheck; then
 			echo "lint-gate: shellcheck not installed — run: brew install shellcheck" >&2
 			lint_log_append "$file" shellcheck fail 1 "shellcheck binary missing — install: brew install shellcheck"
 			return
 		fi
-		if out=$(shellcheck -S warning "$file" 2>&1); then
+		if out=$("${LINT_TOOL[@]}" "$file" 2>&1); then
 			lint_log_append "$file" shellcheck pass 0 ""
 		else
 			count=$(printf '%s\n' "$out" | grep -cE '^In .*line [0-9]+:' || echo "1")
@@ -66,21 +69,21 @@ _lint_run_on_miss() {
 		fi
 		;;
 	shfmt)
-		if ! command -v shfmt >/dev/null 2>&1; then
+		if ! lint_tool shfmt; then
 			echo "lint-gate: shfmt not installed — run: brew install shfmt" >&2
 			lint_log_append "$file" shfmt fail 1 "shfmt binary missing — install: brew install shfmt"
 			return
 		fi
 		local diff_out
-		diff_out=$(shfmt -d "$file" 2>&1)
+		diff_out=$("${LINT_TOOL[@]}" -d "$file" 2>&1)
 		if [ -z "$diff_out" ]; then
 			lint_log_append "$file" shfmt pass 0 ""
 		else
-			lint_log_append "$file" shfmt fail 1 "formatting diff — run shfmt -w $file"
+			lint_log_append "$file" shfmt fail 1 "formatting diff — run ${LINT_TOOL[*]} -w $file"
 		fi
 		;;
 	yamllint)
-		if ! command -v yamllint >/dev/null 2>&1; then
+		if ! lint_tool yamllint; then
 			echo "lint-gate: yamllint not installed — run: brew install yamllint" >&2
 			lint_log_append "$file" yamllint fail 1 "yamllint binary missing — install: brew install yamllint"
 			return
@@ -90,7 +93,7 @@ _lint_run_on_miss() {
 		# status, once for output) on every miss.
 		# Config: yamllint auto-discovers .yamllint.yaml at repo root
 		# (v4.24-O #601 SSOT) — no inline -d flag needed.
-		if out=$(yamllint "$file" 2>&1); then
+		if out=$("${LINT_TOOL[@]}" "$file" 2>&1); then
 			lint_log_append "$file" yamllint pass 0 ""
 		else
 			count=$(printf '%s\n' "$out" | grep -cE '^[[:space:]]+[0-9]+:[0-9]+' || echo "1")
@@ -98,12 +101,12 @@ _lint_run_on_miss() {
 		fi
 		;;
 	actionlint)
-		if ! command -v actionlint >/dev/null 2>&1; then
+		if ! lint_tool actionlint; then
 			echo "lint-gate: actionlint not installed — run: brew install actionlint" >&2
 			lint_log_append "$file" actionlint fail 1 "actionlint binary missing — install: brew install actionlint"
 			return
 		fi
-		if out=$(actionlint "$file" 2>&1); then
+		if out=$("${LINT_TOOL[@]}" "$file" 2>&1); then
 			lint_log_append "$file" actionlint pass 0 ""
 		else
 			count=$(printf '%s\n' "$out" | grep -cE ':[0-9]+:[0-9]+:' || echo "1")
@@ -136,6 +139,8 @@ lint_gate_check_files() {
 		[ -z "$linters" ] && continue
 		files="$files$file"$'\n'
 		for lin in $linters; do
+			# Found once, here: each verdict is asked for in a process of its own.
+			lint_tool "$lin" || true
 			if [ "$(lint_log_verdict "$file" "$lin")" != "pass" ]; then
 				open="$open$file"$'\n'
 				break

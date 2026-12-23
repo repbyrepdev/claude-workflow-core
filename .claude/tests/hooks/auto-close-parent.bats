@@ -52,7 +52,13 @@ case "$1 $2" in
 	cat "$f"
 	exit 0
 	;;
-"issue close") exit 0 ;;
+"issue close")
+	[ -z "${ACP_CLOSE_ERROR:-}" ] || {
+		echo "$ACP_CLOSE_ERROR" >&2
+		exit 1
+	}
+	exit 0
+	;;
 esac
 echo "stub: unexpected gh $*" >&2
 exit 1
@@ -68,11 +74,12 @@ teardown() {
 	fi
 }
 
-_parent() { # $1 = issue, $2 = parent number or "none", $3 = parent state
+_parent() { # $1 = issue, $2 = parent number or "none", $3 = parent state, $4 = its repository
 	if [ "$2" = none ]; then
 		printf '{"data":{"repository":{"issue":{"parent":null}}}}' >"$FX/parent-$1.json"
 	else
-		printf '{"data":{"repository":{"issue":{"parent":{"number":%s,"state":"%s"}}}}}' "$2" "$3" >"$FX/parent-$1.json"
+		printf '{"data":{"repository":{"issue":{"parent":{"number":%s,"state":"%s","repository":{"nameWithOwner":"%s"}}}}}}' \
+			"$2" "$3" "${4-o/r}" >"$FX/parent-$1.json"
 	fi
 }
 
@@ -124,6 +131,21 @@ _closed_any() { grep -q '^issue close' "$ACP_LOG"; }
 	if _closed_any; then return 1; fi
 }
 
+@test "a parent in another repository is left alone, whatever has its number here (#2720)" {
+	_parent 5 10 OPEN o/elsewhere
+	_subs 10 '[{"number":7,"state":"CLOSED"}]'
+	cd "$TEST_TMP/repo" || return 1
+	run "$HOOK" 5
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"in another repository (o/elsewhere#10): left alone"* ]] || return 1
+	if _closed_any; then return 1; fi
+	# Not being told which one is no licence to close either.
+	_parent 5 10 OPEN ""
+	run "$HOOK" 5
+	[ "$status" -eq 2 ] || return 1
+	if _closed_any; then return 1; fi
+}
+
 @test "a truncated sub-issue page never closes the parent" {
 	_parent 5 10 OPEN
 	_subs 10 '[{"number":5,"state":"CLOSED"}]' true
@@ -141,6 +163,19 @@ _closed_any() { grep -q '^issue close' "$ACP_LOG"; }
 	[ "$status" -eq 2 ] || return 1
 	[[ $output == *"graphql parent lookup returned errors"* ]] || return 1
 	if _closed_any; then return 1; fi
+}
+
+@test "a parent that another run closed first is closed; one that cannot be closed is an error" {
+	_parent 5 10 OPEN
+	_subs 10 '[{"number":5,"state":"CLOSED"}]'
+	_parent 10 none
+	cd "$TEST_TMP/repo" || return 1
+	ACP_CLOSE_ERROR="issue o/r#10 is already closed" run "$HOOK" 5
+	[ "$status" -eq 0 ] || return 1
+	[[ $output == *"already closed by concurrent actor"* ]] || return 1
+	ACP_CLOSE_ERROR="HTTP 403: Forbidden" run "$HOOK" 5
+	[ "$status" -eq 2 ] || return 1
+	[[ $output == *"gh issue close #10 failed"*"HTTP 403"* ]]
 }
 
 @test "every sub-issue closed → closes the parent, then checks the grandparent" {

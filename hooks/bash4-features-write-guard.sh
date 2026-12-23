@@ -15,7 +15,7 @@ set -u
 #     grandfathering is gone — the anchor-case mapfile entered via an
 #     edit, not a new-file Write.
 #
-# Anchor case: CR autofix introduced `mapfile -d ''` into phase1-launcher
+# Anchor case: CR autofix introduced `mapfile -d ''` into a hook
 # in v4.24-R cycle. macOS bash 3.2 silently skipped it; caused phantom
 # test skips + 15min of debug before I caught it.
 #

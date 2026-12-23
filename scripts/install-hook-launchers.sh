@@ -20,7 +20,9 @@ set -euo pipefail
 #     --generate  (default) write/refresh a launcher per auto-register hook,
 #                 and delete the launcher of each retired hook
 #     --migrate   rewrite version-pinned settings.json refs onto the launchers,
-#                 and remove retired hooks' registrations (_lib/retired-hooks.sh)
+#                 remove retired hooks' registrations (_lib/retired-hooks.sh),
+#                 and give every registration the limits its hook's header asks
+#                 for (_lib/hook-limits.sh)
 #     --check     report drift only; rc 1 if anything would change
 #     --dry-run   print the plan for both steps (launchers and settings.json),
 #                 change nothing
@@ -39,6 +41,14 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 }
 # shellcheck source=../_lib/retired-hooks.sh
 . "$SCRIPT_DIR/../_lib/retired-hooks.sh"
+# (#2720) The same for the limits: without them a guard keeps the 5 seconds
+# it was once given, and a call goes ahead when it needs 6.
+[ -r "$SCRIPT_DIR/../_lib/hook-limits.sh" ] || {
+	echo "install-hook-launchers: $SCRIPT_DIR/../_lib/hook-limits.sh is missing — reinstall the plugin" >&2
+	exit 2
+}
+# shellcheck source=../_lib/hook-limits.sh
+. "$SCRIPT_DIR/../_lib/hook-limits.sh"
 
 HOOKS_DIR="$SCRIPT_DIR/../hooks"
 SETTINGS="${CLAUDE_SETTINGS_FILE:-$HOME/.claude/settings.json}"
@@ -67,7 +77,7 @@ while [ $# -gt 0 ]; do
 		;;
 	--dry-run) DRY_RUN=1 ;;
 	-h | --help)
-		sed -n '4,26p' "$0"
+		sed -n '4,29p' "$0"
 		exit 0
 		;;
 	*)
@@ -136,6 +146,13 @@ _retired_refs_json() {
 		 | select(owned($ld; $refs) and ((progbasename) as $b | ($retired | index($b)) != null))]
 		| unique' "$SETTINGS" 2>/dev/null
 }
+
+# (#2720) The limits each hook's header asks for, and the registrations in
+# $SETTINGS that have others, one per line.
+LIMITS=$(hook_limits_json "$HOOKS_DIR") || exit 2
+_limits_diff() { hook_limits_diff "$LIMITS" <"$SETTINGS"; }
+_count_lines() { if [ -n "$1" ]; then wc -l <<<"$1" | tr -d ' '; else echo 0; fi; }
+_log_lines() { while IFS= read -r _l; do _log "    $_l"; done <<<"$1"; }
 
 # ---- 0. verify ------------------------------------------------------------
 # Post-migration state check, as ONE command. Exists so verifying never requires
@@ -222,6 +239,20 @@ EOF
 		vrc=1
 	else
 		_log "✓ no launcher or registration of a retired hook"
+	fi
+
+	# (#2720) A guard with too short a limit is cut off, and the call goes
+	# ahead unchecked.
+	if ! limits_diff=$(_limits_diff); then
+		_log "✗ could not compare the hooks' limits in $SETTINGS — refusing to report health (fail-closed)"
+		exit 1
+	fi
+	if [ -n "$limits_diff" ]; then
+		_log "✗ $(_count_lines "$limits_diff") registration(s) have other limits than their hook's header asks for — run --migrate:"
+		_log_lines "$limits_diff"
+		vrc=1
+	else
+		_log "✓ every registration has the limits its hook's header asks for"
 	fi
 
 	# Every launcher reference must resolve to something executable. A ref
@@ -474,8 +505,14 @@ if ! migrate_json=$(jq -cn --argjson a "$pinned_json" --argjson b "$checkout_jso
 	echo "install-hook-launchers: could not merge the pinned and checkout ref lists — refusing to migrate (fail-closed)" >&2
 	exit 3
 fi
-if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ] && [ "$retired_count" -eq 0 ]; then
-	_log "no version-pinned hook refs (and none into a plugin checkout or of a retired hook) in $SETTINGS — already launcher-based or never registered"
+# (#2720) Limits that differ from the hook's header.
+limits_diff=$(_limits_diff) || {
+	echo "install-hook-launchers: could not compare the hooks' limits — refusing to migrate (fail-closed)" >&2
+	exit 3
+}
+limits_count=$(_count_lines "$limits_diff")
+if [ "$pinned_count" -eq 0 ] && [ "$checkout_count" -eq 0 ] && [ "$retired_count" -eq 0 ] && [ "$limits_count" -eq 0 ]; then
+	_log "no version-pinned hook refs (and none into a plugin checkout, of a retired hook or with other limits than the hook's header) in $SETTINGS — already launcher-based or never registered"
 	[ "$drift" -eq 1 ] && [ "$CHECK_ONLY" -eq 1 ] && exit 1
 	exit 0
 fi
@@ -578,13 +615,18 @@ esac
 if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
 	_log "would rewrite $rewritable ref(s) onto $LAUNCHER_DIR"
 	[ "$retired_count" -eq 0 ] || _log "would remove $retired_count ref(s) to retired hooks"
+	if [ "$limits_count" -gt 0 ]; then
+		_log "would set the limits of $limits_count registration(s):"
+		_log_lines "$limits_diff"
+	fi
 	# --check is a drift GATE: pinned refs remaining == drift == exit 1, and so
-	# is a retired hook's registration or launcher (#2697).
+	# is a retired hook's registration or launcher (#2697), or a limit that
+	# differs from the hook's header (#2720).
 	# --dry-run is a PLAN preview: it changed nothing and found nothing wrong, so
 	# it exits 0 regardless of how many refs it would rewrite. Conflating the two
 	# made `--dry-run` return the drift code and read as a failure to any wrapper.
 	if [ "$CHECK_ONLY" -eq 1 ] &&
-		{ [ "$rewritable" -gt 0 ] || [ "$retired_count" -gt 0 ] || [ "$drift" -eq 1 ]; }; then
+		{ [ "$rewritable" -gt 0 ] || [ "$retired_count" -gt 0 ] || [ "$limits_count" -gt 0 ] || [ "$drift" -eq 1 ]; }; then
 		exit 1
 	fi
 	exit 0
@@ -671,8 +713,8 @@ if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout
          # Without this membership gate the walk relaunched every matching ref,
          # including ones the completeness check had just warned it would leave
          # pinned — the warning was true prose over a false action. Caught by
-         # dogfooding: review-log.sh has no launcher (not auto-register) yet was
-         # still rewritten, which would have pointed settings.json at a file that
+         # dogfooding: a hook without a launcher (not auto-register) was still
+         # rewritten, which would have pointed settings.json at a file that
          # does not exist. Leaving it pinned is strictly safer than dangling it.
          | (if ($have | index($b))
             then ($dir + "/" + $b + (if $rest == "" then "" else " " + $rest end))
@@ -699,7 +741,7 @@ if ! jq --arg dir "$LAUNCHER_DIR" --argjson have "$have_json" --argjson checkout
                            then .command |= relaunch else . end)
         else . end))
   else . end
-' "$SETTINGS" >"$tmp" 2>"$jq_err"; then
+' "$SETTINGS" 2>"$jq_err" | hook_limits_set "$LIMITS" >"$tmp" 2>>"$jq_err"; then
 	_jqmsg=$(head -c 200 "$jq_err" 2>/dev/null || echo "")
 	# NOT `rm -f "$tmp" "$jq_err"`: jq_err falls back to /dev/null when mktemp
 	# fails (line ~411), and `rm -f /dev/null` would delete the device node
@@ -739,9 +781,10 @@ if ! mv -f "$tmp" "$SETTINGS"; then
 	exit 3
 fi
 
-if [ "$rewritable" -gt 0 ] || [ "$retired_count" -eq 0 ]; then
+if [ "$rewritable" -gt 0 ] || { [ "$retired_count" -eq 0 ] && [ "$limits_count" -eq 0 ]; }; then
 	_log "✓ migrated $rewritable hook ref(s) to $LAUNCHER_DIR (backup: $bak)"
 	_log "  these are now version-agnostic — a cache bump + GC can no longer dangle them"
 fi
 [ "$retired_count" -eq 0 ] || _log "✓ removed $retired_count ref(s) to retired hooks (backup: $bak)"
+[ "$limits_count" -eq 0 ] || _log "✓ set the limits of $limits_count registration(s) (backup: $bak)"
 exit 0

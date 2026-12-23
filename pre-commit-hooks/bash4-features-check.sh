@@ -28,7 +28,7 @@ _CCS="$(dirname "$0")/../_lib/canonical-consumer-skip.sh"
 # Added AND modified .sh files (#2645 — was --diff-filter=A). The old
 # added-only grandfathering meant a bash-4 feature could be EDITED INTO a
 # tracked file forever unchecked; the anchor regression class (#2644's
-# `a788b2f`, the CR-autofix mapfile in phase1-launcher) enters exactly that
+# `a788b2f`, a CR-autofix mapfile in a hook) enters exactly that
 # way. No flag day: with comment-line stripping hoisted into the SSOT
 # detector (see _lib/bash4-features-check.sh), a full-tree audit of all 226
 # tracked *.sh flags only the exempt detector lib itself. `-z` emits

@@ -37,8 +37,8 @@ set -euo pipefail
 #
 # (#2645 item 4) The whole suite twice: under bash 3.2, which stock macOS
 # runs, and under a modern bash. The two runs prove different things
-# (AGENTS.md), so the push gate's baseline arm counts only when both passed
-# (_lib/bats-baseline.sh); each row records the bash it ran under. The old
+# (AGENTS.md), so the gates count a baseline only when both passed
+# (_lib/test-pass.sh); each row records the bash it ran under. The old
 # command passed `--full`, a flag scripts/test.sh does not have: it would have
 # failed at once, every week, had the job ever been installed.
 #

@@ -8,17 +8,16 @@
 # WHERE. `<toplevel>/.git/hooks` is wrong twice. In a linked worktree `.git`
 # is a FILE and git reads hooks from the common dir, and core.hooksPath moves
 # them anywhere. `git rev-parse --git-path hooks` answers both, relative to
-# the -C dir when the answer is not absolute. scripts/meta-bootstrap.sh,
-# scripts/install-plugin-git-hooks.sh and scripts/ship-pr-cycle.sh
-# (install-hook) each spelled that out; this is the one copy.
+# the -C dir when the answer is not absolute. scripts/meta-bootstrap.sh and
+# scripts/install-plugin-git-hooks.sh each spelled that out; this is the one
+# copy.
 #
 # WHETHER. --git-path hooks also returns a GLOBAL or SYSTEM core.hooksPath,
 # a dir every repository on the machine uses. The wrappers those installers
 # write run a script from whichever repository git is working in
-# (post-merge: hooks/post-merge-release-fire.sh; post-commit:
-# .claude/hooks/post-commit-ship-cycle.sh). Written into a shared dir, the
-# wrapper replaces that dir's own hook, and `git pull` or `git commit` in
-# ANY repository that ships an executable at that path runs it. So a hooks
+# (post-merge: hooks/post-merge-release-fire.sh). Written into a shared dir,
+# the wrapper replaces that dir's own hook, and `git pull` in ANY repository
+# that ships an executable at that path runs it. So a hooks
 # dir outside this repository gets its own return code, and callers refuse.
 #
 # "Inside this repository" means under its git common dir (.git/hooks, which

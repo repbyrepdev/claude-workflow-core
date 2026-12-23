@@ -16,9 +16,14 @@ set -u
 # Public API:
 #   $EVENT_FRONTMATTER_VALID_EVENTS  — pipe-separated regex alternation
 #   event_frontmatter_skip_basename <basename>  — exit 0 if hook is a helper
-#   event_frontmatter_parse <hook_path>  — emit 4 lines: event\nmatcher\n
-#       auto_register\nenforcement (raw; empty when absent — #2547)
+#   event_frontmatter_parse <hook_path>  — emit 6 lines: event\nmatcher\n
+#       auto_register\nenforcement\ntimeout\non_failure (the last three raw;
+#       empty when absent — #2547, #2720)
 #   event_frontmatter_event_valid <event>  — exit 0 if event in valid set
+#   event_frontmatter_timeout_valid <value>  — exit 0 if a number of seconds
+#       a hook may ask for (1 to 600)
+#   event_frontmatter_on_failure_valid <value> <event>  — exit 0 if `block`,
+#       and the event's hooks can block when they fail
 #   event_frontmatter_scan_window  — number of header lines to scan (30)
 #   event_frontmatter_enforcement_required <event>  — exit 0 if the event's
 #       hooks must classify ($EVENT_FRONTMATTER_ENFORCEMENT_REQUIRED_EVENTS)
@@ -40,6 +45,10 @@ set -u
 # SubagentStop (#2717): a subagent finished; its last message is in the input.
 EVENT_FRONTMATTER_VALID_EVENTS="PreToolUse|PostToolUse|PostToolUseFailure|SessionStart|PreCompact|Stop|SubagentStop|UserPromptSubmit"
 
+# (#2720) Seconds a hook may take when its header has no `# timeout:` line.
+# shellcheck disable=SC2034  # read by _lib/hook-limits.sh
+EVENT_FRONTMATTER_DEFAULT_TIMEOUT=30
+
 # Frontmatter scan window — lines from the top of each hook file.
 event_frontmatter_scan_window() { printf '30'; }
 
@@ -53,12 +62,13 @@ event_frontmatter_skip_basename() {
 	esac
 }
 
-# Parse frontmatter from a hook file's first $window lines. Emits FOUR lines
-# (one per field) to stdout: event\nmatcher\nauto_register\nenforcement.
-# Empty event = no frontmatter / treat as helper. The enforcement field is
-# the RAW first word after `# enforcement:` (empty when absent) — judged by
-# event_frontmatter_enforcement_valid, mirroring the event/matcher split
-# (#2547 phase1 r3). Consumers read via:
+# Parse frontmatter from a hook file's first $window lines. Emits SIX lines
+# (one per field) to stdout: event, matcher, auto_register, enforcement,
+# timeout, on_failure. Empty event = no frontmatter / treat as helper. The
+# last three are the RAW first word after their directive (empty when absent),
+# each judged by its own event_frontmatter_*_valid, mirroring the event/matcher
+# split (#2547 phase1 r3). A new field goes LAST: consumers read by position,
+# via:
 #
 #   _parsed=()
 #   while IFS= read -r _line; do _parsed+=("$_line"); done < <(event_frontmatter_parse "$hook")
@@ -66,9 +76,9 @@ event_frontmatter_skip_basename() {
 #
 # Why one-per-line not TSV: bash `read -r e m a` with IFS=$'\t' COLLAPSES
 # leading empty fields (e.g. tab-tab-true is read as e=true / m="" / a="").
-# One line per field preserves empties at the cost of a 4-element array.
+# One line per field preserves empties at the cost of a 6-element array.
 event_frontmatter_parse() {
-	local hook="$1" event="" matcher="" auto_register="true" enforcement=""
+	local hook="$1" event="" matcher="" auto_register="true" enforcement="" timeout="" on_failure=""
 	# Fail-closed: capture `head`'s output + rc explicitly before parsing.
 	# Prior form `done < <(head ... "$hook")` had two problems: (a) the
 	# preflight `[ -f ] && [ -r ]` check has a TOCTOU race with `head` —
@@ -120,9 +130,19 @@ event_frontmatter_parse() {
 			val="${val%%[[:space:]]*}"           # first word; the — reason is prose
 			enforcement="$val"
 			;;
+		"# timeout:"* | "# on-failure:"*)
+			val="${line#*:}"
+			val="${val#"${val%%[![:space:]]*}"}" # ltrim
+			val="${val%%[[:space:]]*}"           # first word, as above
+			val="${val:-(nothing)}"              # or it would read as absent
+			case "$line" in
+			"# timeout:"*) timeout="$val" ;;
+			*) on_failure="$val" ;;
+			esac
+			;;
 		esac
 	done <<<"$_header"
-	printf '%s\n%s\n%s\n%s\n' "$event" "$matcher" "$auto_register" "$enforcement"
+	printf '%s\n' "$event" "$matcher" "$auto_register" "$enforcement" "$timeout" "$on_failure"
 }
 
 # Validate event is one of the known values. Returns 0 if valid, 1 if not.
@@ -131,6 +151,23 @@ event_frontmatter_parse() {
 event_frontmatter_event_valid() {
 	local event="$1"
 	[[ "|$EVENT_FRONTMATTER_VALID_EVENTS|" == *"|$event|"* ]]
+}
+
+# (#2720) `# timeout:` is whole seconds, no more than Claude Code's own default
+# of 600: a hook holds up the call, the prompt or the end of the turn.
+event_frontmatter_timeout_valid() {
+	case "$1" in
+	"" | 0* | *[!0-9]* | ????*) return 1 ;;
+	esac
+	[ "$1" -le 600 ]
+}
+
+# (#2720) `# on-failure:` knows one word. Without the line a hook that crashes or
+# runs out of time lets the call through. After Stop and SubagentStop there is
+# nothing to block, and Claude Code ignores the setting there.
+event_frontmatter_on_failure_valid() {
+	[ "$1" = "block" ] || return 1
+	case "$2" in Stop | SubagentStop) return 1 ;; esac
 }
 
 # #2547: events whose hooks must carry the enforce-vs-inform

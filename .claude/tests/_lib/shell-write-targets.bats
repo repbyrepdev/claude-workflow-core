@@ -379,6 +379,10 @@ b"' 'git | -C | <DYN> | log | a<NL>b' || return 1
 	_runs 'gtimeout 5 git push' 'gtimeout | 5 | git | push' || return 1
 	_runs 'caffeinate -i git push' 'caffeinate | -i | git | push' || return 1
 	_runs 'noglob git push' 'noglob | git | push' || return 1
+	_runs 'time -p git push' 'time | -p | git | push' || return 1
+	_runs 'time -p { /x/git a; }; git b' $'time | -p | { | /x/git | a\ngit | b' || return 1
+	_runs '/usr/bin/time -l git push' '/usr/bin/time | -l | git | push' || return 1
+	_runs 'builtin command git push' 'builtin | command | git | push' || return 1
 	_runs '(git a); { git b; }; ! git c' $'git | a\n{ | git | b\n! | git | c' || return 1
 	_runs 'x=$(git a) git b "$(git c d)" e' $'git | a\ngit | c | d\nx=<DYN> | git | b | <DYN> | e' || return 1
 	_runs "bash -c 'git a; sh -c \"git b\"'" $'git | a\ngit | b' || return 1
@@ -388,6 +392,8 @@ b"' 'git | -C | <DYN> | log | a<NL>b' || return 1
 @test "shell_runs: the name as an argument, in quotes, in a comment or in a heredoc is no run" {
 	_runs 'echo git push' '' || return 1
 	_runs "echo 'x; git push'" '' || return 1
+	_runs 'echo time -p git push' '' || return 1
+	_runs '{ -p git push; }' '' || return 1
 	_runs 'ls # git push' '' || return 1
 	_runs $'cat <<EOF\ngit push\nEOF' '' || return 1
 	_runs 'git log > git' 'git | log'

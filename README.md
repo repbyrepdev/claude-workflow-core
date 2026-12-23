@@ -48,6 +48,20 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 
 All hooks use `git rev-parse --show-toplevel || pwd` so they work in any cwd.
 
+### What a hook's header sets
+
+The installers read these lines from the first 30 of a hook, and
+`install-hook-launchers.sh --check` names each registration that differs.
+
+| Line | Meaning |
+| --- | --- |
+| `# event: PreToolUse` | when it runs; without it the file is no hook |
+| `# matcher: Bash` | for which tools (optional) |
+| `# auto-register: false` | installed by hand only |
+| `# enforcement: enforce` or `inform` | whether an after-the-fact hook blocks or advises |
+| `# timeout: 120` | seconds it may take, up to 600; 30 without the line |
+| `# on-failure: block` | a crash or a timeout stops the call; without the line, or in Claude Code before 2.1.295, the call goes ahead unchecked |
+
 ## From a finished branch to its merge (#2716)
 
 1. The `git-commit` skill commits, with the lint and the tests of the changed
@@ -271,7 +285,7 @@ The plugin self-verifies through three layers:
 | **Content drift** | `scripts/hash-drift.sh --verify` | Consumer `.claude/hooks/*.sh` + `.claude/_lib/*.sh` match the plugin's `.source-hashes.json` |
 | **Claim drift** | `pre-commit-hooks/check-ssot-drift.sh` (active via `.claude/ssot-checks.yml`) | Numeric / list claims in prose match their SSOT file |
 
-The `.bats` suite is the primary behavioral verification — run `scripts/test-touched.sh` for the iteration loop, `scripts/test.sh` for the full pass. (No hardcoded file count: it would drift every time a test is added.)
+The `.bats` suite is the primary behavioral verification — run `scripts/test-touched.sh` for the iteration loop, `scripts/test.sh` for the full pass. A test may take 300 seconds (`TEST_TIME_LIMIT`); one that hangs fails there, and the rest still run. (No hardcoded file count: it would drift every time a test is added.)
 
 There are 4 required status checks, declared with their names in `.github/required-checks-list.yml` (SSOT) and count-validated by the `required-checks-count` drift check above.
 

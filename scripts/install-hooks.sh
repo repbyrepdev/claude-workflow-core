@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: a maintainer, by hand, once in each clone of this repository
 # v0.9.1 (#47): install-hooks — wire pre-commit + git pre-push gates for
 # the plugin repo itself so plugin's own pushes go through the same gates
 # consumer repos do.
@@ -110,12 +111,7 @@ fi
 # wrapper survives `mv repo` AND git-worktree moves (per Phase 1 r1
 # code-reviewer finding on absolute-path coupling regression).
 #
-# Wrapper (not symlink) because the gate uses `dirname "$0"` and its
-# helper list-phase1-agents.sh uses `${BASH_SOURCE[0]}` to locate _lib.
-# Under a symlink, both resolve to .git/hooks/, so the `dirname/../_lib`
-# lookup tries .git/_lib (doesn't exist) instead of the real plugin's
-# hooks/../_lib. macOS readlink lacks -f → can't portably canonicalize
-# inside the gate. Wrapper sidesteps this by invoking via the real path.
+# Wrapper (not symlink): a symlink holds the path of one checkout.
 GATE_SRC="hooks/pre-push-pipeline-gate.sh"
 GATE_DST="$HOOKS_DIR/pre-push"
 
@@ -189,8 +185,8 @@ fi
 
 # --- 3. exec-bit self-heal on all hook directories ---------------------
 # v0.27.0 #173 Layer 5: re-assert chmod +x on every *.sh under hooks/ AND
-# .claude/hooks/. The 2026-05-28 session bug was phase1-directive-
-# pending-guard.sh in .claude/hooks/ losing its +x bit (cause unknown —
+# .claude/hooks/. The 2026-05-28 session bug was a hook
+# in .claude/hooks/ losing its +x bit (cause unknown —
 # possibly a stale file-mode entry from a worktree migration). Both
 # directories are scanned so the self-heal covers the directory the bug
 # actually struck (comment-analyzer Phase 1 r1 caught the mismatch

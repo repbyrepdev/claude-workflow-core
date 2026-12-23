@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 # event: PreCompact
-# Strict mode + per-call defense. PreCompact is non-blocking advisory — same
-# contract as renovate-post-merge-deploy.sh. We previously used `set -u` only
+# Strict mode + per-call defense. PreCompact is non-blocking advisory: this hook
+# always exits 0. We previously used `set -u` only
 # because grep-no-match / jq-parse-failure / transient stat failures would
 # otherwise abort the snapshot mid-way. Now risky calls are individually
 # defended where pipefail propagation matters (git pipe wrapped with `|| true`,
@@ -132,8 +132,7 @@ if [ -d "$LOGS_DIR" ]; then
 		# fails for ANY reason (ARCHIVE_DIR on a different mount/permission
 		# than the log, concurrent cleanup, EXDEV, etc.) — otherwise the
 		# pre-trim lines are silently lost with no record the archive was
-		# skipped. Mirrors the observable-audit-gap pattern this same PR
-		# applied to scripts/cr/auto-triage.sh. Non-blocking: trim proceeds.
+		# skipped. Non-blocking: trim proceeds.
 		if ! cp "$_logf" "$ARCHIVE_DIR/$(basename "$_logf" .jsonl)-pretrim-${ts}.jsonl" 2>/dev/null; then
 			echo "pre-compact-flush: WARN: pre-trim archive of $_logf failed — trimming to last $MAX_LOG_LINES lines anyway; older lines will not be archived." >&2
 		fi

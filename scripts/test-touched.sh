@@ -1,5 +1,4 @@
 #!/bin/bash
-# bats-required: 0  # Iteration-loop wrapper for bats — calls scripts/test.sh.
 set -euo pipefail
 # v4.24-O (#601) — scoped bats runner for the iteration loop.
 #
@@ -28,23 +27,27 @@ set -euo pipefail
 #
 # When to use this vs full `scripts/test.sh`:
 #   - Iteration loop, between edits → test-touched.sh (fast)
-#   - Before commit → bats-gate / lint-gate already re-validate as needed
-#   - Before push → full `scripts/test.sh` at least once (weekly baseline
-#     cron handles the stale-hash case automatically)
-#
-# Safety note: bats tests in this repo use mktemp -d isolation + setup/
-# teardown — cross-test coupling is minimal. A theoretical regression via
-# shared fixture gets caught at pre-push full-suite anyway.
+#   - Before commit and before push → nothing more: both gates ask for a pass
+#     of each changed script, and the commit gate runs what has none
+#   - The full suite → the weekly baseline run, which also covers what this
+#     cannot see: a suite that only uses a changed script and does not name it
 
-REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# TEST_REPO_ROOT names another repository to do this for, as in scripts/test.sh:
+# empty, it is refused there and here. Its own scripts/test.sh runs the suites.
+REPO_ROOT=${TEST_REPO_ROOT-$(cd "$(dirname "$0")/.." && pwd)}
+if [ ! -d "$REPO_ROOT" ]; then
+	echo "test-touched: TEST_REPO_ROOT='$REPO_ROOT' is not a directory" >&2
+	exit 2
+fi
 cd "$REPO_ROOT" || exit 2
+REPO_ROOT=$PWD # from here a relative path would name another folder
+[ -z "${TEST_REPO_ROOT+x}" ] || export TEST_REPO_ROOT=$PWD
 
 BASE="${BASE:-}"
 # Initialised here, NOT read as `${LIST_ONLY:-0}` at the use site: an exported
 # LIST_ONLY=1 anywhere upstream would otherwise turn this runner into a lister
 # that prints paths and exits 0 having run nothing, while callers that treat
-# exit 0 as "scoped tests passed" (scripts/cr/autofix-cycle.sh's post-pull
-# re-test gate, hooks/phase1-launcher.sh) stayed satisfied. A flag is not
+# exit 0 as "scoped tests passed" stayed satisfied. A flag is not
 # ambient state. The suite covering this had to `env -u LIST_ONLY` around every
 # invocation, which was the smell.
 LIST_ONLY=0
@@ -137,66 +140,61 @@ fi
 TOUCHED_SH=$(printf '%s\n' "$TOUCHED_RAW" | grep -E '\.sh$' || true)
 TOUCHED_BATS=$(printf '%s\n' "$TOUCHED_RAW" | grep -E '\.bats$' || true)
 
-# For each touched .sh, find a .bats whose `# covers:` header lists it.
+# The suites whose first `# covers:` line names a touched script, or whose first
+# `# audits:` line has a pattern that matches one. (#2572) `# audits:` lists the
+# SUBJECTS of a repo-wide meta-lint: it must run again when one of them changes,
+# but it proves nothing about what they do, so it earns no coverage anywhere.
+#
+# Every header is read once, before any script is looked at (#2720). Reading
+# them again for each script took 90 seconds on a branch with 117 scripts.
 MATCHED_BATS=""
 if [ -n "$TOUCHED_SH" ]; then
-	while IFS= read -r sh; do
-		[ -z "$sh" ] && continue
-		# Scan all .bats headers for this path. grep -l gives files whose
-		# first matching `covers:` line contains $sh — works because covers
-		# paths are space-separated on one line.
-		while IFS= read -r -d '' b; do
-			# `|| true` on these greps conflated "no header" (rc 1, the normal
-			# case) with "could not read the file" (rc>1) — and an unreadable
-			# suite silently stops routing, which is the same silent drop the
-			# audits: header exists to prevent. Read the file once and check.
-			if [ ! -r "$b" ]; then
-				echo "test-touched: WARNING: cannot read $b — it will not route" >&2
-				continue
-			fi
-			hdr=$(grep -m1 -E '^#[[:space:]]*covers:' "$b" 2>/dev/null | sed -E 's/^#[[:space:]]*covers:[[:space:]]*//' || true)
-			# (#2572) `# audits:` — a repo-wide meta-lint's SUBJECTS. It
-			# routes exactly like covers: here (the audit must re-run when
-			# something it polices changes) but grants NO behavioural
-			# coverage credit, which is the whole point: an audit that
-			# claims covers: on 40 hooks it never executes makes the
-			# coverage report and the mirror-drift gate both lie.
-			aud=$(grep -m1 -E '^#[[:space:]]*audits:' "$b" 2>/dev/null | sed -E 's/^#[[:space:]]*audits:[[:space:]]*//' || true)
-			# `set -f` for the split: without it the shell PATHNAME-expands
-			# the header before `case` ever sees a pattern, so `hooks/*.sh`
-			# becomes 87 literal filenames — and a touched-but-DELETED subject
-			# (still listed by `git diff --name-only`) matches none of them and
-			# silently stops routing to its auditor. That silent drop is the
-			# exact failure `audits:` was added to prevent.
-			set -f
+	SUITES=()
+	while IFS= read -r -d '' b; do
+		# A suite that cannot be read would drop out without a word.
+		if [ -r "$b" ]; then
+			SUITES+=("$b")
+		else
+			echo "test-touched: WARNING: cannot read $b — it will not route" >&2
+		fi
+	done < <(find .claude/tests -name '*.bats' -print0 2>/dev/null)
+	# One line for each header: its kind, the suite, what it names.
+	HEADERS=""
+	if [ "${#SUITES[@]}" -gt 0 ]; then
+		HEADERS=$(LC_ALL=C awk '
+			FNR == 1 { covers = audits = 0 }
+			!covers && /^#[[:space:]]*covers:/ { covers = 1; kind = "covers" }
+			!audits && /^#[[:space:]]*audits:/ { audits = 1; kind = "audits" }
+			kind != "" {
+				names = $0
+				sub(/^#[[:space:]]*(covers|audits):[[:space:]]*/, "", names)
+				print kind "\t" FILENAME "\t" names
+				kind = ""
+			}
+		' "${SUITES[@]}")
+	fi
+	# No pathname expansion of the patterns: a script that was deleted is still
+	# in the list, and the files on disk would not match it.
+	set -f
+	while IFS=$'\t' read -r kind b names; do
+		while IFS= read -r sh; do
 			matched=""
-			# `covers:` is an exact path in every other consumer (test.sh
-			# --coverage, bats-gate.sh, the drift gate). Glob-matching it only
-			# here would let an entry route without earning coverage credit or
-			# satisfying the commit gate — a partial behaviour nothing rejects.
-			for p in $hdr; do
-				if [ "$sh" = "$p" ]; then
-					matched=1
-					break
+			for name in $names; do
+				# `covers:` is an exact path for every reader of it.
+				if [ "$kind" = covers ]; then
+					[ "$sh" != "$name" ] || matched=1
+				else
+					# shellcheck disable=SC2254 # $name is a pattern on purpose
+					case "$sh" in $name) matched=1 ;; esac
 				fi
 			done
-			if [ -z "$matched" ]; then
-				for p in $aud; do
-					# shellcheck disable=SC2254 # $p is an intentional pattern
-					case "$sh" in
-					$p)
-						matched=1
-						break
-						;;
-					esac
-				done
-			fi
-			set +f
 			if [ -n "$matched" ]; then
-				MATCHED_BATS="${MATCHED_BATS}${b}"$'\n'
+				MATCHED_BATS="$MATCHED_BATS$b"$'\n'
+				break
 			fi
-		done < <(find .claude/tests -name '*.bats' -print0 2>/dev/null)
-	done <<<"$TOUCHED_SH"
+		done <<<"$TOUCHED_SH"
+	done <<<"$HEADERS"
+	set +f
 fi
 
 # Union matched + directly touched, unique. Filter to existing files only —
@@ -244,7 +242,8 @@ while IFS= read -r target; do
 	[ -z "$target" ] && continue
 	echo "" >&2
 	echo "--- bats: $target ---" >&2
-	if ! scripts/test.sh ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "$target"; then
+	# What reads stdin there must not take the rest of this list.
+	if ! scripts/test.sh ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "$target" </dev/null; then
 		fails=$((fails + 1))
 	fi
 done <<<"$TEST_TARGETS"

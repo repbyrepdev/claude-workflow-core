@@ -64,7 +64,7 @@ set -u
 #
 # What counts as a write: > >> >| <> &> &>> >& N>... (with a file, not an fd
 # number), zsh's >! >>! >>| &>|, every operand of a `tee` in command position
-# (also after sudo/env/command/exec/nohup/nice/stdbuf/timeout/xargs), and
+# (also after sudo/env/command/builtin/exec/nohup/nice/time/stdbuf/timeout/xargs), and
 # `dd of=`. NOT parsed: cp, mv, install, ln, `sed -i`, and writes inside a
 # script or function this lexer cannot see; nor a heredoc that reaches a
 # shell through a ( ) or { } group. Inside `[[ ]]`, across && || and
@@ -412,8 +412,8 @@ function is_reserved(w) {
 		w == "while" || w == "until" || w == "{" || w == "!" || w == "time" || w == "[[")
 }
 function is_wrapper(b) {
-	return (b == "sudo" || b == "doas" || b == "env" || b == "command" || b == "exec" || \
-		b == "nohup" || b == "nice" || b == "ionice" || b == "stdbuf" || b == "timeout" || b == "xargs" || \
+	return (b == "sudo" || b == "doas" || b == "env" || b == "command" || b == "builtin" || b == "exec" || \
+		b == "nohup" || b == "nice" || b == "ionice" || b == "time" || b == "stdbuf" || b == "timeout" || b == "xargs" || \
 		b == "gtimeout" || b == "caffeinate" || b == "noglob")
 }
 function is_shell(b) {
@@ -443,7 +443,7 @@ function flush_run(   i, w) {
 function cmdreset() {
 	expect = ""; cmdpos = 1; in_tee = 0; in_dd = 0; in_cd = 0; past_ddash = 0; wrapped = 0; in_test = 0
 	in_shell = 0; shell_optarg = 0; want_code = 0; code_seen = 0; in_eval = 0; evn[sp] = 0
-	is_shcmd = 0; sh_script = 0; sh_s = 0; sh_endopt = 0
+	is_shcmd = 0; sh_script = 0; sh_s = 0; sh_endopt = 0; timed = 0
 	hit[sp] = 0; rwn[sp] = 0
 }
 function cmdsave() {
@@ -588,7 +588,9 @@ END {
 			if (first) { v = wv; gsub(/\n/, "\036", v); gsub(/\034/, "*", v); print "A\t" v }
 			continue
 		}
-		if (cmdpos && is_reserved(wv)) { if (wv == "[[") in_test = 1; continue }
+		if (cmdpos && is_reserved(wv)) { if (wv == "[[") in_test = 1; timed = (wv == "time"); continue }
+		# The options of the reserved word: `time -p cmd`.
+		if (cmdpos && timed && wv ~ /^-/) continue
 		if (wv == "]]") { in_test = 0; continue }
 		atcmd = cmdpos; cmdpos = 0
 		# A shell running a string or reading a heredoc runs CODE: `bash -c`,

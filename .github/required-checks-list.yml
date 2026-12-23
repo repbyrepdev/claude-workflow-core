@@ -13,6 +13,11 @@
 #                  is null.
 #   notes:         string  — free-form one-line description of what the
 #                  check does (multi-line via YAML | block when needed).
+#   enforced:      bool, optional — false: wanted, but GitHub must not
+#                  require it yet, for example because it cannot run.
+#
+# GitHub does not read this file. scripts/apply-branch-protection.sh applies
+# it, and .github/workflows/settings-check.yml compares the two every week.
 #
 # advisory[]: same schema; these checks run locally / informationally but
 #   are NOT yet in branch protection's required list. Promote to required[]

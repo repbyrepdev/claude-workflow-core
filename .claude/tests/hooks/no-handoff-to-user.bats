@@ -27,9 +27,7 @@ _write_transcript() {
 	: >"$TRANSCRIPT"
 	local m
 	for m in "$@"; do
-		jq -nc --arg t "$m" \
-			'{type:"assistant",message:{content:[{type:"text",text:$t}]}}' \
-			>>"$TRANSCRIPT"
+		printf '%s' "$m" | jq -Rsc '{type:"assistant",message:{content:[{type:"text",text:.}]}}' >>"$TRANSCRIPT"
 	done
 }
 
@@ -68,6 +66,16 @@ _run() {
 	run _run "$TRANSCRIPT"
 	[ "$status" -eq 0 ]
 	[[ $output == *additionalContext* ]] || return 1
+	[[ $output == *"hand-off detected"* ]]
+}
+
+# grep stops reading at its match, and the writer of a pipe then dies of it:
+# under pipefail that read as "no match" (#2720).
+@test "a hand-off at the start of a very long message is found too" {
+	_write_transcript "You need to run npm install.
+$(yes 'and a line that says nothing of the kind' | head -5000)"
+	run _run "$TRANSCRIPT"
+	[ "$status" -eq 0 ]
 	[[ $output == *"hand-off detected"* ]]
 }
 

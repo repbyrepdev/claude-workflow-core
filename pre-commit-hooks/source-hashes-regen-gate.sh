@@ -14,7 +14,6 @@ set -euo pipefail
 #        hooks/*.sh
 #        _lib/*.sh
 #        skills/ship-pr-cycle/{run.sh,SKILL.md}   (#2237, #2717)
-#        .semgrep/*.yml / *.yaml   (#478 — offline Phase-1 ruleset, mirrored verbatim)
 #        + every `hashed: true` path in scripts/bootstrap-manifest.yml
 #          (#223 phase2 — .github process templates, .coderabbit.base.yaml).
 #           Derived from the manifest SSOT so this set
@@ -66,19 +65,19 @@ if ! STAGED_ALL=$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null)
 	exit 2
 fi
 TRACKED_STAGED=$(printf '%s\n' "$STAGED_ALL" |
-	grep -E '^(hooks/[A-Za-z0-9_.-]+\.sh|_lib/[A-Za-z0-9_.-]+\.sh|skills/ship-pr-cycle/(run\.sh|SKILL\.md)|\.semgrep/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.ya?ml)$' || true)
+	grep -E '^(hooks/[A-Za-z0-9_.-]+\.sh|_lib/[A-Za-z0-9_.-]+\.sh|skills/ship-pr-cycle/(run\.sh|SKILL\.md))$' || true)
 
 # Also fire on the byte-SSOT files declared `hashed: true` in the bootstrap
-# manifest (#223 phase2 — CR MAJOR). hash-drift.sh hashes hooks/_lib/.semgrep
+# manifest (#223 phase2 — CR MAJOR). hash-drift.sh hashes hooks/_lib
 # PLUS every manifest `hashed: true` path (.github process templates,
 # .coderabbit.base.yaml). The step-1 regex above only
-# covered hooks/_lib/.semgrep, so staging ONLY a hashed .github file (no
+# covered hooks/_lib, so staging ONLY a hashed .github file (no
 # manifest restage) left TRACKED_STAGED empty → exit 0 BEFORE the step-3
 # regenerate-and-diff ran → the manifest went stale silently (consumer
 # hash-drift --verify would then false-flag it as drift). Derive the hashed
 # set from the SAME manifest SSOT hash-drift uses so the two can't diverge.
 # If yq or the manifest is unavailable, fall back to the regex-only set (step 3
-# still guards once entry occurs via a hooks/_lib/.semgrep change).
+# still guards once entry occurs via a hooks/_lib change).
 BOOTSTRAP_MANIFEST="scripts/bootstrap-manifest.yml"
 if command -v yq >/dev/null 2>&1 && [ -f "$BOOTSTRAP_MANIFEST" ]; then
 	HASHED_PATHS=$(yq -r '.files[] | select(.hashed == true) | .path' "$BOOTSTRAP_MANIFEST" 2>/dev/null || true)

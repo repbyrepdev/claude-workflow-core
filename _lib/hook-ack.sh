@@ -173,12 +173,11 @@ hook_ack_append() {
 			return 1
 		fi
 	fi
-	printf '%s\t%s\t%s\t%s\n' "$ts" "$hook" "$reason" "$file" \
-		>>"$sentinel" || {
+	if ! printf '%s\t%s\t%s\t%s\n' "$ts" "$hook" "$reason" "$file" >>"$sentinel"; then
 		echo "hook_ack_append: cannot write sentinel" >&2
 		rmdir "$lockdir" 2>/dev/null || true
 		return 1
-	}
+	fi
 	rmdir "$lockdir" 2>/dev/null || true
 }
 
@@ -231,7 +230,7 @@ hook_ack_diagnostic_write() {
 	# fallback always fires.
 	#
 	# (Not every caller sets pipefail — lint-dispatch.sh, hook-ack-clear.sh,
-	# stale-state-gate.sh, ship-cycle-directives.sh and task-queue.sh all
+	# stale-state-gate.sh and task-queue.sh all
 	# source this under `set -u` alone. The earlier claim that every one did
 	# was wrong and is not what carries the argument.) All
 	# 511 diagnostics on disk at the time of this fix carried a `$$` suffix;

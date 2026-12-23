@@ -27,7 +27,6 @@ area:infrastructure:
           - .coderabbit*.yaml
           - .gitleaks.toml
           - .yamllint.yaml
-          - .semgrep/**
           - templates/**
           - .gitignore
           - .memory-aliases

@@ -93,7 +93,7 @@ teardown() {
 @test "passes when shadow has NO repo-root canonical (producer-local exemption)" {
 	cd "$TEST_TMP" || return 1
 	# A .claude/scripts file with NO sibling at the repo root — this is the
-	# legitimately-local case (mirrors .claude/review-config.yml having no
+	# legitimately-local case (mirrors .claude/log-retention.yml having no
 	# top-level copy). Must NOT fire even though content is novel.
 	printf '#!/bin/bash\necho local-only\n' >.claude/scripts/local-only.sh
 	git add .claude/scripts/local-only.sh

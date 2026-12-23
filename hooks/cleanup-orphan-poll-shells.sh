@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: consumers that register it in their .claude/settings.json
 # auto-register: false
 # v4.28-W5 #861: kill orphan `until ! pgrep ... ; do sleep` polling shells
 # left over from prior Claude sessions where a `Bash run_in_background:true`
@@ -70,7 +71,7 @@ fi
 # operators can spot env-poisoning attempts or typos. Tests pass 0 explicitly
 # to force-kill any age; non-numeric should reject + default-back.
 _raw_min_age="${ORPHAN_CLEANUP_MIN_AGE_S:-1800}"
-if [[ "$_raw_min_age" =~ ^[0-9]+$ ]]; then
+if [[ $_raw_min_age =~ ^[0-9]+$ ]]; then
 	MIN_AGE_S="$_raw_min_age"
 else
 	echo "cleanup-orphan-poll-shells: WARN: ORPHAN_CLEANUP_MIN_AGE_S='$_raw_min_age' is not a non-negative integer — falling back to 1800s default" >&2
@@ -92,7 +93,7 @@ _etime_to_seconds() {
 	days=0
 	hours=0
 	# Split on `-` for days.
-	if [[ "$et" == *-* ]]; then
+	if [[ $et == *-* ]]; then
 		days=${et%%-*}
 		et=${et#*-}
 	fi
@@ -159,7 +160,7 @@ while IFS= read -r line; do
 	# audit-log truncates cmd_prefix to 200 chars anyway (whitespace fidelity
 	# does not matter for orphan identification or operator triage).
 	read -r pid etime cmd <<<"$line"
-	[ -n "$pid" ] && [ -n "$etime" ] || continue
+	[ -n "$etime" ] || continue # with it, pid is there too
 	age_s=$(_etime_to_seconds "$etime")
 	if [ "$age_s" -lt 0 ]; then
 		# Sentinel from _etime_to_seconds: unparseable etime. WARN +
@@ -194,7 +195,7 @@ while IFS= read -r line; do
 		echo "cleanup-orphan-poll-shells: WARN: ps -p $pid re-verify failed (rc=$ps_recheck_rc) — skipping kill" >&2
 		continue
 	fi
-	if ! printf '%s\n' "$current_cmd" | grep -Eq "$ORPHAN_PATTERN"; then
+	if ! grep -Eq "$ORPHAN_PATTERN" <<<"$current_cmd"; then
 		# Either the PID already exited (ps empty) OR was recycled to
 		# a non-orphan-shape process. Either way: don't kill, don't
 		# audit-row (no kill happened, so no row).

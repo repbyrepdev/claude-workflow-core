@@ -212,8 +212,7 @@ _fixture() {
 	# It was read as `${LIST_ONLY:-0}` with no initialisation, so an exported
 	# LIST_ONLY=1 anywhere upstream turned the runner into a lister: it printed
 	# paths and exited 0 having run nothing, while callers that treat exit 0 as
-	# "scoped tests passed" (scripts/cr/autofix-cycle.sh's post-pull re-test
-	# gate, hooks/phase1-launcher.sh) stayed satisfied. LIST_ONLY is not
+	# "scoped tests passed" stayed satisfied. LIST_ONLY is not
 	# matched by hooks/skip-env-approval-gate.sh's `*_SKIP` pattern either, so
 	# it silently disabled a gate with no operator approval.
 	local w
@@ -268,6 +267,56 @@ _fixture() {
 		return 1
 		;;
 	esac
+}
+
+@test "the first line of each kind counts, for each path on it" {
+	local w
+	w=$(_fixture) || return 1
+	printf '# covers: _lib/some-lib.sh _lib/none.sh\n# covers: hooks/some-hook.sh\n' >"$w/.claude/tests/two-covers.bats"
+	printf '# audits: scripts/*.sh _lib/*.sh\n# audits: hooks/*.sh\n' >"$w/.claude/tests/two-audits.bats"
+	(cd "$w" && git add -A && git commit -q -m suites) || return 1
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = $'.claude/tests/covers-only.bats\n.claude/tests/two-audits.bats\n.claude/tests/two-covers.bats' ]
+	(cd "$w" && git checkout -q -- _lib) || return 1
+	printf 'exit 1\n' >"$w/hooks/some-hook.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/audits-only.bats" ]
+}
+
+@test "a script that was deleted still routes, by a pattern too" {
+	local w
+	w=$(_fixture) || return 1
+	# What the pattern finds on disk is not the deleted one.
+	printf 'exit 0\n' >"$w/hooks/stays.sh"
+	(cd "$w" && git add -A && git commit -q -m stays && git rm -q hooks/some-hook.sh) || return 1
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/audits-only.bats" ]
+}
+
+@test "a suite that cannot be read is named, and the others still route" {
+	local w
+	w=$(_fixture) || return 1
+	ln -s nowhere "$w/.claude/tests/broken.bats"
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "${#lines[@]}" -eq 2 ]
+	[ "${lines[0]}" = "test-touched: WARNING: cannot read .claude/tests/broken.bats — it will not route" ]
+	[ "${lines[1]}" = ".claude/tests/covers-only.bats" ]
+}
+
+@test "without a suite nothing routes, and stdin is left alone" {
+	local w
+	w=$(_fixture) || return 1
+	rm "$w"/.claude/tests/*.bats
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD && cat" <<<"still there"
+	[ "$status" -eq 0 ]
+	[ "$output" = "still there" ]
 }
 
 @test "--help documents every flag the parser accepts" {
@@ -354,14 +403,16 @@ _fixture() {
 	# gpgsign/hooksPath overridden: a developer with commit signing or a
 	# global hooksPath configured would otherwise have this fixture commit
 	# fail or run their hooks, neither of which this test is about.
-	(cd "$w" && git init -q &&
-		git -c core.excludesFile=/dev/null add -A &&
-		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
-			-c core.hooksPath=/dev/null -c core.excludesFile=/dev/null \
-			commit -qm fixture) || {
+	if ! (
+		cd "$w" && git init -q &&
+			git -c core.excludesFile=/dev/null add -A &&
+			git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+				-c core.hooksPath=/dev/null -c core.excludesFile=/dev/null \
+				commit -qm fixture
+	); then
 		echo "could not make the coverage fixture a git repo"
 		return 1
-	}
+	fi
 
 	run env TEST_REPO_ROOT="$w" "$REPO_ROOT/scripts/test.sh" --coverage
 	[ "$status" -eq 0 ] || {

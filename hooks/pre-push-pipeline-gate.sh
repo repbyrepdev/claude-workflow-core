@@ -43,7 +43,7 @@ while [ -L "$_ppg_self" ] && [ "$_ppg_hops" -lt 40 ]; do
 done
 PPG_DIR="$(CDPATH='' cd -- "$(dirname "$_ppg_self")" 2>/dev/null && pwd)" || PPG_DIR=""
 
-for _ppg_lib in branch-review bats-scope bats-baseline semantic-hash; do
+for _ppg_lib in branch-review bats-scope test-pass; do
 	# A library that is missing is reported where its function is needed.
 	# shellcheck source=/dev/null
 	[ ! -r "$PPG_DIR/../_lib/$_ppg_lib.sh" ] || . "$PPG_DIR/../_lib/$_ppg_lib.sh"
@@ -83,36 +83,12 @@ _orphan_hook_advisory() {
 	return 0
 }
 
-# A script's tests count when they passed at the pushed content this recently.
-# The content hash is what ties the pass to the script; the age only bounds
-# how far everything around it can have moved. A day, not the commit gate's
-# hour: CodeRabbit's rounds are hours apart, and nothing in the script has
-# changed in between.
-BATS_PASS_SECONDS=86400
-
-# What the log of scripts/test.sh says of <path> at <hash>: "recent" for a pass
-# since <epoch>, and "red", the suite and its bash for every suite whose LAST
-# run at that content failed, for each major version of bash by itself. An
-# earlier pass does not outweigh that: something the script depends on may have
-# changed in between. A row that names no version ran the current one.
-_test_results() {
-	jq -nRr --arg path "$2" --arg hash "$3" --argjson since "$4" '
-		[inputs | fromjson? | select(type == "object")
-			| select(try (.tested_files | any(.path == $path and .hash == $hash)) catch false)
-			| {suite: (.file // ""), bash: (.shell_major // 5),
-				pass: (.status == "pass"), at: ((.ts // "" | fromdateiso8601?) // 0)}]
-		| group_by([.suite, .bash])[] | max_by(.at)
-		| if .pass | not then "red\t\(.suite)\t\(.bash)"
-		  elif .at > $since then "recent" else empty end
-	' "$1" 2>/dev/null
-}
-
-# The changed scripts in test scope that have no such pass, or whose tests
-# failed last, one per line. rc 1, with the reason on stderr, when that cannot
-# be told.
+# The scripts in test scope whose code changed and whose tests have not passed at
+# the pushed content (_lib/test-pass.sh), one per line. rc 1, with the reason on stderr,
+# when that cannot be told.
 _untested_scripts() {
 	local base="$1" sha="$2" log="$REPO_ROOT/.claude/logs/bats-run.jsonl"
-	local changed="" path="" hash="" now="" plugin="" word="" suite="" major="" recent="" red=""
+	local changed="" path="" plugin="" suites="" suite="" major="" red=""
 	# An empty scope reads as "nothing to check", which would pass every push.
 	if ! _have bats_in_scope; then
 		echo "  _lib/bats-scope.sh did not load, so which scripts need tests is unknown. Fix the plugin install." >&2
@@ -122,38 +98,22 @@ _untested_scripts() {
 		echo "  BATS_SCOPE_DIRS names no directory that exists here ('${BATS_SCOPE_DIRS-<unset>}'), so no script would be checked." >&2
 		return 1
 	fi
-	# The log holds semantic hashes. A plain one would match none of its rows.
-	if ! _have compute_semantic_hash_blob; then
-		echo "  _lib/semantic-hash.sh did not load, so no test pass can be looked up. Fix the plugin install." >&2
+	if ! _have test_pass_check; then
+		echo "  _lib/test-pass.sh did not load, so no test pass can be looked up. Fix the plugin install." >&2
 		return 1
 	fi
 	changed=$(branch_review_names "$REPO_ROOT" "$base" "$sha" --diff-filter=d) || return 1
 	plugin=$(branch_review_plugin_root "$REPO_ROOT" "$sha") || plugin=""
-	now=$(date -u +%s)
 	while IFS= read -r path; do
 		case "$path" in *.sh) ;; *) continue ;; esac
-		if ! bats_in_scope "$path" || branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin"; then
+		if ! bats_in_scope "$path" || branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin" ||
+			test_pass_not_needed "$sha" "$path" "$base" || suites=$(test_pass_check "$log" "$sha" "$path"); then
 			continue
 		fi
-		# A script may say that it needs none.
-		grep -qE '^#[[:space:]]*bats-required:[[:space:]]*0\b' < <(git show "$sha:$path" | head -5) && continue
-		hash=$(compute_semantic_hash_blob "$sha:$path") || hash=""
-		recent="" red=""
-		if [ -n "$hash" ] && [ -r "$log" ]; then
-			while IFS=$'\t' read -r word suite major; do
-				if [ "$word" = "recent" ]; then
-					recent=1
-				elif [ "$word" = "red" ] && git cat-file -e "$sha:$suite" 2>/dev/null; then
-					# A suite that is gone cannot pass again, so it does not count.
-					red="$red; failed last: scripts/test.sh --shell $([ "$major" != 3 ] || echo /bin/)bash $suite (bash $major)"
-				fi
-			done < <(_test_results "$log" "$path" "$hash" "$((now - BATS_PASS_SECONDS))")
-			if [ -z "$red" ]; then
-				[ -z "$recent" ] || continue
-				# Or the weekly baseline, under both bash versions (#2645).
-				_have bats_baseline_blesses && bats_baseline_blesses "$log" "$path" "$hash" "$((now - 604800))" && continue
-			fi
-		fi
+		red=""
+		while IFS=$'\t' read -r suite major; do
+			[ -z "$suite" ] || red="$red; failed last: $(test_pass_command "$suite" "$major") (bash $major)"
+		done <<<"$suites"
 		printf '%s%s\n' "$path" "$red"
 	done <<<"$changed"
 }

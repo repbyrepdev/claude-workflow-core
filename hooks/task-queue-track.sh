@@ -53,7 +53,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 PAYLOAD=$(cat 2>/dev/null) || exit 0
 [ -n "$PAYLOAD" ] || exit 0
 
-# Cheap early-exit funnel, following hooks/phase1-post-agent-nudge.sh: pull
+# Cheap early-exit funnel: pull
 # only the three fields this hook uses, and leave on any parse failure.
 # ONE jq, not two. This hook runs on EVERY PostToolUse — the highest-frequency
 # hook in the tree — so a second interpreter start-up here is paid on every

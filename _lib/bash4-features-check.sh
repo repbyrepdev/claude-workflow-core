@@ -19,7 +19,7 @@ set -u
 # (head/sed/grep/awk) — the detectors fail CLOSED, never toward a clean bill
 # they cannot vouch for.
 #
-# Anchor case: CR autofix introduced `mapfile -d ''` into phase1-launcher.sh
+# Anchor case: CR autofix introduced `mapfile -d ''` into a hook in the
 # v4.24-R cycle — silently failed, caused phantom test skips, ~15min debug.
 #
 # Detected features (bash-4+):
@@ -299,8 +299,8 @@ bash4_features_check_content() {
 	# `printf '%s' "$content" | head -1` SIGPIPE'd the printf under the
 	# COMMIT GATE's pipefail once content exceeded the pipe buffer (head
 	# exits after line 1), and the r1 fail-closed branch turned that into
-	# a spurious BLOCK on every large staged file (#2652 dogfood: the
-	# ~120KB prove-yourself run.sh). The write-guard caller runs under
+	# a spurious BLOCK on every large staged file (#2652 dogfood: a
+	# script of 120 KB). The write-guard caller runs under
 	# `set -u` only, so the bug never surfaced there. Expansion cannot
 	# fail and forks nothing — the fail-closed branch it replaces guarded
 	# a tool that no longer exists here.
@@ -330,7 +330,7 @@ bash4_features_check_content() {
 	# (line 1, `#!`) goes too — irrelevant, no detector targets it. Prior to
 	# this hoist only the &>> rule stripped comments, and three shipped files
 	# false-positived on comment PROSE mentioning the very feature their code
-	# avoids (scripts/test.sh, skills/_lib/skill-common.sh, phase1-launcher).
+	# avoids (scripts/test.sh and skills/_lib/skill-common.sh among them).
 	local findings=""
 	# sed failure would empty $body and disable ALL detectors at once —
 	# fail closed instead (#2645 r1 silent-failure).

@@ -245,6 +245,19 @@ state() {
 	[ ! -e "$DIR/request.json" ]
 }
 
+@test "a damaged record is said to be damaged, and no second review is asked for (#2720)" {
+	branch_review_reviewed "$BLOCKER"
+	jq '.findings[0].state = "opened"' "$DIR/record.json" >"$DIR/bad" && mv "$DIR/bad" "$DIR/record.json"
+	seq 1 150 >c.sh
+	branch_review_commit
+	run bash "$RUN" start
+	[ "$status" -eq 2 ]
+	assert_output_contains "record.json is damaged. Run: "
+	assert_output_contains " start --again"
+	[ ! -e "$DIR/request.json" ]
+	[ -e "$DIR/seen.patch" ]
+}
+
 @test "--again forgets the earlier review and has everything read" {
 	branch_review_reviewed "$BLOCKER"
 	run bash "$RUN" start --again

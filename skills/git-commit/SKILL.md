@@ -57,14 +57,13 @@ Same rule as the health-check skill for containers (query every panel's PromQL, 
 
 ```bash
 git commit -m "$(cat <<'EOF'
-feat(v4.23): scaler + diff-hash cache (#547 #553)
+feat(v4.23): retry the upload once (#547)
 
-Prior 5-round fixed Phase 1 was expensive on small diffs. Scaler computes
-tier from LOC + sensitive-path + file-type; cache keys on per-agent diff
-hash so unchanged files skip re-review. Measured 60-70% token reduction.
+One upload in twenty failed on a dropped connection, and the job then waited
+for the next night. A second try after ten seconds got through every time.
 
-Closes #547 #553
-Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
+Closes #547
+Co-Authored-By: Claude Code <noreply@anthropic.com>
 EOF
 )"
 ```

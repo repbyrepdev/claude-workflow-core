@@ -2,6 +2,8 @@
 set -euo pipefail
 # event: PreToolUse
 # matcher: Bash
+# timeout: 120
+# on-failure: block
 # v0.8.3 — refuse `gh pr merge` (including --admin + SKILL_WRAPPER=1 paths)
 # while the target PR has unresolved CodeRabbit review threads, stranded
 # outdated threads, walkthrough Pre-merge failures, or outside-diff-range
@@ -24,9 +26,8 @@ set -euo pipefail
 # also closes its thread. scripts/cr/pr-review.sh lists what is open and the
 # command for each.
 #
-# Bypass: PRE_MERGE_CR_GATE_SKIP=1 in command preamble (audit-logged).
-# Use ONLY when CR-CLI sandbox limitations produce verified false-positive
-# findings that have prove-yourself rejection-with-evidence records.
+# Bypass: PRE_MERGE_CR_GATE_SKIP=1 in command preamble (audit-logged), with
+# the owner's approval, when neither can be done.
 
 HOOK_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 LIB_DENY="${HOOK_DIR}/../_lib/hook-deny.sh"
@@ -131,10 +132,9 @@ GHM_PATTERN="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}gh[[:space:]]+pr[[:space:]]+merge
 # extract different things and a shared sed would couple unrelated contracts).
 _ws_sq="s#.*(bash|sh|zsh|/bin/bash|/bin/sh|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*'([^']*)'.*#\3#p"
 _ws_dq='s#.*(bash|sh|zsh|/bin/bash|/bin/sh|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*"([^"]*)".*#\3#p'
-WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "$_ws_sq" | head -1)
-if [ -z "$WRAPPED_CMD" ]; then
-	WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "$_ws_dq" | head -1)
-fi
+# All of them, a line each, and no `| head -1` (#2720): head stopped the sed of a
+# long command, and pipefail made that a crash of the guard.
+WRAPPED_CMD=$(sed -nE "$_ws_sq" <<<"$CMD" && sed -nE "$_ws_dq" <<<"$CMD")
 _ghm_fires=0
 if grep -qE "$GHM_PATTERN" <<<"$CMD"; then
 	_ghm_fires=1

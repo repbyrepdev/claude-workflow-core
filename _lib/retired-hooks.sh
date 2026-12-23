@@ -42,10 +42,14 @@ set -u
 #                                 A branch has one review now, which the
 #                                 pre-push gate asks for itself
 #                                 (_lib/branch-review.sh)
-#   the rest, from agent-relevant-files.sh on
+#   agent-relevant-files.sh to session-start-stale-marker-sweep.sh
 #                          #2719  the old pipeline's own stages: the free
 #                                 first pass, the panel of agents, their
 #                                 logs, markers and reminders
+#   security-reminder.sh   #2720  the security-guidance plugin registers its
+#                                 own hooks now; this ran it once more before
+#                                 each edit, and Claude Code threw the answer
+#                                 away because it named another event
 #
 # Sourced library — `set -u` only, so the caller's errexit/pipefail stay its own.
 #
@@ -97,5 +101,6 @@ post-commit-ship-cycle.sh
 post-merge-clean-phase1-markers.sh
 review-log.sh
 session-start-stale-marker-sweep.sh
+security-reminder.sh
 EOF
 }

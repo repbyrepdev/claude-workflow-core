@@ -4,7 +4,7 @@ set -euo pipefail
 # applicator + drift detector.
 #
 # Reads `.github/required-checks-list.yml` (the canonical list of required
-# status checks for `main`) and either:
+# status checks for `main`) of the repository it is run in, and either:
 #   - applies the list to GitHub via PUT on the branch-protection API
 #   - prints the planned PUT body (--dry-run)
 #   - detects drift between SSOT and GitHub (--check)
@@ -15,10 +15,17 @@ set -euo pipefail
 # that operators have to remember. This script makes the round-trip
 # mechanical.
 #
+# (#2720) A check that is on the list and not enforced lets a pull request
+# merge while it fails, and nothing says so: `verify` was on the list for six
+# months before anybody saw that GitHub did not require it.
+# .github/workflows/settings-check.yml runs `--check --issue` every week.
+#
 # Usage:
 #   scripts/apply-branch-protection.sh             # apply YAML → GitHub
 #   scripts/apply-branch-protection.sh --dry-run   # print planned PUT body
 #   scripts/apply-branch-protection.sh --check     # exit 1 if drift
+#   scripts/apply-branch-protection.sh --check --issue
+#                                  # and keep one issue open while they differ
 #   scripts/apply-branch-protection.sh --help
 #
 # Exit codes:
@@ -27,19 +34,23 @@ set -euo pipefail
 #   2 — usage error / missing dependency / SSOT parse failure
 #   3 — gh API call failed
 #
-# Requires: yq, jq, gh (authenticated as a user with admin on the repo).
+# Requires: yq, jq, gh. --check needs no more than read access, --issue the
+# right to write issues, and the others a user with admin on the repo.
 
 usage() {
 	cat <<'EOF'
-Usage: scripts/apply-branch-protection.sh [--dry-run|--check|--help]
+Usage: scripts/apply-branch-protection.sh [--dry-run|--check [--issue]|--help]
 
 Applies the required-checks list from `.github/required-checks-list.yml`
-to GitHub branch protection on `main`. Idempotent.
+to GitHub branch protection on `main`. Idempotent. Run it in the repository
+it is about.
 
 Options:
-  --dry-run    Print planned PUT body; do not call GitHub.
-  --check      Compare current branch-protection state against SSOT;
-               exit 1 on drift, 0 on match.
+  --dry-run    Print planned PUT body; change nothing.
+  --check      Compare what GitHub enforces, by branch protection or by a
+               ruleset, against SSOT; exit 1 on drift, 0 on match.
+  --issue      With --check: open an issue on drift, or bring the open one up
+               to date, and close it on a match.
   --help       Show this help.
 
 Exit codes:
@@ -51,6 +62,7 @@ EOF
 }
 
 MODE="apply"
+ISSUE=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -60,6 +72,10 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--check)
 		MODE="check"
+		shift
+		;;
+	--issue)
+		ISSUE=1
 		shift
 		;;
 	-h | --help)
@@ -73,6 +89,10 @@ while [ "$#" -gt 0 ]; do
 		;;
 	esac
 done
+if [ "$ISSUE" -eq 1 ] && [ "$MODE" != "check" ]; then
+	echo "apply-branch-protection: --issue goes with --check" >&2
+	exit 2
+fi
 
 for bin in yq jq gh; do
 	if ! command -v "$bin" >/dev/null 2>&1; then
@@ -81,8 +101,12 @@ for bin in yq jq gh; do
 	fi
 done
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+# gh answers for the repository of the current directory, so the list has to be
+# that one's too. A consumer runs this script from the plugin's own folder.
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
+	echo "apply-branch-protection: ERROR not in a git repository" >&2
+	exit 2
+}
 SSOT="$REPO_ROOT/.github/required-checks-list.yml"
 
 if [ ! -f "$SSOT" ]; then
@@ -90,8 +114,9 @@ if [ ! -f "$SSOT" ]; then
 	exit 2
 fi
 
-# Extract required check names from SSOT. Each entry has `check_name:`.
-REQUIRED_NAMES=$(yq -r '.required[].check_name' "$SSOT") || {
+# Extract required check names from SSOT. Each entry has `check_name:`. One
+# with `enforced: false` is wanted, and cannot be required yet.
+REQUIRED_NAMES=$(yq -r '.required[] | select(.enforced != false) | .check_name' "$SSOT") || {
 	echo "apply-branch-protection: ERROR yq failed to parse $SSOT" >&2
 	exit 2
 }
@@ -110,10 +135,6 @@ REPO=$(gh repo view --json name --jq '.name') || {
 	exit 3
 }
 BRANCH="main"
-
-# Modern GitHub uses `checks[]` (context + app_id), legacy uses
-# `contexts[]`. CHECKS_JSON is built below from the validated/deduped
-# REQUIRED_NAMES list.
 
 # Tempfile cleanup via single trap (avoids leak on signal / future exit
 # paths). All temp files live under $WORK.
@@ -137,12 +158,67 @@ if [ "$(printf '%s\n' "$REQUIRED_NAMES" | awk 'NF>0' | wc -l)" != "$(printf '%s\
 	exit 2
 fi
 REQUIRED_NAMES="$clean_names"
-CHECKS_JSON=$(printf '%s\n' "$REQUIRED_NAMES" | jq -R '{context: ., app_id: -1}' | jq -s '.')
+
+# The issue that stands for the drift. $1: open or close. Its text on stdin.
+ISSUE_TITLE="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+_track() {
+	local n=""
+	n=$(gh issue list --state open --limit 1000 --json number,title </dev/null |
+		jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty') || return 1
+	case "$1:$n" in
+	close:) ;;
+	close:*) gh issue close "$n" --comment "They match again." ;;
+	# no-plan: the parser of CodeRabbit's plans leaves it alone.
+	open:)
+		gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
+		gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		;;
+	open:*) gh issue edit "$n" --body-file - ;;
+	esac
+}
+
+if [ "$MODE" = "check" ]; then
+	# What GitHub enforces: by branch protection, and by every active ruleset.
+	# A read token gets both answers. The settings behind them need an admin.
+	api="repos/$OWNER/$REPO"
+	if ! gh api "$api/branches/$BRANCH" >"$WORK/branch.json" 2>"$current_err" ||
+		! gh api --paginate "$api/rules/branches/$BRANCH?per_page=100" >"$WORK/rules.json" 2>"$current_err" ||
+		! current_names=$(jq -rn --slurpfile branch "$WORK/branch.json" --slurpfile rules "$WORK/rules.json" '
+			[$branch[0].protection.required_status_checks.contexts[],
+			 ($rules[][] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context)]
+			| unique[]' 2>"$current_err"); then
+		echo "apply-branch-protection: ERROR cannot read what GitHub enforces: $(head -c 200 "$current_err")" >&2
+		exit 3
+	fi
+	# Whole lines, as fixed strings.
+	missing=$(grep -vxF -e "$current_names" <<<"$REQUIRED_NAMES" || true)
+	extra=$(grep -vxF -e "$REQUIRED_NAMES" <<<"$current_names" || true)
+	if [ -z "$missing$extra" ]; then
+		echo "apply-branch-protection: ✓ GitHub enforces every check of the list on $OWNER/$REPO:$BRANCH, and no other"
+		if [ "$ISSUE" -eq 1 ] && ! _track close </dev/null; then
+			echo "apply-branch-protection: ERROR could not look for an open issue, or close it" >&2
+			exit 3
+		fi
+		exit 0
+	fi
+	drift="apply-branch-protection: DRIFT on $OWNER/$REPO:$BRANCH"
+	[ -z "$missing" ] || drift="$drift
+  On the list, but GitHub does not require it to pass: ${missing//$'\n'/, }
+    To enforce the list: run claude-workflow-core's scripts/apply-branch-protection.sh in this repository."
+	[ -z "$extra" ] || drift="$drift
+  Required by GitHub, but not on the list: ${extra//$'\n'/, }
+    Add it to .github/required-checks-list.yml, or take it out of GitHub's settings."
+	printf '%s\n' "$drift" >&2
+	if [ "$ISSUE" -eq 1 ] && ! printf '```text\n%s\n```\n' "$drift" | _track open; then
+		echo "apply-branch-protection: ERROR could not write the issue" >&2
+		exit 3
+	fi
+	exit 1
+fi
 
 # Fetch the current branch-protection state once; cope with the "branch
-# not protected" 404 by using a sensible empty default. Both --check and
-# apply modes use this; --check treats 404 as drift (SSOT non-empty vs
-# current empty), apply mode uses defaults to build the initial PUT.
+# not protected" 404 by using a sensible empty default, to build the initial
+# PUT from.
 current_payload=""
 current_rc=0
 current_payload=$(gh api "repos/$OWNER/$REPO/branches/$BRANCH/protection" 2>"$current_err") || current_rc=$?
@@ -155,31 +231,16 @@ if [ "$current_rc" -ne 0 ]; then
 	fi
 fi
 
-if [ "$MODE" = "check" ]; then
-	# Accept both modern (.required_status_checks.checks[].context) and
-	# legacy (.required_status_checks.contexts[]) representations.
-	current_names=$(printf '%s' "$current_payload" | jq -r '((.required_status_checks.checks // []) | map(.context)) + (.required_status_checks.contexts // []) | unique | .[]' | sort)
-	expected_names=$(printf '%s\n' "$REQUIRED_NAMES" | sort)
-	if [ "$current_names" = "$expected_names" ]; then
-		echo "apply-branch-protection: ✓ branch protection on $OWNER/$REPO:$BRANCH matches SSOT"
-		exit 0
-	fi
-	echo "apply-branch-protection: DRIFT — branch protection on $OWNER/$REPO:$BRANCH differs from SSOT" >&2
-	echo "  Expected (SSOT):" >&2
-	while IFS= read -r name; do printf '    - %s\n' "$name" >&2; done <<<"$expected_names"
-	echo "  Current (GitHub):" >&2
-	if [ -z "$current_names" ]; then
-		echo "    (branch not protected OR no required checks set)" >&2
-	else
-		while IFS= read -r name; do printf '    - %s\n' "$name" >&2; done <<<"$current_names"
-	fi
-	echo "  To fix: scripts/apply-branch-protection.sh" >&2
-	exit 1
-fi
+# A check keeps the app that has to report it. A new one takes any (-1): only
+# somebody who saw it run can say which app it is.
+CHECKS_JSON=$(printf '%s\n' "$REQUIRED_NAMES" | jq -Rn --argjson now "$current_payload" '
+	([$now.required_status_checks.checks[]? | {key: .context, value: .app_id}] | from_entries) as $app
+	| [inputs | {context: ., app_id: ($app[.] // -1)}]')
 
 # GitHub's PUT endpoint uses a restricted subset of fields; we explicitly
-# construct each top-level key. Strict_status_checks is preserved.
-STRICT=$(printf '%s' "$current_payload" | jq -r '.required_status_checks.strict // true')
+# construct each top-level key. Strict_status_checks is preserved: `//` would
+# take its `false` for a missing value and turn it on.
+STRICT=$(printf '%s' "$current_payload" | jq -r '.required_status_checks.strict | if . == null then true else . end')
 ENFORCE_ADMINS=$(printf '%s' "$current_payload" | jq -r '.enforce_admins.enabled // false')
 REQUIRED_LINEAR_HISTORY=$(printf '%s' "$current_payload" | jq -r '.required_linear_history.enabled // false')
 ALLOW_FORCE_PUSHES=$(printf '%s' "$current_payload" | jq -r '.allow_force_pushes.enabled // false')

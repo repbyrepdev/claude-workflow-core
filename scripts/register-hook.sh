@@ -14,6 +14,7 @@ set -euo pipefail
 #   # event: <EventName>             — required (first 15 lines of the .sh)
 #   # matcher: <pattern>             — optional (PreToolUse etc.)
 #   # auto-register: true            — optional sentinel for --all-auto
+#   # timeout: / # on-failure:       — optional limits (_lib/hook-limits.sh)
 #
 # Usage:
 #   register-hook.sh <hook-path>...        # register specific hooks
@@ -156,6 +157,15 @@ if ! . "$_RH_LIB"; then
 	echo "register-hook.sh: $_RH_LIB failed to load — reinstall the plugin" >&2
 	exit 2
 fi
+# (#2720) What a hook's header says of its limits. A registration without them
+# would let the call through when the guard needs a second too long.
+_RH_LIMITS="${_RH_LIB%/*}/hook-limits.sh"
+if [ ! -r "$_RH_LIMITS" ]; then
+	echo "register-hook.sh: $_RH_LIMITS is missing — reinstall the plugin" >&2
+	exit 2
+fi
+# shellcheck source=../_lib/hook-limits.sh
+. "$_RH_LIMITS"
 
 # --- Frontmatter parsing ---------------------------------------------
 
@@ -327,7 +337,7 @@ _unregister_one() {
 	# program token (a registration may carry args), then its basename, and
 	# drop every entry whose basename equals the target AND whose path is
 	# PLUGIN-OWNED — one of the three shapes pcr_owned_jq accepts. Basename alone
-	# over-matches: an operator's own ~/my-hooks/review-log.sh would be deleted
+	# over-matches: an operator's own ~/my-hooks/lint-dispatch.sh would be deleted
 	# from the global settings.json by an unregister aimed at ours.
 	local settings_json=$1 base=$2 ldir refs
 	ldir=$(pcr_launcher_dir)
@@ -557,6 +567,14 @@ for hook in "${HOOK_PATHS[@]}"; do
 	_plugin_hook=0
 	_is_plugin_checkout && _plugin_hook=1
 	settings=$(_register_one "$settings" "$event" "$matcher" "$command" "$_plugin_hook")
+	one=$(hook_limits_of "$abs") || exit 2
+	limits=$(jq -nc --arg n "${rel##*/}" --argjson l "$one" '{($n): $l}') || exit 3
+	# (#2720) Old registrations too: their limits date from the day they were made.
+	# Hook by hook: two of them can have one name.
+	settings=$(hook_limits_set "$limits" "$(jq -nc --arg c "$command" '[$c]')" <<<"$settings") || {
+		echo "register-hook.sh: setting the limits of $rel failed — refusing to write $SETTINGS" >&2
+		exit 3
+	}
 done
 
 _write_settings "$settings"

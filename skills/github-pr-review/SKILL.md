@@ -165,7 +165,7 @@ gh pr comment $PR --body "Fixed in $COMMIT. Addresses outside-diff comment on fi
 
 ### 6. Run tests and push
 
-Run the project test suite. All tests must pass before pushing. Push all fixes together to minimize review loops.
+Run the tests of what you changed (`scripts/test-touched.sh`); the push gate asks for a pass of each changed script. Push all fixes together to minimize review loops.
 
 ### 7. Submit review (optional)
 
@@ -240,7 +240,7 @@ When bots (Gemini, Codex, etc.) review every push:
 
 ## Auto-continue
 
-- **After applying all fixes + push** → `run.sh pr wait` of the `ship-pr-cycle` skill, in the background, for the next review. If it approves, GATE: present to user for merge approval.
+- **After applying all fixes + push** → `run.sh pr wait` of the `ship-pr-cycle` skill, in the background, for the next review. If it approves, go on with the `github-pr-merge` skill, whose Step 5 is the user's confirmation.
 - **CR still has open threads after the fix push** → answer the ones that need no change (this costs no review). Fix new real findings in one more commit.
 - **User approves merge** → auto-invoke github-pr-merge skill.
 

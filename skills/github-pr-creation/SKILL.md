@@ -302,7 +302,7 @@ commit, push, and wait again.
 ## Auto-continue
 
 - **After `gh pr create` returns** → step 11: `run.sh pr wait` in the background, then do what it prints. Fix CodeRabbit's real findings in one commit and push once.
-- **All checks green + CR addressed** → GATE: present to user for merge approval. Never self-merge.
+- **All checks green + CR addressed** → the `github-pr-merge` skill. Its Step 5 is the user's confirmation, which only the repository's own rules can waive.
 - **Any check red** → auto-fetch failing run logs via `gh run view --log-failed`, diagnose, fix, new commit, push once.
 - **`run.sh pr wait` ends with exit 4** → GATE: no review will come by itself. Flag it to the user and ask how to proceed.
 

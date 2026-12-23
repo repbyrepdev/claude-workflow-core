@@ -10,21 +10,23 @@ set -euo pipefail
 #   scripts/test.sh --coverage              # summarize .sh vs .bats ratio
 #   scripts/test.sh --no-log                # skip JSONL logging
 #
-# Log schema (one line per file, one run = N lines):
-#   { ts, sha, file, passed, failed, status }
-#     status ∈ { "pass", "fail", "error" }
+# TEST_TIME_LIMIT: the seconds one test may take, 300 unless set.
 #
-# Prerequisites:
-#   v4.23-I blocking enforcement (commit-gate) reads this log to verify
-#   bats ran at HEAD for touched .sh. v4.23-J push-gate check #5 reads
-#   this log to verify bats ran since last push.
+# Log schema (one line per file, one run = N lines):
+#   { ts, sha, file, file_hash, passed, failed, status, tested_files,
+#     baseline, shell, shell_major }
+#     status ∈ { "pass", "fail", "error" }
+#     tested_files: [{path, hash}] of the scripts its `# covers:` line names
+#
+# _lib/test-pass.sh reads it: the commit gate and the push gate ask there
+# whether a script has passed its tests at the content they look at.
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-# TEST_REPO_ROOT overrides REPO_ROOT for the bats regression suite, which
-# exercises --coverage against fixture trees (missing roots, etc.) without
-# recompiling the script. Production callers never set it. Distinguish
-# 'set + empty' (refuse — caller probably had a failed $(mktemp ...) sub)
-# from 'unset' (fall back silently — the production path).
+RUNNER_ROOT=$REPO_ROOT
+# TEST_REPO_ROOT names another repository whose suites to run. A consumer's own
+# scripts/test.sh can run this one that way instead of being a copy of it, and
+# this script's own suite gives it fixture trees. Set but empty is refused: a
+# $(...) of the caller has probably failed. The suites do not inherit it.
 if [ "${TEST_REPO_ROOT+set}" = "set" ]; then
 	if [ -z "$TEST_REPO_ROOT" ]; then
 		echo "ERROR: TEST_REPO_ROOT is set but empty — refusing to silently fall back" >&2
@@ -34,8 +36,8 @@ if [ "${TEST_REPO_ROOT+set}" = "set" ]; then
 		echo "ERROR: TEST_REPO_ROOT='$TEST_REPO_ROOT' is not a directory" >&2
 		exit 2
 	fi
-	echo "NOTE: TEST_REPO_ROOT override active (target=$TEST_REPO_ROOT)" >&2
 	REPO_ROOT="$TEST_REPO_ROOT"
+	unset TEST_REPO_ROOT
 fi
 
 if ! command -v bats >/dev/null 2>&1; then
@@ -153,19 +155,25 @@ done
 # TEST_BASH is honoured from the environment as well as from `--shell`, so it
 # is validated the same way either way: a non-bash there would otherwise sail
 # through as a green run of zero tests.
-SHELL_SHIM_DIR=""
-_cleanup_shell_shim() {
+SHELL_SHIM_DIR="" RUN_DIR="" BATS_GROUP="" WATCH_GROUP=""
+_cleanup() {
 	# `return 0` is load-bearing: an EXIT trap whose last command fails
 	# REPLACES the script's exit status with that failure. Written as
 	# `[ -n "$X" ] && rm -rf "$X"` it turned every clean run into exit 1 —
 	# including `--coverage` and the refusals below, which then reported the
 	# wrong code while printing the right message.
-	if [ -n "$SHELL_SHIM_DIR" ]; then
-		rm -rf "$SHELL_SHIM_DIR"
-	fi
+	local x
+	for x in $WATCH_GROUP $BATS_GROUP; do
+		kill -- "-$x" 2>/dev/null || true
+	done
+	for x in "$SHELL_SHIM_DIR" "$RUN_DIR"; do
+		[ -z "$x" ] || rm -rf "$x"
+	done
 	return 0
 }
-trap _cleanup_shell_shim EXIT
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 if [ -n "${TEST_BASH:-}" ]; then
 	if [ ! -x "$TEST_BASH" ]; then
@@ -354,22 +362,14 @@ _sha256() {
 	# read side (bats-gate) and write side (this) agree on what counts
 	# as "same content". Falls back to byte-exact when shfmt is missing
 	# or the file isn't recognized as shell.
-	# CR PR #803 r2 MAJOR: use script-level $REPO_ROOT (BASH_SOURCE-
-	# derived at line 21) instead of re-deriving via git rev-parse;
-	# that handles installer/non-repo contexts correctly.
-	local repo_root="$REPO_ROOT"
-	# Probe consumer layout first (.claude/_lib/) then plugin layout (_lib/).
-	# Consumers install the helper under .claude/_lib via bootstrap-repo.sh;
-	# the plugin's own repo keeps it at top-level _lib/. Without this fallback
-	# the plugin can't dogfood semantic-hash on its own files — scripts/test.sh
-	# silently writes byte-hash entries that bats-gate (semantic-hash reader)
-	# can't match.
-	local sem_lib=""
-	if [ -r "$repo_root/.claude/_lib/semantic-hash.sh" ]; then
-		sem_lib="$repo_root/.claude/_lib/semantic-hash.sh"
-	elif [ -r "$repo_root/_lib/semantic-hash.sh" ]; then
-		sem_lib="$repo_root/_lib/semantic-hash.sh"
-	fi
+	# Without the library this would write byte hashes, which the gates cannot
+	# match. The one beside this script comes first (#2720): it is of the same
+	# release as the gates, and a repository that only calls this script has no
+	# other. A copy of this script finds it in .claude/_lib/.
+	local dir sem_lib=""
+	for dir in "$RUNNER_ROOT/_lib" "$REPO_ROOT/.claude/_lib"; do
+		if [ -z "$sem_lib" ] && [ -r "$dir/semantic-hash.sh" ]; then sem_lib="$dir/semantic-hash.sh"; fi
+	done
 	if [ -n "$sem_lib" ]; then
 		# shellcheck disable=SC1090  # path resolved at runtime per repo layout
 		. "$sem_lib"
@@ -442,7 +442,7 @@ _tested_files_json() {
 # (#2645 item 4) The bash this run's tests ran under, recorded on every row
 # (shell, shell_major): bats runs under PATH's `bash`, which --shell has
 # pointed at TEST_BASH. The weekly baseline runs twice, under 3.2 and under a
-# modern bash, and _lib/bats-baseline.sh counts it only when both passed.
+# modern bash, and _lib/test-pass.sh counts it only when both passed.
 RUN_SHELL=$(/usr/bin/env bash -c 'echo "${BASH_VERSION:-}"' 2>/dev/null || echo "")
 if [ -n "$SHELL_SHIM_DIR" ]; then
 	RUN_SHELL=$(PATH="$SHELL_SHIM_DIR:$PATH" /usr/bin/env bash -c 'echo "${BASH_VERSION:-}"' 2>/dev/null || echo "")
@@ -470,14 +470,18 @@ log_one() {
 		status="error"
 	fi
 	if [ "$DO_LOG" = "1" ]; then
-		local tested_files
+		local tested_files file_hash name
 		tested_files=$(_tested_files_json "$file")
-		jq -nc --arg ts "$TS" --arg sha "$SHA" --arg file "$file" \
+		# (#2720) A pass says nothing of the suite once that has changed. The
+		# gates look for it under the name that git has for it.
+		file_hash=$(_sha256 "$file")
+		name=$(git -c core.quotePath=false ls-files --full-name -- "$file" 2>/dev/null) || name=""
+		jq -nc --arg ts "$TS" --arg sha "$SHA" --arg file "${name:-$file}" --arg file_hash "$file_hash" \
 			--argjson passed "$passed" --argjson failed "$failed" \
 			--arg status "$status" --argjson tested_files "$tested_files" \
 			--argjson baseline "$BASELINE" \
 			--arg shell "$RUN_SHELL" --argjson shell_major "$RUN_SHELL_MAJOR" \
-			'{ts: $ts, sha: $sha, file: $file, passed: $passed, failed: $failed, status: $status, tested_files: $tested_files, baseline: ($baseline == 1), shell: (if $shell == "" then null else $shell end), shell_major: $shell_major}' \
+			'{ts: $ts, sha: $sha, file: $file, file_hash: (if $file_hash == "" then null else $file_hash end), passed: $passed, failed: $failed, status: $status, tested_files: $tested_files, baseline: ($baseline == 1), shell: (if $shell == "" then null else $shell end), shell_major: $shell_major}' \
 			>>"$LOG_FILE"
 	fi
 }
@@ -502,18 +506,107 @@ TOTAL_FAIL=0
 TOTAL_FILES=0
 FAIL_FILES=0
 
-for f in "${FILES[@]}"; do
-	TOTAL_FILES=$((TOTAL_FILES + 1))
-	rc=0
+# (#2720) A test that hangs fails, and the run goes on. A test prints its result
+# when it ends, so a suite that prints nothing for TEST_TIME_LIMIT seconds hangs.
+# A second process watches for that. It ends the running test, and bats goes on
+# with the next one. If that does not help, or no test is running, it ends the
+# whole suite: a setup_file hangs, or bats waits for a process that a test left
+# behind with its output open.
+#
+# bats has BATS_TEST_TIMEOUT for the first of these. In 1.14, a test that is
+# over at once can make it miss the end of its own countdown, and then the suite
+# lasts for the whole limit.
+TEST_TIME_LIMIT=${TEST_TIME_LIMIT:-300}
+case "$TEST_TIME_LIMIT" in
+0* | *[!0-9]*)
+	echo "error: TEST_TIME_LIMIT is a number of seconds, not '$TEST_TIME_LIMIT'" >&2
+	exit 2
+	;;
+esac
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/test-run.XXXXXX") || exit 2
+
+# The running test of bats' process group: its process, and all below it.
+running_test() {
+	ps -axo pid=,ppid=,pgid=,command= | LC_ALL=C awk -v group="$BATS_GROUP" '
+		{ parent[$1] = $2 }
+		$3 == group && /\/bats-exec-test / { test[$1] = 1 }
+		END {
+			for (p in parent) {
+				top = ""
+				for (q = p; q in parent && q > 1; q = parent[q]) if (q in test) top = q
+				# Its parent runs the suite. A test that is over has none.
+				if (top != "" && parent[top] > 1) print p
+			}
+		}'
+}
+
+watch_bats() {
+	local size last=-1 silent=0 tried=0 running
+	while sleep 1; do
+		# Killed, this script cannot end its tests itself.
+		kill -0 "$$" 2>/dev/null || break
+		size=$(wc -c <"$RUN_DIR/out")
+		if [ "$size" -ne "$last" ]; then
+			last=$size silent=0 tried=0
+			continue
+		fi
+		silent=$((silent + 1))
+		[ "$silent" -ge "$TEST_TIME_LIMIT" ] || continue
+		running=""
+		[ "$tried" -eq 1 ] || running=$(running_test)
+		if [ -z "$running" ]; then
+			: >"$RUN_DIR/ended"
+			break
+		fi
+		echo "# the next test was ended after ${TEST_TIME_LIMIT}s" | tee "$RUN_DIR/late" >>"$RUN_DIR/out"
+		last=$(wc -c <"$RUN_DIR/out") silent=0 tried=1
+		# shellcheck disable=SC2086 # one number per process
+		kill $running || true
+	done
+	kill -- "-$BATS_GROUP" || true
+	sleep 2
+	kill -KILL -- "-$BATS_GROUP"
+}
+
+# Runs bats on the file $1, with its output in $RUN_DIR/out.
+run_bats() {
+	local rc=0
+	rm -f "$RUN_DIR/ended" "$RUN_DIR/late"
+	: >"$RUN_DIR/out"
+	set -m
 	# (#2572) --shell/TEST_BASH: run bats UNDER a chosen bash, via the shim
 	# dir built and VERIFIED above. PATH — not `<shell> <bats-path>` — is what
 	# reaches the test bodies: bats re-execs `bats-exec-test` and friends,
 	# each `#!/usr/bin/env bash`, so only PATH decides what interprets an
-	# assertion. Unset (the normal case) keeps the plain invocation.
-	if [ -n "$SHELL_SHIM_DIR" ]; then
-		out=$(PATH="$SHELL_SHIM_DIR:$PATH" bats --tap "$f" 2>&1) || rc=$?
-	else
-		out=$(bats --tap "$f" 2>&1) || rc=$?
+	# assertion.
+	PATH="${SHELL_SHIM_DIR:+$SHELL_SHIM_DIR:}$PATH" bats --tap "$1" >>"$RUN_DIR/out" 2>&1 </dev/null &
+	BATS_GROUP=$!
+	# 3 and 4: bats' own, in the tests of this script. It waits for them.
+	watch_bats </dev/null >/dev/null 2>&1 3>&- 4>&- &
+	WATCH_GROUP=$!
+	set +m
+	{
+		wait "$BATS_GROUP" || rc=$?
+		if [ -e "$RUN_DIR/ended" ]; then
+			rc=124
+		else
+			kill -- "-$WATCH_GROUP"
+		fi
+		wait "$WATCH_GROUP"
+	} 2>/dev/null
+	BATS_GROUP="" WATCH_GROUP=""
+	[ "$rc" -ne 0 ] || [ ! -e "$RUN_DIR/late" ] || rc=124 # a test can catch the signal, and pass
+	return "$rc"
+}
+
+for f in "${FILES[@]}"; do
+	TOTAL_FILES=$((TOTAL_FILES + 1))
+	rc=0
+	run_bats "$f" || rc=$?
+	out=$(cat "$RUN_DIR/out")
+	if [ -e "$RUN_DIR/ended" ]; then
+		out="# the suite was ended after ${TEST_TIME_LIMIT}s without output: its setup_file hangs, or a process that a test started is still running
+$out"
 	fi
 	passed=$(printf '%s\n' "$out" | grep -cE '^ok ' || true)
 	failed=$(printf '%s\n' "$out" | grep -cE '^not ok ' || true)
@@ -571,22 +664,5 @@ if [ "$FAIL_FILES" -gt 0 ]; then
 	echo "=== FAILURE DETAILS (recap) ==="
 	printf '%s' "${FAIL_DETAILS:-}"
 fi
-
-# v4.28-W3-C: per-run summary log so the operator can `tail -1` to
-# see the prior run's outcome without re-executing.
-SUMMARY_LOG="$REPO_ROOT/.claude/logs/test-run-summary.jsonl"
-mkdir -p "$(dirname "$SUMMARY_LOG")" 2>/dev/null || true
-# `|| true` defends against pipefail tripping when FAIL_DETAILS is empty
-# (grep returns 1 → set -o pipefail propagates → cmd-sub fails under set -e).
-FAIL_FILES_LIST=$(printf '%s' "${FAIL_DETAILS:-}" | grep -E '^✗' | sed 's/✗ //' | awk '{print $1}' | jq -R . | jq -s . 2>/dev/null || echo "[]")
-jq -nc \
-	--arg ts "$TS" --arg sha "$SHA" \
-	--argjson files "$TOTAL_FILES" \
-	--argjson fail_files "$FAIL_FILES" \
-	--argjson passed "$TOTAL_PASS" \
-	--argjson failed "$TOTAL_FAIL" \
-	--argjson fail_list "${FAIL_FILES_LIST:-[]}" \
-	'{ts:$ts, sha:$sha, files:$files, fail_files:$fail_files, tests_passed:$passed, tests_failed:$failed, fail_list:$fail_list}' \
-	>>"$SUMMARY_LOG" 2>/dev/null || true
 
 [ "$FAIL_FILES" -eq 0 ] || exit 1
