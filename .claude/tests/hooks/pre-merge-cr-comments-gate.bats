@@ -293,6 +293,7 @@ block" ]
 		run _run_gate "bash -c 'echo a'
 bash -c ${quote}gh pr merge 42$quote
 bash -c 'echo b'"
+		[ "$status" -eq 0 ] || return 1
 		[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
 	done
 }

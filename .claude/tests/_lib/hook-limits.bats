@@ -44,19 +44,21 @@ command_of() { jq -nc --arg c "$1" '{type: "command", command: $c}'; }
 @test "the header's limits are read, with a reason behind them or not" {
 	hook guard PreToolUse '# matcher: Bash' '# timeout: 120' '# on-failure: block'
 	run hook_limits_of hooks/guard.sh
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"timeout":120,"onFailure":"block"}' ]
 	hook guard PreToolUse '# timeout: 600 (it calls GitHub)' '# on-failure: block (a merge cannot be taken back)'
 	run hook_limits_of hooks/guard.sh
+	[ "$status" -eq 0 ]
 	[ "$output" = '{"timeout":600,"onFailure":"block"}' ]
 }
 
 @test "a limit that cannot be meant is refused, and named" {
 	local bad
-	for bad in 0 601 1000 030 -5 5s 1.5 ten 99999999999999999999; do
+	for bad in "" 0 601 1000 030 -5 5s 1.5 ten 99999999999999999999; do
 		hook odd PreToolUse "# timeout: $bad"
 		run hook_limits_of hooks/odd.sh
 		[ "$status" -eq 1 ] || return 1
-		assert_output_contains "hooks/odd.sh: '# timeout: $bad'" || return 1
+		assert_output_contains "hooks/odd.sh: '# timeout: ${bad:-(nothing)}'" || return 1
 	done
 }
 
@@ -87,6 +89,7 @@ command_of() { jq -nc --arg c "$1" '{type: "command", command: $c}'; }
 	[ "$(jq -Sc . <<<"$output")" = '{"a.sh":{"timeout":60},"b.sh":{"timeout":30}}' ]
 	rm hooks/*
 	run hook_limits_json hooks
+	[ "$status" -eq 0 ]
 	[ "$output" = '{}' ]
 }
 
@@ -175,6 +178,7 @@ x" ]
 @test "a hook that no longer blocks when it fails loses the setting" {
 	run hook_limits_set '{"x.sh":{"timeout":30}}' \
 		<<<"$(settings "$(command_of "$PLUGIN_LAUNCHER_DIR/x.sh" | jq -c '. + {timeout: 30, onFailure: "block"}')")"
+	[ "$status" -eq 0 ]
 	[ "$(jq -c '.hooks.PreToolUse[0].hooks[0] | [.timeout, .onFailure]' <<<"$output")" = '[30,null]' ]
 	[ "$(jq '.hooks.PreToolUse[0].hooks[0] | has("onFailure")' <<<"$output")" = false ]
 }
@@ -195,6 +199,7 @@ x" ]
 y.sh (PreToolUse Bash): has 5 s, should have 30 s" ]
 	run hook_limits_diff '{"y.sh":{"timeout":30}}' \
 		<<<"$(jq -nc --arg c "$PLUGIN_LAUNCHER_DIR/y.sh" '{hooks: {Stop: [{hooks: [{type: "command", command: $c, timeout: 5}]}]}}')"
+	[ "$status" -eq 0 ]
 	[ "$output" = "y.sh (Stop): has 5 s, should have 30 s" ]
 }
 

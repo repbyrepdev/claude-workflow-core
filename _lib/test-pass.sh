@@ -7,7 +7,7 @@
 #
 # scripts/test.sh logs a row for each suite it runs. A pass counts when
 #   - the script and the suite have the same content as in that run. A row
-#     without the suite's (an old one, or another runner's) counts without it;
+#     that does not say what the suite was counts for nothing;
 #   - it is less than a day old: the content says nothing of how far everything
 #     around the script has moved. Or it is from the weekly baseline and less
 #     than a week old, and the suite passed there under bash 3.2 and under a
@@ -47,14 +47,15 @@ test_pass_check() {
 			| .file | strings] | unique[]
 	' "$log") || return 2
 	while IFS= read -r suite; do
-		own=$(compute_semantic_hash_blob "$rev:$suite" 2>/dev/null) || continue
+		git cat-file blob "$rev:$suite" >/dev/null 2>&1 || continue
+		own=$(compute_semantic_hash_blob "$rev:$suite") || return 2
 		current=$(jq -c --arg suite "$suite" --arg own "$own" '. + {($suite): $own}' <<<"$current") || return 2
 	done <<<"$suites"
 	answer=$(jq -nRr --arg path "$path" --arg hash "$hash" --argjson current "$current" '
 		[inputs | fromjson? | select(type == "object")
 			| select(try (.tested_files | any(.path == $path and .hash == $hash)) catch false)
 			| select(.file | strings | $current[.])
-			| select(.file_hash == null or .file_hash == $current[.file])
+			| select(.file_hash == $current[.file])
 			| {suite: .file, bash: .shell_major, pass: (.status == "pass"), baseline: (.baseline == true),
 				at: ((.ts | fromdateiso8601?) // 0)}] as $runs
 		# A row that names no version of bash ran under the current one.

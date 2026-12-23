@@ -235,8 +235,8 @@ The weekly baseline proves it by running (#2645 item 4). The scheduler that
 suite twice, through `scripts/test.sh --baseline --shell`: under `/bin/bash`
 (3.2) and under Homebrew's bash. Every row of `.claude/logs/bats-run.jsonl`
 records the bash it ran under (`shell`, `shell_major`). The commit gate and
-the push gate accept such a pass for a week, any other for a day
-(`_lib/test-pass.sh`), but only when the suite passed under both at the file's
-content and no later run failed: one shell's pass can never mask the other's
+the push gate accept any pass for a day, and such a pass for a week when the
+suite passed under both (`_lib/test-pass.sh`). No later run may have failed at
+that content, under either: one shell's pass can never mask the other's
 failure. Bats does not run in GitHub Actions (owner decision, #2642), so this
 local run is the backstop.

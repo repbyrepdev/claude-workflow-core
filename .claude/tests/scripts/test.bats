@@ -488,7 +488,7 @@ not ok 3 its teardown hangs" ]
 }
 
 @test "#2720: a suite that hangs outside its tests is ended, and the next one still runs" {
-	_suite a_setup_file <<-'EOF'
+	_suite bats-exec-test <<-'EOF' # named as the program that runs one test
 		#!/usr/bin/env bats
 		setup_file() { sleep 600; }
 		@test "never starts" { true; }
@@ -507,6 +507,14 @@ not ok 3 its teardown hangs" ]
 	assert_output_contains "Files:  3 total, 2 with failures"
 	[ "$(jq -r .status "$TEST_TMP/rows.jsonl" | tr '\n' ' ')" = "error error pass " ]
 	_gone "$LEFT"
+}
+
+@test "#2720: a test that is ended, and passes all the same, fails its suite" {
+	_suite catches <<<'@test "it" { trap : TERM; sleep 600 || true; }'
+	_suite fine <<<'@test "fine" { true; }'
+	BATS_LOG="$TEST_TMP/rows.jsonl" TEST_TIME_LIMIT=5 run "$SCRIPT" "$TEST_TMP/.claude/tests"
+	[ "$status" -eq 1 ]
+	[ "$(jq -r '"\(.passed) \(.status)"' "$TEST_TMP/rows.jsonl" | tr '\n' ' ')" = "1 error 1 pass " ]
 }
 
 @test "#2720: a run that is stopped, or killed, fails and ends its tests too" {

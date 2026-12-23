@@ -693,6 +693,15 @@ _mine() { jq -c '[.hooks.PreToolUse[].hooks[] | select(.command | endswith("/min
 	[ "$(jq -c '[.hooks.PreToolUse[].hooks[].timeout]' "$CLAUDE_SETTINGS_FILE")" = '[30,3]' ]
 }
 
+@test "two hooks of one name get each its own limits (#2720)" {
+	_own_hook '# timeout: 120' || return 1
+	mkdir other
+	sed 's/120/60/' hooks/mine.sh >other/mine.sh
+	run "$SCRIPT" hooks/mine.sh other/mine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ "$(_mine)" = '[[120,null],[60,null]]' ]
+}
+
 @test "a header whose limit cannot be read is refused, and nothing is registered (#2720)" {
 	_own_hook '# timeout: 0' || return 1
 	run "$SCRIPT" hooks/mine.sh

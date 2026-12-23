@@ -27,9 +27,7 @@ _write_transcript() {
 	: >"$TRANSCRIPT"
 	local m
 	for m in "$@"; do
-		jq -nc --arg t "$m" \
-			'{type:"assistant",message:{content:[{type:"text",text:$t}]}}' \
-			>>"$TRANSCRIPT"
+		printf '%s' "$m" | jq -Rsc '{type:"assistant",message:{content:[{type:"text",text:.}]}}' >>"$TRANSCRIPT"
 	done
 }
 

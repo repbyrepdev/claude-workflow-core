@@ -26,7 +26,9 @@ setup() {
 		"api --paginate repos/testowner/testrepo/rules/branches/main"*) answer rules ;;
 		"api repos/testowner/testrepo/branches/main/protection") answer protection ;;
 		"issue list "*) answer issues ;;
-		"issue create "* | "issue edit "*) cat >"$GH/text" ;;
+		"label create no-plan") : >"$GH/label" ;;
+		"issue create "*) [ -e "$GH/label" ] && cat >"$GH/text" ;;
+		"issue edit "*) cat >"$GH/text" ;;
 		"issue close "*) ;;
 		*) exit 99 ;;
 		esac

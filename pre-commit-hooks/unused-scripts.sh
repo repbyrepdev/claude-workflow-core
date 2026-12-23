@@ -29,7 +29,7 @@ fail() {
 }
 
 cd "$(git rev-parse --show-toplevel)" || fail "not in a git repository"
-git() { command git -c core.quotePath=false -c grep.fullName=true "$@"; }
+git() { command git -c core.quotePath=false -c grep.fullName=true -c grep.column=false -c color.ui=false "$@"; }
 
 scripts=$(git ls-files -- '*.sh' ':(exclude).claude/tests') || fail "git ls-files failed"
 [ -n "$scripts" ] || exit 0
@@ -64,6 +64,7 @@ unused=$(LC_ALL=C awk '
 		if (file ~ /\.md$/) {
 			if (file !~ /(^|\/)(skills|commands|agents)\//) next
 		} else if (text ~ /^[[:space:]]*#/) next
+		else sub(/[[:space:]]#[^"\047]*$/, "", text) # with a quote behind it, it may be inside quotes
 		if (!(file in script)) start(file)
 		while (match(text, /[A-Za-z0-9_.\/-]+\.sh/)) {
 			name = substr(text, RSTART, RLENGTH)

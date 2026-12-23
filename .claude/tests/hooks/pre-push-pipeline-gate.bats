@@ -31,8 +31,8 @@ tested() {
 	hash=$(compute_semantic_hash_blob "HEAD:$path")
 	mkdir -p .claude/logs
 	jq -nc --arg path "$path" --arg hash "$hash" --arg status "$status" --argjson ago "$ago" \
-		--arg suite ".claude/tests/$suite.bats" --argjson major "$major" \
-		'{ts: (now - $ago | todateiso8601), file: $suite, status: $status, shell_major: $major,
+		--arg suite ".claude/tests/$suite.bats" --argjson major "$major" --arg own "$(compute_semantic_hash_blob "HEAD:.claude/tests/$suite.bats")" \
+		'{ts: (now - $ago | todateiso8601), file: $suite, file_hash: $own, status: $status, shell_major: $major,
 			tested_files: [{path: $path, hash: $hash}]}' \
 		>>.claude/logs/bats-run.jsonl
 }

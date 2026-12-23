@@ -40,6 +40,8 @@ if [ ! -d "$REPO_ROOT" ]; then
 	exit 2
 fi
 cd "$REPO_ROOT" || exit 2
+REPO_ROOT=$PWD # from here a relative path would name another folder
+[ -z "${TEST_REPO_ROOT+x}" ] || export TEST_REPO_ROOT=$PWD
 
 BASE="${BASE:-}"
 # Initialised here, NOT read as `${LIST_ONLY:-0}` at the use site: an exported

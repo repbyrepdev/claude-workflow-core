@@ -134,6 +134,7 @@ event_frontmatter_parse() {
 			val="${line#*:}"
 			val="${val#"${val%%[![:space:]]*}"}" # ltrim
 			val="${val%%[[:space:]]*}"           # first word, as above
+			val="${val:-(nothing)}"              # or it would read as absent
 			case "$line" in
 			"# timeout:"*) timeout="$val" ;;
 			*) on_failure="$val" ;;

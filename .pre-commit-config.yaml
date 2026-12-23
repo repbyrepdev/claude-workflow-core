@@ -206,6 +206,7 @@ repos:
         entry: pre-commit-hooks/unused-scripts.sh
         language: script
         pass_filenames: false
+        always_run: true # a commit that only deletes can take the last caller
         stages: [pre-commit]
 # Hooks intentionally OMITTED from this dogfood config:
 #

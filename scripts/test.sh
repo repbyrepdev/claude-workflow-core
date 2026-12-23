@@ -529,7 +529,7 @@ RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/test-run.XXXXXX") || exit 2
 running_test() {
 	ps -axo pid=,ppid=,pgid=,command= | LC_ALL=C awk -v group="$BATS_GROUP" '
 		{ parent[$1] = $2 }
-		$3 == group && /bats-exec-test/ { test[$1] = 1 }
+		$3 == group && /\/bats-exec-test / { test[$1] = 1 }
 		END {
 			for (p in parent) {
 				top = ""
@@ -558,7 +558,7 @@ watch_bats() {
 			: >"$RUN_DIR/ended"
 			break
 		fi
-		echo "# the next test was ended after ${TEST_TIME_LIMIT}s" >>"$RUN_DIR/out"
+		echo "# the next test was ended after ${TEST_TIME_LIMIT}s" | tee "$RUN_DIR/late" >>"$RUN_DIR/out"
 		last=$(wc -c <"$RUN_DIR/out") silent=0 tried=1
 		# shellcheck disable=SC2086 # one number per process
 		kill $running || true
@@ -571,7 +571,7 @@ watch_bats() {
 # Runs bats on the file $1, with its output in $RUN_DIR/out.
 run_bats() {
 	local rc=0
-	rm -f "$RUN_DIR/ended"
+	rm -f "$RUN_DIR/ended" "$RUN_DIR/late"
 	: >"$RUN_DIR/out"
 	set -m
 	# (#2572) --shell/TEST_BASH: run bats UNDER a chosen bash, via the shim
@@ -595,6 +595,7 @@ run_bats() {
 		wait "$WATCH_GROUP"
 	} 2>/dev/null
 	BATS_GROUP="" WATCH_GROUP=""
+	[ "$rc" -ne 0 ] || [ ! -e "$RUN_DIR/late" ] || rc=124 # a test can catch the signal, and pass
 	return "$rc"
 }
 

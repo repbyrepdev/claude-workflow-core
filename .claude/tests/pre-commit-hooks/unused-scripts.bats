@@ -44,11 +44,12 @@ unused() { # the scripts that are refused, one per line; none: the check passes
 }
 
 @test "a workflow, a commit hook or a skill that names a script uses it" {
+	git config color.ui always
 	script scripts/one.sh
 	script scripts/two.sh
 	script skills/x/run.sh
 	script _lib/three.sh
-	put .github/workflows/a.yml 'jobs:' '  a:' '    steps:' '      - run: scripts/one.sh --check'
+	put .github/workflows/a.yml 'jobs:' '  a:' '    steps:' '      - run: echo " # " && scripts/one.sh --check'
 	put .pre-commit-config.yaml '  entry: scripts/two.sh'
 	put skills/x/SKILL.md '# Run it' 'bash skills/x/run.sh' '# or _lib/three.sh'
 	unused
@@ -56,7 +57,8 @@ unused() { # the scripts that are refused, one per line; none: the check passes
 
 @test "a comment, a test, a document or a list of files is no use" {
 	script scripts/lonely.sh
-	put .github/workflows/a.yml '# scripts/lonely.sh runs here' 'on: push'
+	put .github/workflows/a.yml '# scripts/lonely.sh runs here' 'on: push # and scripts/lonely.sh too'
+	git config grep.column true
 	script .claude/tests/helper.sh 'scripts/lonely.sh'
 	put .claude/tests/a.bats '# covers: scripts/lonely.sh' 'run scripts/lonely.sh'
 	put README.md 'Run scripts/lonely.sh.'

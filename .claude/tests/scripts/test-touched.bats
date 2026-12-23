@@ -43,6 +43,13 @@ EOF
 	assert_output_contains "ran --shell /bin/bash .claude/tests/a-reads.bats"
 	assert_output_contains "ran --shell /bin/bash .claude/tests/b-next.bats"
 	assert_output_lacks "c-fails"
+	# A relative TEST_REPO_ROOT is the same folder, for the runner and the base.
+	echo 'echo "in $TEST_REPO_ROOT"' >>scripts/test.sh
+	mkdir _lib && echo 'review_base_rev() { echo HEAD; }' >_lib/review-base.sh
+	cd ..
+	TEST_REPO_ROOT=repo run "$SCRIPT"
+	assert_output_contains "(vs HEAD)"
+	assert_output_contains "in $PWD/repo"
 }
 
 @test "a suite that fails makes the answer 1, and the next one still runs" {

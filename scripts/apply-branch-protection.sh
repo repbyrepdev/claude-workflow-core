@@ -169,7 +169,10 @@ _track() {
 	close:) ;;
 	close:*) gh issue close "$n" --comment "They match again." ;;
 	# no-plan: the parser of CodeRabbit's plans leaves it alone.
-	open:) gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file - ;;
+	open:)
+		gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
+		gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		;;
 	open:*) gh issue edit "$n" --body-file - ;;
 	esac
 }

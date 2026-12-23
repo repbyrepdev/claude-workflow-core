@@ -45,6 +45,11 @@ release() {
 	run bash "$BATS_TEST_TMPDIR/step.sh"
 	[ "$status" -eq 0 ]
 	assert_output_contains "check of v2 in $PWD: --check --issue"
+	# By commit, and with .git behind the name.
+	rm -rf "$RUNNER_TEMP/plugin"
+	printf 'repos:\n  - repo: %s.git\n    rev: %s\n' "$PLUGIN" "$(git -C "$PLUGIN" rev-parse v1)" >.pre-commit-config.yaml
+	run bash "$BATS_TEST_TMPDIR/step.sh"
+	assert_output_contains "check of v1 in $PWD: --check --issue"
 }
 
 @test "a pin it cannot find fails the run" {

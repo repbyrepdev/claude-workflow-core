@@ -136,6 +136,14 @@ is() { # <program> [option…]
 	is "$STORE/repo-shellcheck/py_env-python3.9/bin/shellcheck"
 }
 
+@test "a hook that adds dependencies has an installation of its own" {
+	pin shellcheck $'[]\n        additional_dependencies: [a==1, b]'
+	installed shellcheck
+	sqlite3 "$STORE/db.db" "UPDATE repos SET repo = repo || ':a==1,b' WHERE ref = 'v1.0'"
+	tool shellcheck
+	is "$STORE/repo-shellcheck/py_env-python3.9/bin/shellcheck"
+}
+
 @test "without a pin, or before it is installed, it is the one on PATH" {
 	tool shellcheck # no configuration
 	is "$BATS_TEST_TMPDIR/bin/shellcheck" -S warning

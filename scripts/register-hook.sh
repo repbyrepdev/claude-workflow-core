@@ -550,7 +550,6 @@ if [ "${#HOOK_PATHS[@]}" -eq 0 ]; then
 fi
 
 settings=$(_load_settings)
-limits='{}' commands='[]'
 for hook in "${HOOK_PATHS[@]}"; do
 	# Normalize to repo-relative if user passed absolute
 	rel=${hook#"$REPO_ROOT/"}
@@ -569,14 +568,14 @@ for hook in "${HOOK_PATHS[@]}"; do
 	_is_plugin_checkout && _plugin_hook=1
 	settings=$(_register_one "$settings" "$event" "$matcher" "$command" "$_plugin_hook")
 	one=$(hook_limits_of "$abs") || exit 2
-	limits=$(jq -c --arg n "${rel##*/}" --argjson l "$one" '.[$n] = $l' <<<"$limits") || exit 3
-	commands=$(jq -c --arg c "$command" '. + [$c]' <<<"$commands") || exit 3
+	limits=$(jq -nc --arg n "${rel##*/}" --argjson l "$one" '{($n): $l}') || exit 3
+	# (#2720) Old registrations too: their limits date from the day they were made.
+	# Hook by hook: two of them can have one name.
+	settings=$(hook_limits_set "$limits" "$(jq -nc --arg c "$command" '[$c]')" <<<"$settings") || {
+		echo "register-hook.sh: setting the limits of $rel failed — refusing to write $SETTINGS" >&2
+		exit 3
+	}
 done
-# (#2720) Old registrations too: their limits date from the day they were made.
-settings=$(hook_limits_set "$limits" "$commands" <<<"$settings") || {
-	echo "register-hook.sh: setting the hooks' limits failed — refusing to write $SETTINGS" >&2
-	exit 3
-}
 
 _write_settings "$settings"
 if [ "$DRY_RUN" != "1" ]; then

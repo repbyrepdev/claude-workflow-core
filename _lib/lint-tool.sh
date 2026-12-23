@@ -37,7 +37,8 @@ _lint_tool_find() { # <name>: the words of the command, one to a line
 	store=${PRE_COMMIT_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/pre-commit}
 	if [ -f "$config" ] && [ -f "$store/db.db" ]; then
 		pin=$(NAME=$name yq -r '[.repos[] | select(.hooks[].id == strenv(NAME))][0]
-			| (.repo, .rev, (.hooks[] | select(.id == strenv(NAME)) | (has("args"), .args[])))' "$config" 2>/dev/null) || pin=""
+			| (([.repo, (.hooks[] | select(.id == strenv(NAME)) | .additional_dependencies | select(length > 0) | join(","))] | join(":")),
+				.rev, (.hooks[] | select(.id == strenv(NAME)) | (has("args"), .args[])))' "$config" 2>/dev/null) || pin=""
 	fi
 	if [ -n "$pin" ]; then
 		{

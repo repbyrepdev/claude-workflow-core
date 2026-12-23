@@ -36,8 +36,10 @@ jobs:
           set -euo pipefail
           script=scripts/apply-branch-protection.sh
           if [ ! -f "$script" ]; then
-            rev=$(yq -r '.repos[] | select(.repo == env(PLUGIN)) | .rev' .pre-commit-config.yaml)
-            git clone --quiet --depth 1 --branch "$rev" "$PLUGIN" "$RUNNER_TEMP/plugin"
+            rev=$(yq -r '.repos[] | select((.repo | sub("\.git$", "")) == env(PLUGIN)) | .rev' .pre-commit-config.yaml)
+            git init --quiet "$RUNNER_TEMP/plugin" # a clone cannot start at a commit
+            git -C "$RUNNER_TEMP/plugin" fetch --quiet --depth 1 "$PLUGIN" "${rev:?no pin of the plugin}"
+            git -C "$RUNNER_TEMP/plugin" checkout --quiet FETCH_HEAD
             script="$RUNNER_TEMP/plugin/$script"
           fi
           bash "$script" --check --issue

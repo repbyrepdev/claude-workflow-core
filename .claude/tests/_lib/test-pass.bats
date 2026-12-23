@@ -73,17 +73,23 @@ _not_tested() { [ "$status" -eq 1 ] && [ "$output" = "" ]; }
 	git rm -qf tests/a.bats
 	_check
 	_not_tested
-	# A row that does not have the suite's content counts without it.
+	# Nor does a row that does not say what the suite was.
 	_ran b 1 pass 5
-	jq -c 'select(.file == "tests/b.bats") | del(.file_hash)' "$LOG" >old.jsonl
-	mv old.jsonl "$LOG"
-	echo two >tests/b.bats
-	git add tests/b.bats
 	_check
 	[ "$status" -eq 0 ]
-	git rm -qf tests/b.bats
+	jq -c 'del(.file_hash)' "$LOG" >old.jsonl
+	mv old.jsonl "$LOG"
 	_check
 	_not_tested
+}
+
+@test "a suite that cannot be read is an error, and not a suite that is gone" {
+	_ran a 2 fail 5
+	_ran b 1 pass 5
+	eval "real_$(declare -f compute_semantic_hash_blob)"
+	compute_semantic_hash_blob() { [ "$1" != ":tests/a.bats" ] && real_compute_semantic_hash_blob "$1"; }
+	_check
+	[ "$status" -eq 2 ]
 }
 
 @test "a suite that failed in its last run is named, whatever else passed" {

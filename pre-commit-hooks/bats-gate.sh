@@ -148,7 +148,7 @@ FAIL=0
 # The suite whose `# covers:` header names the script $1, as staged. Only the
 # first such line of a file counts.
 _covering_suite() {
-	git grep --cached -zE '^#[[:space:]]*covers:' -- '.claude/tests/*.bats' | tr '\0' '\t' |
+	git grep --no-line-number --no-column --no-color --cached -zE '^#[[:space:]]*covers:' -- '.claude/tests/*.bats' | tr '\0' '\t' |
 		awk -F'\t' -v sh="$1" '
 			seen[$1]++ { next }
 			{
@@ -206,12 +206,12 @@ check_sh_gate() {
 		rc=0
 		suites=$(test_pass_check "$BATS_LOG" "" "$sh") || rc=$?
 		[ "$rc" -ne 0 ] || return 0
-		_refuse "stale-bats-pass" "$sh" "${ran}passed, and there is still no pass at the staged content of $sh. Has it, or its suite, changes that are not staged?"
+		_refuse "stale-bats-pass" "$sh" "${ran}passed, and there is still no pass at the staged content of $sh. Has it, or its suite, changes that are not staged, or did it fail under another bash?"
 		return
 	fi
 	_refuse "stale-bats-pass" "$sh" "$sh has no test pass at its staged content"
 	while IFS=$'\t' read -r suite major; do
-		echo "  Run: $(test_pass_command "$suite" "$major")" >&2
+		echo "  ${major:+It failed last under bash $major. }Run: $(test_pass_command "$suite" "$major")" >&2
 	done <<<"$suites"
 }
 

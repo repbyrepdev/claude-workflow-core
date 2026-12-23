@@ -262,8 +262,8 @@ _row() { # <suite> <hours ago> <status> <major version of bash>
 	local hash
 	hash=$(cd "$WORK" && . "$REPO_ROOT/_lib/semantic-hash.sh" && compute_semantic_hash_staged hooks/thing.sh) || return 1
 	jq -nc --argjson hours "$2" --arg status "$3" --argjson major "$4" --arg hash "$hash" \
-		--arg file ".claude/tests/hooks/$1.bats" \
-		'{ts: (now - $hours * 3600 | todateiso8601), file: $file, status: $status, shell_major: $major,
+		--arg file ".claude/tests/hooks/$1.bats" --arg own "$(shasum -a 256 <"$WORK/.claude/tests/hooks/$1.bats" | cut -c 1-64)" \
+		'{ts: (now - $hours * 3600 | todateiso8601), file: $file, file_hash: $own, status: $status, shell_major: $major,
 			tested_files: [{path: "hooks/thing.sh", hash: $hash}]}'
 }
 
@@ -298,7 +298,7 @@ _run_gate_and_log() {
 	_ran other 1 pass 5
 	_run_gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "  Run: scripts/test.sh --shell /bin/bash .claude/tests/hooks/thing.bats"
+	assert_output_contains "  It failed last under bash 3. Run: scripts/test.sh --shell /bin/bash .claude/tests/hooks/thing.bats"
 	_run_gate_and_log thing 0 pass 3
 	[ "$status" -eq 0 ]
 	[ "$(cat "$WORK/called")" = "--shell /bin/bash .claude/tests/hooks/thing.bats" ]
@@ -313,6 +313,7 @@ _run_gate_and_log() {
 		_stage ".claude/tests/hooks/$suite.bats" $'# covers: hooks/thing.sh\n@test "fine" { true; }'
 	done
 	unset BATS_LOG
+	for major in grep.lineNumber=true grep.column=true color.ui=always; do git -C "$WORK" config "${major%=*}" "${major#*=}"; done
 	run bash -c "cd '$WORK' && '$GATE'"
 	[ "$status" -eq 0 ]
 	assert_output_contains "running scripts/test.sh .claude/tests/hooks/other.bats"
