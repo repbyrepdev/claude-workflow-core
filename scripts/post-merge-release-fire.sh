@@ -1,10 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-# event: git-post-merge
-# auto-register: false
 # Introduced in #88 (released as v0.9.8) — post-merge auto-fire of
 # scripts/release.sh when .claude-plugin/plugin.json.version changed
-# in the merge.
+# in the merge. It releases this plugin only, so it lives in scripts/:
+# consumers get a copy of everything in hooks/ (#2725).
 #
 # Why: prior to #88, operator had to remember to run scripts/release.sh
 # after every plugin-version-bumping PR merge. Forgetting meant

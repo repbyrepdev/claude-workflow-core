@@ -7,7 +7,7 @@ set -euo pipefail
 # Wires the post-merge git hook (in the dir `git rev-parse --git-path hooks`
 # names: the common dir from a linked worktree, or core.hooksPath, but never
 # a dir outside this repo such as a global core.hooksPath) to invoke
-# `hooks/post-merge-release-fire.sh` inside the plugin repo. Without this,
+# `scripts/post-merge-release-fire.sh` inside the plugin repo. Without this,
 # `plugin.json` version bumps merge to main but never tag / release / refresh
 # consumer caches — exactly the bug that left v0.9 through v0.17 untagged for
 # weeks.
@@ -24,7 +24,7 @@ set -euo pipefail
 #
 # Exit codes:
 #   0 — installed (or --check found everything in place)
-#   1 — --check detected drift (hook missing OR wraps wrong target)
+#   1 — --check detected drift (hook missing, not ours, or an older one of ours)
 #   2 — precondition error (not a plugin repo, git not initialized,
 #       source hook script missing or non-executable, hooks dir outside
 #       this repo)
@@ -76,21 +76,21 @@ if ! git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
 	exit 2
 fi
 
-SOURCE_HOOK="$REPO_ROOT/hooks/post-merge-release-fire.sh"
+SOURCE_HOOK="$REPO_ROOT/scripts/post-merge-release-fire.sh"
 if [ ! -x "$SOURCE_HOOK" ]; then
 	echo "install-plugin-git-hooks: source hook missing or non-exec: $SOURCE_HOOK" >&2
 	exit 2
 fi
 
-# Single-target wrapper. Use a wrapper (not a symlink) so the operator can
-# add other post-merge handlers later without losing release-fire.
-# The wrapper goes where git reads hooks (#2667), which is not always
+# A wrapper, not a symlink: it runs the script of the checkout that was merged,
+# and logs when that fails.
+# It goes where git reads hooks (#2667), which is not always
 # `$REPO_ROOT/.git/hooks`: in a linked worktree `.git` is a FILE and hooks
 # come from the common dir, and core.hooksPath moves them anywhere.
 # _lib/git-hooks-dir.sh resolves it and reports a dir outside this repo,
 # which a global or system core.hooksPath is: every repo uses that dir, so
 # the wrapper would replace its post-merge and run
-# hooks/post-merge-release-fire.sh from whichever repo is pulled. Every
+# scripts/post-merge-release-fire.sh from whichever repo is pulled. Every
 # mode refuses there; --uninstall would delete that dir's post-merge.
 GIT_HOOKS_LIB="$SCRIPT_DIR/../_lib/git-hooks-dir.sh"
 if [ ! -r "$GIT_HOOKS_LIB" ]; then
@@ -105,7 +105,7 @@ case "$HOOKS_RC" in
 0) ;;
 2)
 	echo "install-plugin-git-hooks: git runs this repo's hooks from $HOOKS_DIR, outside this repository — refusing to touch post-merge there" >&2
-	echo "  That dir is shared (a global or system core.hooksPath, or a hooks dir linked elsewhere). A wrapper there would replace its post-merge for every repo that uses it, and run hooks/post-merge-release-fire.sh from whichever repo is pulled." >&2
+	echo "  That dir is shared (a global or system core.hooksPath, or a hooks dir linked elsewhere). A wrapper there would replace its post-merge for every repo that uses it, and run scripts/post-merge-release-fire.sh from whichever repo is pulled." >&2
 	echo "  Fix: find where it is set with 'git config --show-origin --get core.hooksPath' and unset it there (or, to keep it for other repos, set this repo's core.hooksPath to a dir inside the repo), then re-run." >&2
 	exit 2
 	;;
@@ -115,6 +115,50 @@ case "$HOOKS_RC" in
 	;;
 esac
 HOOK_PATH="$HOOKS_DIR/post-merge"
+
+# The wrapper as this version writes it. --check and install compare the whole
+# file: one that an older version wrote can name a script that has moved since,
+# and then no merge releases anything (#2725).
+# When the script fails, the wrapper logs it and says so (#139): `|| true` here
+# once hid every release that did not start. Where git cannot name the checkout,
+# it logs in the home directory.
+_wrapper() {
+	cat <<'WRAPPER'
+#!/bin/bash
+# wired-by: install-plugin-git-hooks (v0.18.0, #139)
+# Installed by scripts/install-plugin-git-hooks.sh. DO NOT EDIT inline —
+# re-run the installer to refresh. Pre-existing operator content is
+# preserved in a timestamped .bak file alongside this file.
+set -u
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
+	_ts=$(date -u +%FT%TZ)
+	_home_log="$HOME/.claude/logs/post-merge-wrapper-failures.jsonl"
+	mkdir -p "$(dirname "$_home_log")" 2>/dev/null || true
+	printf '{"ts":"%s","hook":"post-merge-wrapper","status":"git-rev-parse-failed","cwd":"%s"}\n' \
+		"$_ts" "$PWD" >>"$_home_log" 2>/dev/null || true
+	exit 0
+}
+TARGET="$REPO_ROOT/scripts/post-merge-release-fire.sh"
+_rc=0
+if [ -x "$TARGET" ]; then
+	"$TARGET" || _rc=$?
+	_why="release-fire exited rc=$_rc — see .claude/logs/post-merge-wrapper-failures.jsonl"
+else
+	_rc=127
+	_why="$TARGET is missing, so this merge releases nothing. Run scripts/install-plugin-git-hooks.sh, then scripts/release.sh if the version changed."
+fi
+if [ "$_rc" -ne 0 ]; then
+	_ts=$(date -u +%FT%TZ)
+	_log="$REPO_ROOT/.claude/logs/post-merge-wrapper-failures.jsonl"
+	mkdir -p "$(dirname "$_log")" 2>/dev/null || true
+	printf '{"ts":"%s","hook":"post-merge-release-fire","rc":%d}\n' \
+		"$_ts" "$_rc" >>"$_log" 2>/dev/null || true
+	echo "post-merge-wrapper: $_why" >&2
+fi
+exit 0
+WRAPPER
+}
+_current() { _wrapper | cmp -s - "$HOOK_PATH"; }
 
 case "$MODE" in
 check)
@@ -136,6 +180,10 @@ check)
 		echo "install-plugin-git-hooks: ✗ $HOOK_PATH exists but isn't the canonical wrapper (missing sentinel)" >&2
 		exit 1
 	fi
+	if ! _current; then
+		echo "install-plugin-git-hooks: ✗ $HOOK_PATH is not the wrapper this version writes: run scripts/install-plugin-git-hooks.sh again" >&2
+		exit 1
+	fi
 	echo "install-plugin-git-hooks: ✓ post-merge wired"
 	exit 0
 	;;
@@ -149,10 +197,8 @@ uninstall)
 	exit 0
 	;;
 install)
-	# Idempotent: if already wired correctly, no-op. Sentinel-marker
-	# check (instead of substring grep) prevents false-positive on
-	# hand-written hooks that mention the source script in a comment.
-	if [ -x "$HOOK_PATH" ] && grep -Fq "# wired-by: install-plugin-git-hooks" "$HOOK_PATH" 2>/dev/null; then
+	# Idempotent: if already wired correctly, no-op.
+	if [ -x "$HOOK_PATH" ] && _current; then
 		echo "install-plugin-git-hooks: ✓ already installed at $HOOK_PATH"
 		exit 0
 	fi
@@ -177,46 +223,11 @@ install)
 		exit 2
 	fi
 
-	# Write a stable wrapper that resolves the source via the repo root.
-	# Sentinel marker enables stricter idempotency + --check detection.
-	# Failures from the source hook are logged to a JSONL audit trail in
-	# the operator's home (not the repo's .claude/logs — REPO_ROOT may
-	# be unresolvable in degraded states). silent-failure-hunter #139
-	# r1 CRIT: prior `|| true` silently swallowed release-fire exit 2.
-	cat >"$HOOK_PATH" <<'WRAPPER'
-#!/bin/bash
-# wired-by: install-plugin-git-hooks (v0.18.0, #139)
-# Installed by scripts/install-plugin-git-hooks.sh. DO NOT EDIT inline —
-# re-run the installer to refresh. Pre-existing operator content is
-# preserved in a timestamped .bak file alongside this file.
-set -u
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
-	_ts=$(date -u +%FT%TZ)
-	_home_log="$HOME/.claude/logs/post-merge-wrapper-failures.jsonl"
-	mkdir -p "$(dirname "$_home_log")" 2>/dev/null || true
-	printf '{"ts":"%s","hook":"post-merge-wrapper","status":"git-rev-parse-failed","cwd":"%s"}\n' \
-		"$_ts" "$PWD" >>"$_home_log" 2>/dev/null || true
-	exit 0
-}
-TARGET="$REPO_ROOT/hooks/post-merge-release-fire.sh"
-if [ -x "$TARGET" ]; then
-	# Capture rc BEFORE the conditional — `if ! cmd; then $?` resets to
-	# the `!` operator's exit (which is 0 when it successfully inverts),
-	# masking cmd's real rc.
-	_rc=0
-	"$TARGET" || _rc=$?
-	if [ "$_rc" -ne 0 ]; then
-		_ts=$(date -u +%FT%TZ)
-		_log="$REPO_ROOT/.claude/logs/post-merge-wrapper-failures.jsonl"
-		mkdir -p "$(dirname "$_log")" 2>/dev/null || true
-		printf '{"ts":"%s","hook":"post-merge-release-fire","rc":%d}\n' \
-			"$_ts" "$_rc" >>"$_log" 2>/dev/null || true
-		echo "post-merge-wrapper: release-fire exited rc=$_rc — see .claude/logs/post-merge-wrapper-failures.jsonl" >&2
+	if ! { _wrapper >"$HOOK_PATH" && chmod +x "$HOOK_PATH"; }; then
+		echo "install-plugin-git-hooks: cannot write $HOOK_PATH" >&2
+		exit 2
 	fi
-fi
-WRAPPER
-	chmod +x "$HOOK_PATH"
-	echo "install-plugin-git-hooks: ✓ wired $HOOK_PATH → hooks/post-merge-release-fire.sh"
+	echo "install-plugin-git-hooks: ✓ wired $HOOK_PATH → scripts/post-merge-release-fire.sh"
 	exit 0
 	;;
 esac

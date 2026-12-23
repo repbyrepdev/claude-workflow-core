@@ -10,7 +10,7 @@ set -euo pipefail
 # gh + scrollback.
 #
 # Files written:
-#   current-pr.txt       — PR # tied to the current branch (latest gh observation)
+#   current-pr.txt       — open PR # of the current branch (latest gh observation)
 #   last-tool-cmd.txt    — last meaningful Bash command (gh/git/cr/test/bats)
 #   cr-round-state.jsonl — append-only {ts, pr, branch, cmd} snapshots
 #
@@ -21,6 +21,8 @@ _HOOK_START=$(date +%s)
 # shellcheck source=/dev/null
 source "$(dirname "$0")/_lib.sh" 2>/dev/null || true
 trap 'hook_log_run "$0" "$?" "$_HOOK_START" 2>/dev/null || true' EXIT
+# shellcheck source=../_lib/gh-read.sh
+source "$(dirname "$0")/../_lib/gh-read.sh"
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 STATE_DIR="$REPO_ROOT/.claude/.session-state"
@@ -40,7 +42,8 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null || 
 # Resolve current PR via `gh pr view` (the only mechanism — there is no
 # branch-name → PR shortcut). The branch value plays two roles: (1) skip-on-
 # main guard, since `gh pr view` on main has no PR to resolve, and (2) cache
-# invalidation key so we don't re-hit gh on every Bash call.
+# invalidation key so we don't re-hit gh on every Bash call. That a branch has
+# no open PR is kept as well (#2726).
 BRANCH=$(git -C "$REPO_ROOT" branch --show-current 2>/dev/null || echo "")
 PR_NUM=""
 if [ -n "$BRANCH" ] && [ "$BRANCH" != "main" ]; then
@@ -53,18 +56,26 @@ if [ -n "$BRANCH" ] && [ "$BRANCH" != "main" ]; then
 	CACHED_TS=$(session_state_read ts "$STATE_DIR")
 	NOW=$(date +%s)
 	AGE=$((NOW - ${CACHED_TS:-0}))
+	# The pull request that this very command opened is not on record yet.
+	case "$CMD" in *"github-pr-creation/run.sh"* | *"gh pr create"*) AGE=600 ;; esac
 	if [ -f "$CACHE" ] && [ "$CACHED_BRANCH" = "$BRANCH" ] && [ "$AGE" -lt 600 ]; then
 		# Cache fresh — reuse the recorded PR for the JSONL append below.
 		PR_NUM="$CACHED_PR"
 	else
-		PR_NUM=$(cd "$REPO_ROOT" && gh pr view --json number -q '.number' 2>/dev/null || echo "")
-		if [ -n "$PR_NUM" ]; then
-			{
-				echo "pr=$PR_NUM"
-				echo "branch=$BRANCH"
-				echo "ts=$NOW"
-			} >"$CACHE"
+		# gh fails when the branch has no pull request, and says so. Any other
+		# failure is no answer, and the number on record stands, as in
+		# restore-session-state.sh. It gets a new time, so that GitHub is not
+		# asked at every command while it is away.
+		if SAID=$(cd "$REPO_ROOT" && gh_read pr view --json number,state -q 'select(.state == "OPEN").number' 2>&1); then
+			PR_NUM=$SAID
+		elif [ "$CACHED_BRANCH" = "$BRANCH" ] && [[ $SAID != *"no pull requests found"* ]]; then
+			PR_NUM=$CACHED_PR
 		fi
+		{
+			echo "pr=$PR_NUM"
+			echo "branch=$BRANCH"
+			echo "ts=$NOW"
+		} >"$CACHE"
 	fi
 fi
 

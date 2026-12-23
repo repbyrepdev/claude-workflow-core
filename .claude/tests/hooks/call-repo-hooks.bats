@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: _lib/call-repo.sh hooks/lint-gate-bash.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
+# covers: _lib/call-repo.sh hooks/_lib.sh hooks/lint-gate-bash.sh hooks/pre-merge-cr-comments-gate.sh hooks/issue-before-code.sh hooks/bash-safety-write-guard.sh hooks/lint-dispatch.sh hooks/test-sh-scope-nudge.sh hooks/recreate-baseline-gate.sh hooks/memory-guard.sh hooks/skip-env-approval-gate.sh hooks/monitor-misuse-block.sh hooks/edit-corruption-pretooluse-guard.sh hooks/stop-uncommitted-changes.sh
 #
 # (#2668) Claude Code runs a session's hooks in the directory the session
 # STARTED in. The tool call can work somewhere else — a git worktree, another
@@ -184,6 +184,21 @@ _bash_pre() { printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 	[ "$status" -eq 0 ] || return 1
 	assert_output_contains '"permissionDecision":"deny"' || return 1
 	assert_output_contains "t2668"
+}
+
+@test "memory-guard's rules hold in every folder of the repo, and its log stays at the top (#2725)" {
+	local in
+	mkdir -p "$B/.claude/hooks" "$B/one/two/three"
+	printf '{"rules":[{"id":"t2725","tool":"Bash","pattern":"forbidden-thing","message":"no","block":true}]}\n' \
+		>"$B/.claude/hooks/memory-guard.rules.json"
+	for in in one one/two/three; do
+		B="$B/$in" _run_from_a memory-guard.sh "$(_bash_pre 'echo forbidden-thing')"
+		[ "$status" -eq 0 ] || return 1
+		assert_output_contains '"permissionDecision":"deny"' || return 1
+		assert_output_contains "t2725" || return 1
+		[ ! -e "$B/$in/.claude" ] || return 1
+	done
+	[ "$(jq -rs 'map(.hook) | join(" ")' "$B/.claude/hook-runs.jsonl")" = "memory-guard.sh memory-guard.sh" ]
 }
 
 @test "monitor-misuse-block writes its bypass row in the call's repo (#2668)" {

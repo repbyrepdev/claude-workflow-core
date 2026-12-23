@@ -715,6 +715,69 @@ STUB
 	fi
 }
 
+@test "#2726: the job ends with an error when either of its two runs does" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	mkdir "$WORK/scripts"
+	printf '#!/bin/bash\necho "$3"\n[ "$3" != "$(cat failing)" ]\n' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+	_sched --install
+	[ "$status" -eq 0 ]
+	local job failing log="$WORK/.claude/logs/bats-baseline.log"
+	job=$(grep -F 'scripts/test.sh' "$CRONTAB_FILE" | cut -d ' ' -f 6-)
+	for failing in /bin/bash /opt/example/bin/bash; do
+		echo "$failing" >"$WORK/failing"
+		rm -f "$log"
+		run bash -c "$job"
+		[ "$status" -ne 0 ] || {
+			echo "a failure under $failing went unnoticed"
+			return 1
+		}
+		# The second run happens either way.
+		[ "$(cat "$log")" = $'/bin/bash\n/opt/example/bin/bash' ]
+	done
+	echo none >"$WORK/failing"
+	run bash -c "$job"
+	[ "$status" -eq 0 ]
+}
+
+@test "#2726: --verify tells a job that an older version installed from its own" {
+	local entry
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	# With a fresh baseline only the job can make --verify fail.
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
+	for SCHED_PLATFORM in launchd cron; do
+		entry=$CRONTAB_FILE
+		[ "$SCHED_PLATFORM" = cron ] ||
+			entry="$FAKEHOME/Library/LaunchAgents/com.repbyrep.claude-workflow-core.bats-baseline.plist"
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		# As 0.35.2 wrote it: the job ends like the second of its two runs.
+		sed -i.old 's/ old=[^;]*;//; s/ exit [^;]*;//' "$entry"
+		_sched --verify
+		[ "$status" -eq 1 ] || return 1
+		[[ $output == *"scheduler:  OUTDATED"*"--install"* ]] || return 1
+		_sched --dry-run
+		[[ $output == *"installed now: yes"* ]] || return 1
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		_sched --verify
+		[ "$status" -eq 0 ] || return 1
+		[[ $output == *"scheduler:  installed and loaded"* ]] || return 1
+	done
+	# Another repository's current entry says nothing about this one's.
+	sed -i.own 's|cd [^ ]*|cd /other/repo|' "$CRONTAB_FILE"
+	_sched --verify
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"scheduler:  NOT INSTALLED"* ]] || return 1
+	sed 's/ old=[^;]*;//; s/ exit [^;]*;//' "$CRONTAB_FILE.own" >>"$CRONTAB_FILE"
+	_sched --verify
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"scheduler:  OUTDATED"* ]] || return 1
+}
+
 @test "#2645: --install refuses when no bash 4+ can be found" {
 	SCHED_PLATFORM=cron
 	_stub_scheduler

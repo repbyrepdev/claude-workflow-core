@@ -19,9 +19,9 @@ set -euo pipefail
 # an approving review (GitHub blocks author self-approval; CodeRabbit
 # satisfies it via request_changes_workflow). On a repo without a
 # review-required rule, --auto merges on green required checks alone.
-# The immediate path's gates (mergeable bail, FAILED-check
-# refusal-under-APPROVE=1, stranded-thread check) do not run; FAILED
-# checks are surfaced as a warning before the approval prompt. CAVEAT:
+# Of the immediate path's gates, the one for failed checks runs here too:
+# GitHub holds the merge only for REQUIRED checks (#2725). The mergeable
+# bail and the stranded-thread check do not run. CAVEAT:
 # gh's clean-status fallback merges an already-green PR IMMEDIATELY
 # instead of arming — the wrapper verifies the outcome post-call and
 # reports which happened (post-merge steps run in neither case).
@@ -109,9 +109,20 @@ if [ "$AUTO" = "1" ] && [ -n "$TAG" ]; then
 	exit 2
 fi
 
-# Pre-merge state check.
-STATE=$(gh pr view "$PR" --json state,mergeable,mergeStateStatus,statusCheckRollup,headRefOid \
-	--jq '{state: .state, mergeable: .mergeable, mergeStateStatus: .mergeStateStatus, head: .headRefOid, checks: [(.statusCheckRollup // [])[] | {context: .context, state: .state}]}')
+# Pre-merge state check. gh's list of the checks has runs (Actions and
+# CodeRabbit) as well as commit statuses, and a check that ran more than once
+# with its newest run for each event. Reading only commit statuses made every
+# failed run invisible here (#2725).
+STATE=$(gh pr view "$PR" --json state,mergeable,mergeStateStatus,headRefOid \
+	--jq '{state, mergeable, mergeStateStatus, head: .headRefOid}')
+checks=$(gh_read pr checks "$PR" --json name,state --jq '[.[] | {context: .name, state}]' 2>&1) || case "$checks" in
+*"no checks reported"*) checks='[]' ;;
+*)
+	echo "error: could not read the checks of PR #$PR: $checks" >&2
+	exit 2
+	;;
+esac
+STATE=$(jq -c --argjson checks "$checks" '. + {$checks}' <<<"$STATE")
 echo "=== Pre-merge state for PR #$PR ==="
 printf '%s\n' "$STATE" | jq .
 
@@ -163,11 +174,37 @@ merged_at_verified_head() {
 	return 1
 }
 
-# --auto (#2487): ARM platform auto-merge and exit. The immediate path's
-# gates below (the mergeable bail, the FAILED-check warn that refuses under
-# non-interactive APPROVE=1, the stranded-thread check) do not run — GitHub
-# holds the merge until the branch ruleset is satisfied, WHATEVER it
-# requires; FAILED checks are surfaced as a warning here instead. NOTE
+# checks_that failed|running: those checks of STATE, as a list. A check passes
+# with one of three results. Anything else it ends with is a failure, a result
+# this has never heard of included.
+checks_that() {
+	jq -c --arg which "$1" '
+		def stands: if IN("PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED") then "running"
+			elif IN("SUCCESS", "NEUTRAL", "SKIPPED") then "passed" else "failed" end;
+		[.checks[] | select((.state | stands) == $which)]' <<<"$STATE"
+}
+
+# unattended: true when nobody is asked before the merge, because of --yes or
+# because there is no terminal.
+unattended() { [ "${SKC_ASSUME_YES:-0}" = "1" ] || [ ! -t 0 ]; }
+
+# stop_on_failed_checks: names the checks that failed, and refuses when nobody
+# is asked: the whole point of the wrapper is to be a safer merge gate.
+stop_on_failed_checks() {
+	local failed count
+	failed=$(checks_that failed)
+	count=$(jq 'length' <<<"$failed")
+	[ "$count" != "0" ] || return 0
+	echo "⚠ $count FAILED check(s):" >&2
+	jq -r '.[] | "    - \(.context) (\(.state))"' <<<"$failed" >&2
+	unattended || return 0
+	echo "Refusing to merge over FAILED checks with nobody to ask (--yes, or no terminal)." >&2
+	exit 2
+}
+
+# --auto (#2487): ARM platform auto-merge and exit. The mergeable bail and
+# the stranded-thread check below do not run — GitHub holds the merge until
+# the branch ruleset is satisfied, WHATEVER it requires. NOTE
 # (Phase 1 r1): gh's clean-status fallback means a PR that ALREADY
 # satisfies the ruleset is merged IMMEDIATELY by this call rather than
 # armed — the post-call verification below detects which outcome happened
@@ -181,13 +218,9 @@ if [ "$AUTO" = "1" ]; then
 		echo "PR #$PR is $pr_state — cannot arm auto-merge; refusing" >&2
 		exit 2
 	fi
-	# Warn (not refuse) on currently-FAILED checks: the ruleset holds the
-	# merge only on REQUIRED checks, so a red non-required check would ride
-	# through — make it visible before the approval.
-	failed_now=$(printf '%s' "$STATE" | jq -r '[.checks[] | select(.state == "FAILURE" or .state == "ERROR" or .state == "CANCELLED" or .state == "TIMED_OUT")] | length')
-	if [ "$failed_now" -gt 0 ]; then
-		echo "⚠ $failed_now check(s) currently FAILED. The ruleset blocks the merge only on REQUIRED checks — a red non-required check will NOT stop the platform merge." >&2
-	fi
+	# The ruleset holds the merge only for REQUIRED checks, so any other that
+	# failed would ride through (#2725).
+	stop_on_failed_checks
 	# #2567: approving-review gate — runs in the arm path too. Until the
 	# native ruleset requires an approving review, an armed PR would merge
 	# on green checks alone; the wrapper is the only place the policy holds.
@@ -315,23 +348,12 @@ if [ "$mergeable" != "MERGEABLE" ]; then
 	exit 2
 fi
 
-# Warn on failing checks. Distinguish PENDING/IN_PROGRESS from FAILURE.
-FAILED_JSON=$(printf '%s' "$STATE" | jq -c '[.checks[] | select(.state == "FAILURE" or .state == "ERROR" or .state == "CANCELLED" or .state == "TIMED_OUT")]')
-PENDING_JSON=$(printf '%s' "$STATE" | jq -c '[.checks[] | select(.state == "PENDING" or .state == "IN_PROGRESS" or .state == "QUEUED")]')
-failed_count=$(printf '%s' "$FAILED_JSON" | jq 'length')
+stop_on_failed_checks
+# One still running did not fail, and does not stop the merge.
+PENDING_JSON=$(checks_that running)
 pending_count=$(printf '%s' "$PENDING_JSON" | jq 'length')
-if [ "$failed_count" != "0" ]; then
-	echo "⚠ $failed_count FAILED check(s):" >&2
-	printf '%s' "$FAILED_JSON" | jq -r '.[] | "    - " + .context + " (" + .state + ")"' >&2
-	# In non-interactive APPROVE=1 mode, refuse to merge over failures —
-	# the whole point of the wrapper is to be a safer merge gate.
-	if [ "${APPROVE:-0}" = "1" ] && [ ! -t 0 ]; then
-		echo "Refusing to merge over FAILED checks in non-interactive APPROVE=1 mode." >&2
-		exit 2
-	fi
-fi
 if [ "$pending_count" != "0" ]; then
-	echo "ℹ $pending_count check(s) still running (PENDING/IN_PROGRESS):" >&2
+	echo "ℹ $pending_count check(s) still running:" >&2
 	printf '%s' "$PENDING_JSON" | jq -r '.[] | "    - " + .context' >&2
 fi
 
@@ -340,13 +362,13 @@ fi
 # OWNER_NAME hoisted to the top with HEAD_OID (#2567).
 OWNER="${OWNER_NAME%/*}"
 NAME="${OWNER_NAME#*/}"
-if ! STRANDED=$(gh api graphql -f query="query { repository(owner: \"$OWNER\", name: \"$NAME\") { pullRequest(number: $PR) { reviewThreads(first: 100) { nodes { isResolved isOutdated } } } } }" \
-	--jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false and .isOutdated == true)] | length' 2>&1); then
+if ! STRANDED=$(gh_read api graphql -f query="query { repository(owner: \"$OWNER\", name: \"$NAME\") { pullRequest(number: $PR) { reviewThreads(first: 100) { nodes { isResolved isOutdated } } } } }" \
+	--jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false and .isOutdated == true)] | length'); then
 	echo "⚠ stranded-thread query failed: $STRANDED" >&2
 	echo "  Cannot verify PR #$PR is clear of unresolved CR threads — investigate before merge." >&2
-	# Non-interactive APPROVE=1: refuse rather than merge-in-the-dark (matches FAILED-check gate posture above).
-	if [ "${APPROVE:-0}" = "1" ] && [ ! -t 0 ]; then
-		echo "Refusing to merge when stranded-thread check couldn't run in non-interactive APPROVE=1 mode." >&2
+	# Nobody is asked: refuse rather than merge in the dark, as above.
+	if unattended; then
+		echo "Refusing to merge when the stranded-thread check couldn't run, with nobody to ask." >&2
 		exit 2
 	fi
 elif [ "$STRANDED" != "0" ]; then
@@ -394,8 +416,8 @@ echo "✓ Merged PR #$PR ($METHOD)"
 # fetch/pull that could move origin/main. This guarantees the tag (if
 # --tag was passed) references the PR's actual mergeCommit.oid, not some
 # later commit that landed on main between our fetch and rev-parse.
-MERGE_SHA=$(gh pr view "$PR" --json mergeCommit --jq '.mergeCommit.oid' 2>&1)
-if [ -z "$MERGE_SHA" ] || [ "$MERGE_SHA" = "null" ]; then
+MERGE_SHA=$(gh_read pr view "$PR" --json mergeCommit --jq '.mergeCommit.oid') || true
+if ! [[ $MERGE_SHA =~ ^[0-9a-f]{40}$ ]]; then
 	echo "Could not resolve merge commit SHA for PR #$PR (gh returned: $MERGE_SHA)" >&2
 	exit 2
 fi
@@ -408,11 +430,14 @@ if ! git_out=$(git checkout main 2>&1); then
 	echo "  Merge succeeded remotely; fix local worktree before deploy." >&2
 	exit 2
 fi
-if ! git_out=$(git pull --ff-only 2>&1); then
+if ! git_out=$(git pull --ff-only --quiet 2>&1); then
 	echo "⚠ git pull --ff-only failed: $git_out" >&2
 	echo "  Local main behind or diverged — resolve before deploy." >&2
 	exit 2
 fi
+# What a git hook said about the pull: the one that starts a release says here
+# why it did not (#2725).
+[ -z "$git_out" ] || printf '%s\n' "$git_out"
 # (#2699) Drop the remote-tracking refs of branches GitHub deleted, this PR's
 # head among them, so `git branch -r` lists only live branches. The hook that
 # was meant to do this never ran, and this wrapper is how every merge happens.

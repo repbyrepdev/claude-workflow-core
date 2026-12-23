@@ -9,6 +9,19 @@
 HOOK_RUNS_LOG="${HOOK_RUNS_LOG:-.claude/hook-runs.jsonl}"
 SKILL_USES_LOG="${SKILL_USES_LOG:-.claude/skill-uses.jsonl}"
 
+# _log_line <log>: append stdin to it. A relative log is at the top of the
+# repository, whichever of its folders the hook runs in: each folder got a
+# .claude of its own (#2725).
+_log_line() {
+	local log="$1"
+	case "$log" in
+	/*) ;;
+	*) log="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/$log" ;;
+	esac
+	mkdir -p "$(dirname "$log")" 2>/dev/null
+	cat >>"$log" 2>/dev/null
+}
+
 # hook_log_run <hook_path> <exit_code> <start_epoch>
 hook_log_run() {
 	local hook_path="$1"
@@ -17,13 +30,12 @@ hook_log_run() {
 	local end
 	end=$(date +%s)
 	local duration=$((end - start))
-	mkdir -p "$(dirname "$HOOK_RUNS_LOG")" 2>/dev/null
 	jq -nc \
 		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		--arg hook "$(basename "$hook_path")" \
 		--argjson exit "$exit_code" \
 		--argjson s "$duration" \
-		'{timestamp: $ts, hook: $hook, exit: $exit, duration_s: $s}' >>"$HOOK_RUNS_LOG" 2>/dev/null
+		'{timestamp: $ts, hook: $hook, exit: $exit, duration_s: $s}' 2>/dev/null | _log_line "$HOOK_RUNS_LOG"
 }
 
 # v4.26 (#626): SSOT reader for the .claude/.session-state/current-pr.txt
@@ -55,11 +67,10 @@ skill_log_use() {
 	local skill="$1"
 	local trigger="${2:-}"
 	local source="${3:-natural}"
-	mkdir -p "$(dirname "$SKILL_USES_LOG")" 2>/dev/null
 	jq -nc \
 		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		--arg skill "$skill" \
 		--arg trigger "$trigger" \
 		--arg source "$source" \
-		'{timestamp: $ts, skill: $skill, trigger: $trigger, source: $source}' >>"$SKILL_USES_LOG" 2>/dev/null
+		'{timestamp: $ts, skill: $skill, trigger: $trigger, source: $source}' 2>/dev/null | _log_line "$SKILL_USES_LOG"
 }

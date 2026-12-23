@@ -5,7 +5,7 @@
 # bootstrap-manifest.yml) and had NO gate — a base/overlay edit committed
 # without re-running compose-coderabbit.sh silently shipped a stale config.
 # These drive the REAL gate + the REAL compose script inside a sandbox git
-# repo (empty canonical hooks/_lib fixture dirs sit next to the symlinked
+# repo (nearly empty canonical hooks/_lib fixture dirs sit next to the symlinked
 # compose script so the #2254 exclusion pass composes deterministically and
 # never ingests the plugin's live hook tree).
 
@@ -22,6 +22,7 @@ setup() {
 		git init -q
 		git -c user.email=t@t -c user.name=t commit --allow-empty -q -m init
 		mkdir -p scripts hooks _lib
+		cp "$BATS_TEST_DIRNAME/../../../_lib/review-base.sh" _lib/ # compose stops without it
 		ln -s "$COMPOSE_REAL" scripts/compose-coderabbit.sh
 		printf 'reviews:\n  profile: chill\n' >.coderabbit.base.yaml
 		printf 'reviews:\n  request_changes_workflow: true\n' >.coderabbit.overlay.yaml
@@ -210,6 +211,7 @@ teardown() {
 	printf '#!/bin/bash\necho x\n' >hooks/x.sh
 	mkdir -p .claude/hooks .claude/_lib
 	cp hooks/x.sh .claude/hooks/x.sh
+	git add .claude && git -c user.email=t@t -c user.name=t commit -qm "the target has this mirror"
 	COMPOSE_CR_CONSUMER_HOOKS_DIR="$TEST_TMP/.claude/hooks" \
 		COMPOSE_CR_CONSUMER_LIB_DIR="$TEST_TMP/.claude/_lib" \
 		bash scripts/compose-coderabbit.sh --base .coderabbit.base.yaml \
@@ -219,6 +221,41 @@ teardown() {
 	run bash "$GATE"
 	[ "$status" -eq 0 ]
 	[ -z "$output" ] # clean pass is silent
+}
+
+@test "a config that leaves the branch's new plugin file readable passes, and the next branch excludes it (#2725)" {
+	_compose() {
+		bash scripts/compose-coderabbit.sh --base .coderabbit.base.yaml \
+			--overlay .coderabbit.overlay.yaml --out .coderabbit.yaml >/dev/null 2>&1 && git add -A
+	}
+	_excluded() { yq -r '.reviews.path_filters // [] | .[]' .coderabbit.yaml | tr '\n' ' '; }
+	cd "$TEST_TMP" || return 1
+	git branch -M main
+	git checkout -qb feat/x
+	printf '#!/bin/bash\necho x\n' >hooks/x.sh
+	mkdir -p .claude/hooks .claude/_lib
+	cp hooks/x.sh .claude/hooks/
+	cp _lib/review-base.sh .claude/_lib/
+	printf 'reviews:\n  request_changes_workflow: false\n' >.coderabbit.overlay.yaml
+	_compose
+	[ "$(_excluded)" = "!.claude/_lib/review-base.sh " ]
+	run bash "$GATE"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+	git -c user.email=t@t -c user.name=t commit -qm "bring x"
+	git checkout -q main
+	git merge -q feat/x
+	git checkout -qb feat/y
+	printf 'reviews:\n  request_changes_workflow: true\n' >.coderabbit.overlay.yaml
+	git add -A
+	run bash "$GATE"
+	[ "$status" -eq 1 ]
+	[[ $output == *"drifts from compose"*"Fix: scripts/compose-coderabbit.sh --base"* ]] || return 1
+	_compose
+	[ "$(_excluded)" = "!.claude/hooks/x.sh !.claude/_lib/review-base.sh " ]
+	run bash "$GATE"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
 }
 
 @test "hook-sibling compose fallback POSITIVE path works (r2 pr-test-analyzer)" {
@@ -231,6 +268,7 @@ teardown() {
 	# (.claude/scripts/../hooks + ../_lib) — create them empty so the
 	# exclusion pass composes deterministically (same as the top-level layout).
 	mkdir -p .claude/pre-commit-hooks .claude/scripts .claude/hooks .claude/_lib
+	cp _lib/review-base.sh .claude/_lib/ # as in setup
 	cp "$GATE" .claude/pre-commit-hooks/compose-coderabbit-regen.sh
 	ln -s "$COMPOSE_REAL" .claude/scripts/compose-coderabbit.sh
 	printf 'reviews:\n  request_changes_workflow: false\n' >.coderabbit.overlay.yaml

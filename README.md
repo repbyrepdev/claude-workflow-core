@@ -44,9 +44,16 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 | --- | --- | --- |
 | `pre-compact-flush.sh` | `PreCompact` | Snapshot session log + state before `/compact` summarization |
 | `persist-session-state.sh` | `PostToolUse` | Write current PR/branch/cmd to `.claude/.session-state/` |
-| `restore-session-state.sh` | `SessionStart` | Surface `additionalContext` from .session-state on resume |
+| `restore-session-state.sh` | `SessionStart` | Name the branch's open pull request and the last workflow command from there |
 
 All hooks use `git rev-parse --show-toplevel || pwd` so they work in any cwd.
+
+### What a session is told at its start (#2726)
+
+`session-start-report.sh` shows two kinds of notes. What failed, a deploy that is
+due and what the next push will be refused for are shown at every start. All
+others are shown when they are new or changed, and again after a week; in between,
+one line names them. `bash hooks/session-start-report.sh --all` prints them all.
 
 ### What a hook's header sets
 
@@ -71,9 +78,9 @@ The installers read these lines from the first 30 of a hook, and
    `run.sh status` lists what is left to settle. Only blockers have to be
    settled: fixed, or refuted with evidence.
 3. The push. `hooks/pre-push-pipeline-gate.sh` lets a branch through once its
-   review is recorded, no blocker is open, and its changed scripts passed their
-   tests. Later fixes need no second review until the branch has outgrown the
-   first (`_lib/branch-review.sh` holds the rule).
+   review is recorded, no blocker is open, its changed scripts passed their
+   tests, and its changed suites passed. Later fixes need no second review until
+   the branch has outgrown the first (`_lib/branch-review.sh` holds the rule).
 4. CodeRabbit reviews the pull request. `run.sh pr wait` is the one waiter:
    it returns with what to do next, and knows a real verdict from a check that
    passed because the review was skipped, paused or out of allowance.
@@ -96,7 +103,7 @@ Server-side workflow gates (`.github/workflows/pr-lint.yml`, `pr-labeler.yml`) h
 | PR creation | `github-pr-creation/run.sh` + `pr-lint-check.sh` (#119 body validation) | `pr-lint.yml` (Closes/headings/area:*) |
 | PR creation | `github-pr-creation/run.sh` (#121 auto-create missing milestone) | (none; manual UI step) |
 | PR creation | `github-pr-creation/run.sh` (#122 calls feature-branch verify) | (none; manual) |
-| Pre-push | `hooks/pre-push-pipeline-gate.sh` (the branch's one review, the tests of changed scripts) | (none; local) |
+| Pre-push | `hooks/pre-push-pipeline-gate.sh` (the branch's one review, the tests of changed scripts, the changed suites) | (none; local) |
 | Turn end | `hooks/next-task-stop-nudge.sh` (#2555 next open task) | (none; session-local) |
 | Every tool call | `hooks/task-queue-track.sh` (#2555 stale `in_progress` item) | (none; session-local) |
 
@@ -205,7 +212,7 @@ coverage as one atomic step.
 
 Once the bump merges to main:
 
-- **`post-merge-release-fire` hook** (#88) — git post-merge hook.
+- **`scripts/post-merge-release-fire.sh`** (#88) — run by git's post-merge hook.
   Detects `plugin.json.version` change vs first-parent baseline.
   Auto-fires `scripts/release.sh` detached (setsid+nohup on Linux,
   nohup on macOS), logs to `.claude/logs/release-auto-fire.jsonl`
@@ -218,10 +225,9 @@ Once the bump merges to main:
   #86). Remote-mode operators today must use the manual fallback
   (step 6 below) until that workflow ships.
 
-The post-merge hook wiring is **NOT** auto-installed today. Add the
-snippet from the header of `hooks/post-merge-release-fire.sh` to
-`.git/hooks/post-merge` manually (one-time per checkout). Auto-wire
-via `install-machine.sh` is tracked as a follow-up.
+`scripts/install-plugin-git-hooks.sh`, which `scripts/install-machine.sh`
+runs too, writes git's post-merge hook. Run it once per clone, and again
+when `--check` says that the hook is an older one.
 
 ### 4. Verify cache populated
 

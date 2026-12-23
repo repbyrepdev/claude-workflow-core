@@ -46,7 +46,7 @@ _install_gh_shim() {
 case "$1 $2" in
 "pr view")
 	case "$*" in
-	*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
+	*mergeStateStatus*) printf '%s\n' "$FAKE_STATE" ;;
 	# The #2687 recovery query; FAKE_PR_HEAD defaults to the verified head.
 	*"--json state,headRefOid"*) printf '%s %s\n' "${FAKE_PR_STATE:-OPEN}" "${FAKE_PR_HEAD-beadbead000011112222333344445555666bead0}" ;;
 	*autoMergeRequest*)
@@ -60,6 +60,7 @@ case "$1 $2" in
 	*) echo "{}" ;;
 	esac
 	;;
+"pr checks") jq -c .checks <<<"$FAKE_STATE" ;;
 "pr merge")
 	printf '%s\n' "$*" >>"$GH_ARGS_LOG"
 	# FAKE_MERGE_RC: gh merged (or not, per FAKE_PR_STATE) and then failed,
@@ -241,14 +242,16 @@ _state() { # $1=state $2=failed_count $3=mergeable(default MERGEABLE)
 	[[ $output == *"--delete-branch has no effect on an ARMED merge"* ]]
 }
 
-@test "--auto warns on currently-FAILED checks before arming" {
+@test "--auto arms nothing over a FAILED check when nobody is asked (#2725)" {
 	_install_gh_shim
 	export FAKE_STATE FAKE_POST
 	FAKE_STATE=$(_state OPEN 1)
 	FAKE_POST='{"state":"OPEN","armed":true,"queued":false,"head":"abc1234"}'
 	run bash -c "APPROVE=1 bash '$SCRIPT' --pr 55 --auto </dev/null"
-	[ "$status" -eq 0 ]
-	[[ $output == *"currently FAILED"* ]]
+	[ "$status" -eq 2 ]
+	[[ $output == *"Refusing to merge over FAILED checks"* ]] || return 1
+	run grep '^pr merge' "$GH_ARGS_LOG"
+	[ "$status" -ne 0 ]
 }
 
 @test "#2687 --auto: gh fails after an immediate merge at the verified head: reports the merge (rc 0)" {

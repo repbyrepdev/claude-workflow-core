@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # covers: _lib/test-pass.sh
-# (#2720) When the tests of a script have passed: the one rule of the commit
-# gate and the push gate, over the log that scripts/test.sh writes.
+# (#2720) When the tests of a script, or a suite, have passed: the one rule of
+# the commit gate and the push gate, over the log that scripts/test.sh writes.
 
 load ../assert
 
@@ -31,8 +31,8 @@ _ran() { # <suite> <hours ago> <status> <major version of bash, or null> [baseli
 			baseline: $baseline, shell_major: $major, tested_files: [{path: "hooks/x.sh", hash: $hash}]}' >>"$LOG"
 }
 
-# The answer for hooks/x.sh as staged, or in the commit given.
-_check() { run test_pass_check "$LOG" "${1:-}" hooks/x.sh; }
+# The answer for hooks/x.sh, or another file, as staged or in the commit given.
+_check() { run test_pass_check "$LOG" "${1:-}" "${2:-hooks/x.sh}"; }
 
 # There is no pass, and no suite that failed.
 _not_tested() { [ "$status" -eq 1 ] && [ "$output" = "" ]; }
@@ -125,6 +125,45 @@ tests/b.bats	3" ]
 	[ "$status" -eq 0 ]
 }
 
+@test "a suite passes by its own runs, with its scripts as they are now (#2726)" {
+	_ran b 1 pass 5
+	# It covers this suite as well, which is not a run of it.
+	jq -c --arg hash "$(compute_semantic_hash_blob :tests/a.bats)" \
+		'.tested_files += [{path: "tests/a.bats", $hash}]' "$LOG" >both && mv both "$LOG"
+	_check "" tests/a.bats
+	_not_tested
+	_ran a 1 pass 5
+	_check "" tests/a.bats
+	[ "$status" -eq 0 ]
+	printf '#!/bin/bash\necho bye\n' >hooks/x.sh
+	git add hooks/x.sh
+	_check "" tests/a.bats
+	_not_tested
+	_check HEAD tests/a.bats
+	[ "$status" -eq 0 ]
+	# A script that is gone since does not count against it.
+	git rm -qf hooks/x.sh
+	_check "" tests/a.bats
+	[ "$status" -eq 0 ]
+	echo two >tests/a.bats
+	git add tests/a.bats
+	_check "" tests/a.bats
+	_not_tested
+}
+
+@test "a suite that names no script is asked for like any other, and its failure is named (#2726)" {
+	_ran a 2 pass 5
+	_ran a 1 fail 3
+	jq -c '.tested_files = []' "$LOG" >bare.jsonl
+	mv bare.jsonl "$LOG"
+	_check "" tests/a.bats
+	[ "$status" -eq 1 ]
+	[ "$output" = "tests/a.bats	3" ]
+	_ran a 0 pass 3
+	_check "" tests/a.bats
+	[ "$status" -eq 0 ]
+}
+
 @test "the weekly baseline counts for a week, once a suite passed under both kinds of bash (#2645)" {
 	_ran a 160 pass 3 baseline
 	_check
@@ -198,6 +237,11 @@ tests/b.bats	3" ]
 	printf '#!/bin/bash\n# bats-required: 1\n' >hooks/x.sh
 	git add hooks/x.sh
 	run test_pass_not_needed "" hooks/x.sh
+	[ "$status" -ne 0 ]
+	# In a suite the line is part of a script that it writes (#2726).
+	echo '# bats-required: 0' >tests/a.bats
+	git add tests/a.bats
+	run test_pass_not_needed "" tests/a.bats
 	[ "$status" -ne 0 ]
 }
 

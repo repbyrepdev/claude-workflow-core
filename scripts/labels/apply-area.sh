@@ -62,7 +62,7 @@ done
 # Gather the file list from whichever source was requested.
 case "$MODE" in
 pr)
-	CHANGED=$(gh pr diff "$PR" --name-only 2>&1) || scm_fail "gh pr diff failed: $CHANGED"
+	CHANGED=$(gh_read pr diff "$PR" --name-only) || scm_fail "gh pr diff failed"
 	;;
 range)
 	CHANGED=$(git diff --name-only "$RANGE" 2>&1) || scm_fail "git diff failed: $CHANGED"

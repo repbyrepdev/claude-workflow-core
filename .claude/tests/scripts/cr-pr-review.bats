@@ -101,6 +101,17 @@ _scene() {
 		 reviews: [], runs: [cr({})], statuses: [], comments: [], threads: []} | '"$1" >"$SCENES/$N.json"
 }
 
+# What CodeRabbit writes into its comment when it does not approve, as a JSON
+# string. _notice <its reason> [<the commit it is about>]
+_notice() {
+	jq -n --arg why "$1" --arg about "${2:-${HEAD:0:12}}" '"<!-- approval_notice_start -->\n**Automatic approval withheld**\n\n" + $why
+		+ "\n\nCommit: `" + $about + "`.\n<!-- approval_notice_end -->\n\nThe rest of its comment."'
+}
+# shellcheck disable=SC2016  # its Markdown
+EXCLUDED='The saved review excluded files that the target branch'"'"'s `reviews.path_filters` include. Restore coverage for those files and run a full review.
+
+A reviewer can post `@coderabbitai approve` as a new top-level comment to request approval.'
+
 # $1 = jq on the first scene that gives a time → the clock time it is printed as.
 _clock() { jq -r "$1 | strflocaltime(\"%H:%M\")" "$SCENES/1.json"; }
 
@@ -186,6 +197,67 @@ _asked() { grep -c '^pr comment 7 --body @coderabbitai review$' "$SCENES/calls" 
 	run "$CMD" status 7
 	[ "$status" -eq 3 ]
 	assert_output_contains "it approves this commit by itself"
+}
+
+@test "an approval that CodeRabbit withholds does not come by itself: its reason, at once (#2725)" {
+	local verb review
+	for review in DISMISSED CHANGES_REQUESTED; do
+		for verb in status wait; do
+			_play
+			_scene '.reviews = [review("'"$review"'"; $head; 60)] | .comments = [note('"$(_notice "$EXCLUDED")"'; 60)]'
+			run "$CMD" "$verb" 7
+			[ "$status" -eq 4 ]
+			assert_output_contains "CodeRabbit withholds its approval of commit 11111111:"
+			assert_output_contains "    The saved review excluded files that the target branch's \`reviews.path_filters\` include."
+			assert_output_contains "Remove the reason and push."
+			assert_output_lacks "coderabbitai approve"
+			assert_output_lacks "by itself"
+			[ ! -e "$SCENES/slept" ]
+		done
+	done
+}
+
+@test "a withheld approval beside open threads: both in one push" {
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)] | .comments = [note('"$(_notice "$EXCLUDED")"'; 60)]
+		| .threads = [thread("T1"; "Minor"; "Quote the path.")]'
+	run "$CMD" status 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "[minor] a.sh:12  Quote the path."
+	assert_output_contains "Fix what is open above in the same commit."
+	assert_output_lacks "nothing here is serious"
+}
+
+@test "approval withheld for the open threads is a change request like any other" {
+	# shellcheck disable=SC2016  # its Markdown
+	local why='1 review thread is still open and must be resolved first:
+
+- [`a.sh:12`](https://github.com/o/r/pull/7#discussion_r1)
+
+Resolve them on the pull request. A reviewer with write access can also post `@coderabbitai approve` as a new top-level comment to resolve the threads CodeRabbit started and request approval. Other requirements can still hold approval.'
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)] | .comments = [note('"$(_notice "$why")"'; 60)]
+		| .threads = [thread("T1"; "Minor"; "Quote the path.")]'
+	run "$CMD" status 7
+	[ "$status" -eq 1 ]
+	assert_output_contains "nothing here is serious"
+	assert_output_lacks "withholds"
+	_play
+	_scene '.reviews = [review("CHANGES_REQUESTED"; $head; 60)] | .comments = [note('"$(_notice "${why/1 review thread is/7 CodeRabbit review threads are}")"'; 60)]'
+	run "$CMD" status 7
+	[ "$status" -eq 3 ]
+	assert_output_contains "it approves this commit by itself"
+}
+
+@test "a withheld approval is over with the next commit, and with the next request for a review" {
+	_scene '.comments = [note('"$(_notice "$EXCLUDED" "${OLD:0:12}")"'; 60)]'
+	run "$CMD" status 7
+	[ "$status" -eq 0 ]
+	assert_output_lacks "withholds"
+	_play
+	_scene '.comments = [note('"$(_notice "$EXCLUDED")"'; 120),
+		{id: 6, user: {login: "someone"}, body: "@coderabbitai full review", created_at: ago(60)}]'
+	run "$CMD" status 7
+	[ "$status" -eq 3 ]
+	assert_output_contains "CodeRabbit was asked at"
 }
 
 @test "a review without a verdict and nothing open can merge: the merge step asks" {

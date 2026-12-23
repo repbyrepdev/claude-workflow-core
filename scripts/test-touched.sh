@@ -28,7 +28,8 @@ set -euo pipefail
 # When to use this vs full `scripts/test.sh`:
 #   - Iteration loop, between edits → test-touched.sh (fast)
 #   - Before commit and before push → nothing more: both gates ask for a pass
-#     of each changed script, and the commit gate runs what has none
+#     of each changed script, and the commit gate runs what has none. The push
+#     gate asks for one of each changed suite too, which this has run
 #   - The full suite → the weekly baseline run, which also covers what this
 #     cannot see: a suite that only uses a changed script and does not name it
 

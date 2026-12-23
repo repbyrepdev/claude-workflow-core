@@ -26,10 +26,6 @@ on:
 
 # Pure read-only label/body check. No write, no secrets needed.
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read  # actions/checkout needs this — setting any perm defaults the rest to none
   pull-requests: read
@@ -117,7 +113,7 @@ jobs:
           fi
           FOUND=false
           for label in $AREA_LABELS; do
-            if echo "$LABELS" | grep -q "\"$label\""; then
+            if grep -q "\"$label\"" <<<"$LABELS"; then
               FOUND=true
               break
             fi
@@ -136,7 +132,7 @@ jobs:
         # checks per run (same UX as before) while still billing as 1 job.
         if: always() && !cancelled()
         run: |
-          if echo "$BODY" | grep -qiE "(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?|advance[sd]?) #[0-9]+"; then
+          if grep -qiE "(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?|advance[sd]?) #[0-9]+" <<<"$BODY"; then
             echo "Issue link found"
           else
             echo "::error::PR body must reference an issue (e.g., 'Closes #47' or 'Advances #47')"
@@ -157,7 +153,7 @@ jobs:
             # bodies — a heading inside prose or a fenced code block is NOT a
             # match. The two fixed headings have no ERE metacharacters, so no
             # escaping step is needed here. (#205)
-            if ! echo "$BODY" | grep -qE "^${heading}[[:space:]]*$"; then
+            if ! grep -qE "^${heading}[[:space:]]*$" <<<"$BODY"; then
               MISSING="$MISSING $heading"
             fi
           done

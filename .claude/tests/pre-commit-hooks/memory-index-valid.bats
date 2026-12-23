@@ -12,6 +12,8 @@
 # the frontmatter check (indexed + under caps + non-feedback ⇒ every OTHER
 # check passes, leaving the `type:` rule as the only variable).
 
+load ../assert
+
 setup() {
 	HOOK="${BATS_TEST_DIRNAME}/../../../pre-commit-hooks/memory-index-valid.sh"
 	[ -f "$HOOK" ]
@@ -77,4 +79,21 @@ EOF
 	run env MEMORY_DIR="$MEM_TMP" MEMORY_CHECK=1 bash "$HOOK"
 	[ "$status" -eq 1 ]
 	[[ $output == *"missing 'type:'"* ]]
+}
+
+@test "without MEMORY_DIR, the folder is the one of the main checkout, and of no other project (#2726)" {
+	local projects="$BATS_TEST_TMPDIR/.claude/projects" own
+	git init -q "$BATS_TEST_TMPDIR/repo"
+	cd "$BATS_TEST_TMPDIR/repo"
+	git -c user.email=t@t -c user.name=t commit -q --allow-empty -m one
+	git worktree add -q ../wt
+	own="$projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/memory"
+	mkdir -p "$own" "$projects/-other/memory"
+	echo '# Memory index' | tee "$own/MEMORY.md" >"$projects/-other/memory/MEMORY.md"
+	touch "$own/own.md" "$projects/-other/memory/other.md"
+	cd ../wt
+	run env -u MEMORY_DIR HOME="$BATS_TEST_TMPDIR" MEMORY_CHECK=1 bash "$HOOK"
+	[ "$status" -eq 1 ]
+	assert_output_contains "orphan memory: own.md not indexed"
+	assert_output_lacks "other.md"
 }

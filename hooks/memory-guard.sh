@@ -47,8 +47,10 @@ else
 	echo "memory-guard: _lib/call-repo.sh missing — judging '$PWD', which may not be the repo this call works in" >&2
 fi
 
-# The rules are the call's repo's own (read after entering it, #2668).
-RULES_FILE=".claude/hooks/memory-guard.rules.json"
+# The rules are the call's repo's own (read after entering it, #2668), at its
+# top whichever folder the call starts in: from a subfolder every rule, the
+# blocking ones too, was passed over (#2725).
+RULES_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/hooks/memory-guard.rules.json"
 [ -f "$RULES_FILE" ] || exit 0
 
 tool_name=$(echo "$input" | jq -r '.tool_name // empty')

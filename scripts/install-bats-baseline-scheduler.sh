@@ -8,7 +8,8 @@ set -euo pipefail
 #   hooks/pre-push-pipeline-gate.sh      "rely on weekly baseline cron
 #                                         (check: ... --verify)"
 #   hooks/session-start-report.sh        "install via ..."
-#   hooks/session-start-report.sh        "cron may be broken. Verify: ..."
+#   hooks/session-start-report.sh        "The weekly run of all tests is N
+#                                         days old. See ... --verify"
 #
 # (Line numbers deliberately omitted. The first version cited :859; this
 # branch then moved that line twice, to :884 and back to :858, so the
@@ -38,7 +39,9 @@ set -euo pipefail
 # (#2645 item 4) The whole suite twice: under bash 3.2, which stock macOS
 # runs, and under a modern bash. The two runs prove different things
 # (AGENTS.md), so the gates count a baseline only when both passed
-# (_lib/test-pass.sh); each row records the bash it ran under. The old
+# (_lib/test-pass.sh); each row records the bash it ran under. The job ends
+# with an error when either run does (#2726): it used to end like the second,
+# so whoever asked launchd about it never heard of a failure in the first. The old
 # command passed `--full`, a flag scripts/test.sh does not have: it would have
 # failed at once, every week, had the job ever been installed.
 #
@@ -123,7 +126,8 @@ if [ -z "${SCHED_NEW_BASH:-}" ]; then
 	done
 fi
 SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
-SCHED_CMD="{ TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; }"
+# No "&", "<" or "%" in the command: it goes into the plist and the crontab as it is.
+SCHED_CMD="{ TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; old=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; exit \$((old | \$?)); }"
 CRON_LINE="$SCHED_MINUTE $SCHED_HOUR * * $SCHED_WEEKDAY cd $REPO_ROOT && $SCHED_CMD >>$BASELINE_LOG 2>&1"
 CRON_TAG="# claude-workflow-core bats baseline (#2642)"
 
@@ -214,7 +218,10 @@ PLIST
 # for a job launchd has never heard of — the unfalsifiable "cron may be
 # broken" state this script exists to end.
 #
-# Echoes: loaded | written-not-loaded | absent | unknown
+# A job that runs another command than this version writes is outdated: an
+# older version installed it, and its runs can prove less (#2726).
+#
+# Echoes: loaded | outdated | written-not-loaded | absent | unknown
 _install_state() {
 	case "$PLATFORM" in
 	launchd)
@@ -226,7 +233,11 @@ _install_state() {
 		local lrc=0
 		launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || lrc=$?
 		if [ "$lrc" -eq 0 ]; then
-			printf 'loaded\n'
+			if grep -qF -- "$SCHED_CMD" "$PLIST" 2>/dev/null; then
+				printf 'loaded\n'
+			else
+				printf 'outdated\n'
+			fi
 		elif [ "$lrc" -ne 113 ]; then
 			# ANY rc other than 0 or 113 means the QUERY failed, not that the
 			# job is absent — no gui domain over ssh, denied, broken launchd.
@@ -243,19 +254,22 @@ _install_state() {
 	cron)
 		local out crc=0
 		out=$(crontab -l 2>/dev/null) || crc=$?
+		out=$(_cron_entry <<<"$out")
 		if [ "$crc" -gt 1 ]; then
 			printf 'unknown\n'
-		elif grep -qF "$CRON_TAG" <<<"$out"; then
+		elif [ -z "$out" ]; then
+			printf 'absent\n'
+		elif grep -qF -- "$SCHED_CMD" <<<"$out"; then
 			printf 'loaded\n'
 		else
-			printf 'absent\n'
+			printf 'outdated\n'
 		fi
 		;;
 	esac
 }
 
 _is_installed() {
-	[ "$(_install_state)" = "loaded" ]
+	case "$(_install_state)" in loaded | outdated) ;; *) return 1 ;; esac
 }
 
 # This repository's cron entry is the tag line and, right after it, a job
@@ -419,7 +433,7 @@ _verify() {
 	# Two independent questions, reported separately — "scheduled" and
 	# "actually ran recently" fail for different reasons and have different
 	# fixes, and collapsing them is how a broken cron reads as healthy.
-	# Report the STATE, not a boolean. _install_state distinguishes four
+	# Report the STATE, not a boolean. _install_state distinguishes five
 	# outcomes and collapsing them to installed/not-installed throws away
 	# exactly the one that matters: a plist written but never loaded is the
 	# unfalsifiable "cron may be broken" case this script exists to end,
@@ -430,6 +444,10 @@ _verify() {
 	case "$state" in
 	loaded)
 		echo "scheduler:  installed and loaded ($PLATFORM)"
+		;;
+	outdated)
+		echo "scheduler:  OUTDATED ($PLATFORM) — an older version of this script installed the job, and it runs another command. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
+		rc=1
 		;;
 	written-not-loaded)
 		echo "scheduler:  plist WRITTEN BUT NOT LOADED ($PLATFORM) — launchd does not know about $LABEL, so nothing will fire. Re-run --install, or: launchctl bootstrap gui/$(id -u) $PLIST" >&2

@@ -48,6 +48,9 @@ for arg in "$@"; do
 	esac
 done
 
+# Before the cd below: $0 may be a relative path.
+PLUGIN_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+
 # Resolve REPO_ROOT from current dir (not script location) so the wrapper
 # operates on whatever repo the caller is in — required for tests that run
 # inside a temporary repo.
@@ -234,28 +237,18 @@ if [ -z "$MESSAGE" ]; then
 	exit 2
 fi
 
-# CR-in-CI #743 r2 major: delegate to factored validator (.claude/scripts/
-# commit/validate-message.sh) — full SSOT schema check, not just lightweight
-# inline lint. Single SSOT for commit-message rules; same validator post-
-# commit-template-lint.sh now uses. For Copilot drafts: rc != 0 → exit 4.
-# For operator-supplied: warn-only (validator stderr → user, then proceed).
-VALIDATOR="$REPO_ROOT/.claude/scripts/commit/validate-message.sh"
-LINT_RC=0
-if [ -x "$VALIDATOR" ]; then
-	VALIDATOR_OUT=$(printf '%s' "$MESSAGE" | "$VALIDATOR" 2>&1 >/dev/null) || LINT_RC=$?
-	if [ "$LINT_RC" -ne 0 ] && [ -n "$VALIDATOR_OUT" ]; then
-		# Surface validator warnings to stderr regardless of source
-		# (operator gets to see them and decide; Copilot path also
-		# fails-closed below).
-		printf '%s\n' "$VALIDATOR_OUT" >&2
-	fi
-	if [ "$LINT_RC" -ne 0 ] && [ "${MESSAGE_FROM_COPILOT:-0}" = "1" ]; then
+# The check against .github/commit-template.yml is the plugin's own script, in
+# every repository (#2725). This asked for a copy of it in .claude/scripts,
+# which the plugin's repository never had, so no message was checked there.
+# A Copilot draft that fails is refused. For a message that somebody supplied
+# the findings are printed, and it is committed.
+if ! FINDINGS=$(printf '%s' "$MESSAGE" | "$PLUGIN_ROOT/scripts/commit/validate-message.sh" 2>&1 >/dev/null); then
+	printf '%s\n' "$FINDINGS" >&2
+	if [ "${MESSAGE_FROM_COPILOT:-0}" = "1" ]; then
 		echo "error: Copilot-drafted message failed schema preflight — refusing to commit." >&2
 		echo "  hint: re-run + Copilot will redraft, or pass --message / --message-file with a fixed message." >&2
 		exit 4
 	fi
-else
-	echo "warn: validator missing at $VALIDATOR — skipping schema preflight" >&2
 fi
 
 if [ "$DRY_RUN" = "1" ]; then

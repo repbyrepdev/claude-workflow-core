@@ -67,10 +67,11 @@ case "\$1 \$2" in
 	case "\$*" in
 	*closingIssuesReferences*) printf '%s' "\${FAKE_CLOSING:-}" ;;
 	*mergeCommit*) printf '%s\n' "$MERGE_SHA" ;;
-	*statusCheckRollup*) printf '%s\n' '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","head":"$MERGE_SHA","checks":[]}' ;;
+	*mergeStateStatus*) printf '%s\n' '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","head":"$MERGE_SHA"}' ;;
 	*) echo "{}" ;;
 	esac
 	;;
+"pr checks") echo '[]' ;;
 "pr merge")
 	git --git-dir="$ORIGIN" update-ref -d "refs/heads/$MERGED"
 	exit 0
@@ -129,6 +130,21 @@ _remote_branches() { git -C "$WORK" branch -r --format='%(refname:short)'; }
 		return 1
 	}
 	assert_branch_live
+}
+
+@test "what a git hook says about the pull is shown, and nothing else of it (#2725)" {
+	local new
+	# The pull has to bring something, or git runs no post-merge hook.
+	new=$(git --git-dir="$ORIGIN" -c user.email=t@t.t -c user.name=t \
+		commit-tree -p main -m merged 'main^{tree}') || return 1
+	git --git-dir="$ORIGIN" update-ref refs/heads/main "$new" || return 1
+	printf '#!/bin/bash\necho "post-merge: this merge releases nothing" >&2\n' >"$WORK/.git/hooks/post-merge"
+	chmod +x "$WORK/.git/hooks/post-merge"
+	_run_merge
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$WORK" rev-parse HEAD)" = "$new" ]
+	printf '%s\n' "$output" | grep -qx "post-merge: this merge releases nothing" || return 1
+	[[ $output != *Fast-forward* ]]
 }
 
 @test "a failed prune warns and the post-merge steps still run (#2699)" {

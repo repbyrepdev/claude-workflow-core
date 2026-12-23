@@ -305,6 +305,97 @@ EOF
 	[[ $output == *"alpha.sh"* ]]
 }
 
+# A consumer with the plugin's hooks alpha and beta and a config that excludes
+# them, and an open branch. _compose_in_consumer composes there as a refresh does.
+_consumer_repo() {
+	mkdir -p "$TMP/hooks" "$TMP/lib"
+	printf 'echo alpha\n' >"$TMP/hooks/alpha.sh"
+	printf 'echo beta\n' >"$TMP/hooks/beta.sh"
+	git init -q -b main "$TMP/repo"
+	cd "$TMP/repo" || return 1
+	git config user.email t@t
+	git config user.name t
+	mkdir -p .claude/hooks .claude/_lib
+	cp "$TMP/hooks/"*.sh .claude/hooks/
+	_compose_in_consumer
+	_commit main
+	git checkout -qb feat/x
+}
+_commit() { git add -A && git commit -qm "$1"; }
+_compose_in_consumer() {
+	env -u COMPOSE_CR_CONSUMER_HOOKS_DIR -u COMPOSE_CR_CONSUMER_LIB_DIR \
+		COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_LIB_DIR="$TMP/lib" \
+		"$SCRIPT" --base "$BASE" --out .coderabbit.yaml 2>"$TMP/notes" || return 1
+	EXCLUDED=$(yq -r '.reviews.path_filters[]' .coderabbit.yaml | tr '\n' ' ')
+}
+
+@test "#2725: a plugin file that the branch brings is readable in its pull request and excluded in the next" {
+	_consumer_repo
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh !.claude/hooks/beta.sh " ]
+	# A refresh: alpha changed, new.sh and a library are new.
+	printf 'echo alpha 2\n' >"$TMP/hooks/alpha.sh"
+	printf 'echo new\n' >"$TMP/hooks/new.sh"
+	printf 'echo lib\n' >"$TMP/lib/helper.sh"
+	cp "$TMP/hooks/"*.sh .claude/hooks/
+	cp "$TMP/lib/"*.sh .claude/_lib/
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh !.claude/hooks/beta.sh " ]
+	grep -qF ".claude/hooks/new.sh, so CodeRabbit reads it this once" "$TMP/notes"
+	grep -qF ".claude/_lib/helper.sh, so CodeRabbit reads it this once" "$TMP/notes"
+	[ "$(grep -c 'this once' "$TMP/notes")" = 2 ]
+	# Committed, it is still this branch that brings them.
+	_commit refresh
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh !.claude/hooks/beta.sh " ]
+	git diff --quiet
+	# The next branch, with nothing new.
+	git checkout -q main
+	git merge -q feat/x
+	git checkout -qb feat/y
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh !.claude/hooks/beta.sh !.claude/hooks/new.sh !.claude/_lib/helper.sh " ]
+	run grep -c 'this once' "$TMP/notes"
+	[ "$output" = 0 ]
+}
+
+@test "#2725: a consumer's own hook that the plugin's copy replaces, or that goes, is readable too" {
+	_consumer_repo
+	git checkout -q main
+	printf 'echo my own beta\n' >.claude/hooks/beta.sh
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh " ]
+	_commit own
+	git checkout -qB feat/x
+	cp "$TMP/hooks/beta.sh" .claude/hooks/
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh " ]
+	git rm -qf .claude/hooks/beta.sh
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh " ]
+}
+
+@test "#2725: a first config leaves what the branch brings readable: the target excludes nothing" {
+	_consumer_repo
+	git checkout -q main
+	git rm -q --cached .coderabbit.yaml
+	mv .coderabbit.yaml "$TMP/"
+	_commit "no config"
+	git checkout -qB feat/x
+	printf 'echo alpha 2\n' >"$TMP/hooks/alpha.sh"
+	cp "$TMP/hooks/alpha.sh" .claude/hooks/
+	_compose_in_consumer
+	[ "$EXCLUDED" = "!.claude/hooks/beta.sh " ]
+}
+
+@test "#2725: without its library it stops, and writes no config" {
+	mkdir "$TMP/scripts"
+	cp "$SCRIPT" "$TMP/scripts/"
+	run "$TMP/scripts/compose-coderabbit.sh" --base "$BASE" --out "$TMP/out.yaml"
+	[ "$status" -eq 2 ]
+	[[ $output == *"_lib/review-base.sh is missing"* ]] || return 1
+	[ ! -e "$TMP/out.yaml" ]
+}
+
 @test "#2427: canonical _lib → per-file !.claude/_lib exclusions; consumer-overridden _lib stays reviewed" {
 	# Canonical _lib set: gamma (byte-identical mirror) + delta (consumer override).
 	# #2241: per-file because CR-in-CI drops the !.claude/_lib/** dir-glob.

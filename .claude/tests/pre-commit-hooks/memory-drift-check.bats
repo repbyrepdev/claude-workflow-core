@@ -17,6 +17,8 @@
 # test and is never read across tests.
 # shellcheck disable=SC2030,SC2031
 
+load ../assert
+
 setup() {
 	SCRIPT="${BATS_TEST_DIRNAME}/../../../pre-commit-hooks/memory-drift-check.sh"
 	[ -f "$SCRIPT" ]
@@ -212,4 +214,21 @@ _touch_only() {
 	_run_hook
 	[ "$status" -eq 1 ]
 	[[ $output == *".claude/skills/abs/run.sh"* ]]
+}
+
+@test "without a variable, the folder is the one of the main checkout, and of no other project (#2726)" {
+	local projects="$BATS_TEST_TMPDIR/.claude/projects" own other
+	git -C "$TEST_TMP" commit -q --allow-empty -m one
+	git -C "$TEST_TMP" worktree add -q "$BATS_TEST_TMPDIR/wt"
+	own="$projects/$(cd "$TEST_TMP" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')/memory"
+	# The other project is the home folder, whose memory was read once.
+	other="$projects/${BATS_TEST_TMPDIR//\//-}/memory"
+	mkdir -p "$own" "$other"
+	echo 'Ref `scripts/own.sh`.' >"$own/m.md"
+	echo 'Ref `scripts/other.sh`.' >"$other/m.md"
+	cd "$BATS_TEST_TMPDIR/wt"
+	run env -u CLAUDE_MEMORY_DIR -u MEMORY_DIR HOME="$BATS_TEST_TMPDIR" bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	assert_output_contains "scripts/own.sh (referenced in m.md)"
+	assert_output_lacks "scripts/other.sh"
 }

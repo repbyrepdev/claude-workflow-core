@@ -35,18 +35,17 @@ done
 
 [ "${#ARGS[@]}" -eq 1 ] || scm_fail "usage: $0 <issue-num> [--dry-run] [--skip-move]"
 ISSUE="${ARGS[0]}"
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
+[[ $ISSUE =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
 
 # Check current assignment state — idempotent skip if already assigned.
-ME=$(gh api user --jq .login 2>&1) || scm_fail "gh api user failed: $ME"
+ME=$(gh_read api user --jq .login) || scm_fail "gh api user failed"
 # Ask jq directly whether $ME is in the assignee list — avoids substring
 # false-positives (e.g., "alice" matching "alice-bot") that a grep on a
 # comma-joined string would risk.
-# Split gh + jq into separate commands: piping `gh ... 2>&1 | jq` would
-# feed gh's error output into jq on failure, and the script would report
-# jq's parse error instead of gh's real cause (auth expired, 404, etc).
-if ! RAW=$(gh issue view "$ISSUE" --json assignees 2>&1); then
-	scm_fail "gh issue view failed for #$ISSUE: $RAW"
+# Split gh + jq into separate commands, so that a failure of gh is reported
+# as gh's (auth expired, 404, etc), not as a parse error of jq.
+if ! RAW=$(gh_read issue view "$ISSUE" --json assignees); then
+	scm_fail "gh issue view failed for #$ISSUE"
 fi
 CUR_ASSIGNED=$(printf '%s' "$RAW" | jq -r --arg me "$ME" \
 	'[.assignees[].login] | any(. == $me)') ||

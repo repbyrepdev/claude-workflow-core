@@ -37,11 +37,21 @@ tested() {
 		>>.claude/logs/bats-run.jsonl
 }
 
-# A change to a script in test scope, with two suites, reviewed.
+# A change to a script in test scope, reviewed. The default branch has its two
+# suites, unless the test wrote them.
 script_change() {
-	mkdir -p hooks .claude/tests
+	if [ ! -e .claude/tests/x.bats ]; then
+		git checkout -q --detach origin/main
+		mkdir -p .claude/tests
+		touch .claude/tests/x.bats .claude/tests/y.bats
+		branch_review_commit suites
+		git push -q origin HEAD:main
+		git fetch -q origin
+		git checkout -q feat/b
+		git rebase -q origin/main
+	fi
+	mkdir -p hooks
 	printf '#!/bin/bash\n%s\n' "${1:-echo hi}" >hooks/x.sh
-	touch .claude/tests/x.bats .claude/tests/y.bats
 	branch_review_commit
 	branch_review_reviewed
 }
@@ -145,6 +155,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	gate
 	[ "$status" -eq 1 ]
 	assert_output_contains "  hooks/x.sh"
+	assert_output_contains "  .claude/tests/x.bats"
 }
 
 @test "a pass at the pushed content counts for a day" {
@@ -208,6 +219,27 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	gate
 	[ "$status" -eq 1 ]
 	assert_output_contains "failed last: scripts/test.sh .claude/tests/x.bats (bash 4)"
+}
+
+@test "a changed suite needs a pass of its own (#2726)" {
+	script_change
+	tested hooks/x.sh 60 pass y
+	gate
+	[ "$status" -eq 0 ]
+	echo '# more' >>.claude/tests/x.bats
+	branch_review_commit
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  .claude/tests/x.bats"
+	assert_output_contains "scripts/test-touched.sh"
+	assert_output_lacks "  hooks/x.sh"
+	tested hooks/x.sh 60 fail x 3
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  .claude/tests/x.bats; failed last: scripts/test.sh --shell /bin/bash .claude/tests/x.bats (bash 3)"
+	tested hooks/x.sh 50 pass x 3
+	gate
+	[ "$status" -eq 0 ]
 }
 
 @test "the failure of a suite that is gone does not count, and is no pass" {

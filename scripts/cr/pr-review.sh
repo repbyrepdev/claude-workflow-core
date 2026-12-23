@@ -13,7 +13,9 @@ set -euo pipefail
 # `status` only reads. `wait` returns as soon as there is something to do. When
 # CodeRabbit's hourly allowance was used up, or it paused its reviews, it does
 # not come back to the commit by itself, so `wait` asks for the review with a
-# comment (`@coderabbitai review`) as soon as one can start.
+# comment (`@coderabbitai review`) as soon as one can start. It ends at once when
+# CodeRabbit says that it withholds its approval for a reason that closing the
+# threads does not remove, such as files it was told not to read (#2725).
 #
 # The verdict is CodeRabbit's latest decision on the pull request's LAST commit.
 # Its green check alone is no verdict: a review it skipped, paused or had no
@@ -28,7 +30,7 @@ set -euo pipefail
 #   2  wrong use, or GitHub could not be read
 #   3  not done: the review, its verdict, a check or GitHub's own answer about
 #      conflicts is still to come
-#   4  no review will come by itself; the reason is printed
+#   4  no review, or no approval, will come by itself; the reason is printed
 
 HERE=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 REPLY="$HERE/thread-reply.sh"
@@ -109,12 +111,16 @@ $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
 		// capture("[Pp]lease wait \\*\\*(?<w>[^*]+)\\*\\*").w // empty) | seconds // empty)}] | max_by(.at)) as $notice
 | (if $notice then ([$notice.at, $done] | min) + $notice.wait else $done + 3600 end + 15) as $due
 | "\($run.output.title // "") \($run.output.summary // "")" as $said
+# Said about this commit, and nobody has asked for a new review since.
+| ([$comments[][] | select(cr) | {at: (.updated_at // .created_at | fromdate)} + cr_withheld
+	| select((.commit as $about | $head | startswith($about)) and .at >= $asked)] | max_by(.at)) as $withheld
 | (if $pr.merged then "merged"
    elif $pr.state == "closed" then "closed"
    elif $pr.draft then "draft"
    elif $verdict.state == "APPROVED" and $verdict.commit_id == $head then "approved"
    elif $run == null then "absent"
    elif $run.status != "completed" then "reviewing"
+   elif $withheld then "withheld"
    elif $verdict.state == "CHANGES_REQUESTED" and $verdict.commit_id == $head then "changes"
    elif $asked > $done and now - $asked < 600 then "asked"
    elif ($said | test("rate.?limit|review limit"; "i")) then "limited"
@@ -128,6 +134,7 @@ $pr[0] as $pr | $pr.head.sha as $head | $head[0:8] as $commit
    approved: "CodeRabbit approved commit \($commit).",
    absent: "CodeRabbit has not started on commit \($commit).",
    reviewing: "CodeRabbit is reviewing commit \($commit).",
+   withheld: "CodeRabbit withholds its approval of commit \($commit):\n\($withheld.reason // "" | split("\n") | map("    " + .) | join("\n"))",
    changes: "CodeRabbit asked for changes on commit \($commit).",
    asked: "CodeRabbit was asked at \($asked | clock) to review commit \($commit), and has not started.",
    limited: "CodeRabbit has no review left right now for commit \($commit). The next can start at \($due | clock).",
@@ -258,6 +265,13 @@ _report() {
 		return 3
 		;;
 	esac
+	if [ "$state" = "withheld" ]; then
+		printf '\nNext: closing threads does not change that. Remove the reason and push. Files that\n'
+		echo "it was told to skip: let it read them, or take them out of the branch."
+		[ "$LEFT" -gt 0 ] || return 4
+		echo "Fix what is open above in the same commit."
+		return 1
+	fi
 	if [ "$LEFT" -gt 0 ]; then
 		_advice
 		return 1

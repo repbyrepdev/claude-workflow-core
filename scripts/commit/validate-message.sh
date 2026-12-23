@@ -6,7 +6,7 @@ set -u
 # exits 0 if clean, 1 if any drift.
 #
 # SSOT: .github/commit-template.yml (schema, types, max-length, anti-patterns,
-# body-required-for). Called by .claude/skills/git-commit/run.sh before it
+# body-required-for). Called by skills/git-commit/run.sh before it
 # commits: fail-closed for Copilot drafts (rc != 0 → rc=4), warn-only for a
 # message the caller supplied.
 #
@@ -16,8 +16,8 @@ set -u
 # get caught only post-commit. SSOT-first: one validator.
 #
 # Usage:
-#   echo "<message>" | .claude/scripts/commit/validate-message.sh
-#   .claude/scripts/commit/validate-message.sh --file <path>
+#   echo "<message>" | scripts/commit/validate-message.sh
+#   scripts/commit/validate-message.sh --file <path>
 #
 # Exit codes:
 #   0 — message clean

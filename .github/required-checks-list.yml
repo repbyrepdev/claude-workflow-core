@@ -16,6 +16,10 @@
 #   enforced:      bool, optional — false: wanted, but GitHub must not
 #                  require it yet, for example because it cannot run.
 #
+# A workflow named under required[] has no concurrency group: GitHub cancels a
+# run that waits in one, and a cancelled run of a required check blocks the
+# merge (#2726).
+#
 # GitHub does not read this file. scripts/apply-branch-protection.sh applies
 # it, and .github/workflows/settings-check.yml compares the two every week.
 #
