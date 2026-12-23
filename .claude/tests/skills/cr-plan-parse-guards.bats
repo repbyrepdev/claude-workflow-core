@@ -56,6 +56,13 @@ if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
 		jq -c --arg asked "$2" '. as $all | [$asked | split(",")[] | {key: ., value: $all[.]}] | from_entries'
 	exit 0
 fi
+if [ "$1 $2" = "api repos/{owner}/{repo}/issues/999" ] && [ "$3" = "--jq" ]; then
+	[ -z "${GH_API_ERROR:-}" ] || { echo "$GH_API_ERROR" >&2; exit 1; }
+	jq '{parent_issue_url: (.parent | if . then "https://api.github.com/repos/o/r/issues/\(.number)" else null end)}' \
+		<<<"$GH_VIEW_JSON" | jq -r "$4"
+	exit 0
+fi
+[ -z "${GH_CHANGES:-}" ] || printf '%s\n' "$*" >>"$GH_CHANGES"
 exit 0
 EOF
 	chmod +x "$TEST_TMP/bin/gh"
@@ -92,6 +99,28 @@ _run_parse() {
 	[ "$status" -eq 2 ]
 	[[ $output == *"#999 is a sub-issue"* ]] || return 1
 	[[ $output == *"its epic is the plan"* ]]
+}
+
+@test "choke point: a parent that cannot be looked up refuses, and says why (#2719)" {
+	cd "$TEST_TMP"
+	export GH_API_ERROR="HTTP 502: Bad Gateway"
+	_run_parse "$(_issue_json "plan-me" OPEN "ordinary hand-written issue body")"
+	[ "$status" -eq 2 ]
+	[[ $output == *"cannot tell whether issue #999 is a sub-issue"* ]] || return 1
+	[[ $output == *"HTTP 502"* ]]
+}
+
+@test "trigger asks for a plan on an issue of its own, and for none on a sub-issue (#2719)" {
+	cd "$TEST_TMP"
+	export GH_CHANGES="$TEST_TMP/changes.log"
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$(_issue_json "bug" OPEN "ordinary issue body" 42)" "$SKILL" trigger 999
+	[ "$status" -eq 2 ]
+	[[ $output == *"#999 is a sub-issue"* ]] || return 1
+	[ ! -e "$GH_CHANGES" ]
+	run env PATH="$TEST_TMP/bin:$PATH" GH_VIEW_JSON="$(_issue_json "bug" OPEN "ordinary issue body")" "$SKILL" trigger 999
+	[ "$status" -eq 0 ]
+	grep -q '^issue edit 999 --add-label plan-me$' "$GH_CHANGES"
+	grep -q '^issue comment 999 --body @coderabbitai plan$' "$GH_CHANGES"
 }
 
 @test "choke point: a CLOSED source refuses parse regardless of caller (p1r1 c9)" {

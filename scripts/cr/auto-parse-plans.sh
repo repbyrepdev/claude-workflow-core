@@ -113,9 +113,9 @@ _check_and_parse_issue() {
 	# Fetch issue labels + comments + createdAt (createdAt feeds the
 	# plan-stuck timeout; label-applied waits are tracked via local
 	# first-seen files below, NOT fetched events — p1r1 comment-analyzer)
-	# + state/body for the 2026-08-25 guards, parent for the sub-issue one.
+	# + state/body for the 2026-08-25 guards.
 	local data
-	if ! data=$(gh issue view "$issue" --json labels,number,title,comments,createdAt,state,body,parent 2>/dev/null); then
+	if ! data=$(gh issue view "$issue" --json labels,number,title,comments,createdAt,state,body 2>/dev/null); then
 		_log "fetch-failed" "$issue" "error" "gh issue view failed"
 		echo "auto-parse-plans: WARN: gh issue view $issue failed — skipping" >&2
 		return 0
@@ -146,7 +146,14 @@ _check_and_parse_issue() {
 	# Skip a sub-issue: its epic is the plan it belongs to, so a plan of its
 	# own makes an epic under an epic. The body markers below only know the
 	# sub-issues this parser wrote; hand-filed ones went through (#2719).
-	if _data_has '.parent != null'; then
+	# (`gh issue view` knows a parent only since 2.94.0; the API always does.)
+	local parent
+	if ! parent=$(gh api "repos/{owner}/{repo}/issues/$issue" --jq '.parent_issue_url // empty' 2>/dev/null); then
+		_log "fetch-failed" "$issue" "error" "gh api failed on the issue's parent"
+		echo "auto-parse-plans: WARN: cannot tell whether issue $issue is a sub-issue — skipping" >&2
+		return 0
+	fi
+	if [ -n "$parent" ]; then
 		_log "skip-sub-issue" "$issue" "skip" "the issue has a parent — its epic is the plan"
 		return 0
 	fi

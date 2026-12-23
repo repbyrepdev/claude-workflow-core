@@ -24,7 +24,8 @@ set -euo pipefail
 #
 # Hooks that are gone (#2719): pre-commit runs no hook at all while a config
 # lists one its pinned repository lacks. So the ids that .pre-commit-hooks.yaml
-# no longer has leave the plugin's entry together with the old pin.
+# does not have leave the plugin's entry together with the old pin, and no
+# later refresh puts one back.
 #
 # Exit codes:
 #   0 — refresh succeeded (or dry-run completed)
@@ -271,10 +272,15 @@ _load_overrides_paths() {
 # (#2719) The hook ids config $1 lists for this plugin that this release does
 # not have, one on each line. rc 1, with the reason, when it cannot tell.
 _ids_gone() {
-	local cfg=$1 own="$PLUGIN_ROOT/.pre-commit-hooks.yaml" offered entries repo i=0
-	if ! offered=$(yq -o=json -I=0 '[.[].id]' "$own" 2>"$yq_err") || [ "$offered" = "[]" ] ||
-		! entries=$(yq -o=json -I=0 '.repos // []' "$cfg" 2>"$yq_err"); then
+	local cfg=$1 own="$PLUGIN_ROOT/.pre-commit-hooks.yaml" offered entries repos repo i=0
+	if ! offered=$(yq -o=json -I=0 '[.[].id]' "$own" 2>"$yq_err") ||
+		! entries=$(yq -o=json -I=0 '.repos // []' "$cfg" 2>"$yq_err") ||
+		! repos=$(jq -r '.[] | .repo // ""' <<<"$entries" 2>"$yq_err"); then
 		echo "refresh-from-source: cannot compare the hooks $cfg lists with the ones in $own: $(cat "$yq_err")" >&2
+		return 1
+	fi
+	if [ "$offered" = "[]" ]; then
+		echo "refresh-from-source: cannot compare the hooks $cfg lists with the ones in $own: it is empty" >&2
 		return 1
 	fi
 	while IFS= read -r repo; do
@@ -284,7 +290,7 @@ _ids_gone() {
 			return
 		fi
 		i=$((i + 1))
-	done < <(jq -r '.[] | .repo // ""' <<<"$entries")
+	done <<<"$repos"
 }
 
 # (#2664) Write config $1 to file $5 with the value on line $2 — the plugin's
@@ -651,7 +657,7 @@ _refresh_one_consumer() {
 			if [ "$_loc_rc" -eq 0 ] && [ -n "$pin_gone" ] &&
 				! _pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" "$pin_gone"; then
 				rm -f "$_probe"
-				echo "refresh-from-source: $cfg lists hooks that $pin_new no longer has, and pre-commit would run none of the others: ${pin_gone//$'\n'/, }" >&2
+				echo "refresh-from-source: $cfg lists hooks that $pin_new does not have, and pre-commit would run none of the others: ${pin_gone//$'\n'/, }" >&2
 				echo "  They could not be taken out safely. Remove them by hand (and the plugin's entry, if none is left), then re-run." >&2
 				return 2
 			fi
@@ -873,7 +879,7 @@ _refresh_one_consumer() {
 		local _pin_note=""
 		if [[ ${pin_old#v} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
 			[ "$(printf '%s\n%s\n' "${pin_old#v}" "$plugin_version" | sort -V | tail -1)" = "${pin_old#v}" ]; then
-			_pin_note=" (DOWNGRADE: this plugin checkout is older than the pin)"
+			_pin_note=" (DOWNGRADE: this plugin checkout is older than the pin${pin_gone:+; no later refresh puts back the hooks removed now})"
 		fi
 		local _pin_ids="${pin_gone//$'\n'/, }"
 		if [ "$pin_old" = "$pin_new" ] && [ -z "$pin_gone" ]; then
@@ -883,11 +889,11 @@ _refresh_one_consumer() {
 		elif [ "$DRY_RUN" -eq 1 ]; then
 			[ "$pin_old" = "$pin_new" ] ||
 				echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new (would bump)$_pin_note"
-			[ -z "$pin_gone" ] || echo "  [PIN] hooks that $pin_new no longer has (would remove): $_pin_ids"
+			[ -z "$pin_gone" ] || echo "  [PIN] hooks that $pin_new does not have (would remove): $_pin_ids"
 		elif _plugin_pin_write "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$pin_gone"; then
 			[ "$pin_old" = "$pin_new" ] ||
 				echo "  [PIN] .pre-commit-config.yaml claude-workflow-core rev $pin_old → $pin_new$_pin_note"
-			[ -z "$pin_gone" ] || echo "  [PIN] removed hooks that $pin_new no longer has: $_pin_ids"
+			[ -z "$pin_gone" ] || echo "  [PIN] removed hooks that $pin_new does not have: $_pin_ids"
 		else
 			echo "refresh-from-source: the files are now at $pin_new but rewriting the rev: on line $pin_ln of $cfg failed — it still pins $pin_old. Set 'rev: $pin_new' there before committing${_pin_ids:+, and remove the hooks $_pin_ids}." >&2
 			return 3

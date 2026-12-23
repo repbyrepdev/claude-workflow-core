@@ -554,23 +554,37 @@ repos:
 YAML
 }
 
-@test "hooks the release no longer has leave the plugin's entry, and nothing else does (#2719)" {
+@test "hooks the release does not have leave the plugin's entry, and nothing else does (#2719)" {
 	cd "$TEST_TMP/plugin" || return 1
 	_write_config_with_gone_hooks v0.34.108
 	run scripts/refresh-from-source.sh --consumer alpha
 	[ "$status" -eq 0 ] || return 1
 	assert_output_contains "v0.34.108 → v9.9.9" || return 1
-	assert_output_contains "removed hooks that v9.9.9 no longer has: first-gone, middle-gone, last-gone" || return 1
+	assert_output_contains "removed hooks that v9.9.9 does not have: first-gone, middle-gone, last-gone" || return 1
 	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
 	# The pin was moved some other way: they still have to go.
 	_write_config_with_gone_hooks v9.9.9
 	run scripts/refresh-from-source.sh --consumer alpha
 	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "removed hooks that v9.9.9 no longer has: first-gone, middle-gone, last-gone" || return 1
+	assert_output_contains "removed hooks that v9.9.9 does not have: first-gone, middle-gone, last-gone" || return 1
 	assert_output_lacks "→ v9.9.9" || return 1
 	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
 	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
 	assert_output_contains "rev already v9.9.9"
+}
+
+@test "a refresh to an older release says that no later one puts back the hooks it removes (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v9.10.0
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "(DOWNGRADE: this plugin checkout is older than the pin; no later refresh puts back the hooks removed now)" || return 1
+	diff "$TEST_TMP/config.after" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
+	# Nothing removed, nothing to say about it.
+	_write_pinned_config v9.10.0
+	run scripts/refresh-from-source.sh --consumer alpha
+	assert_output_contains "(DOWNGRADE: this plugin checkout is older than the pin)"
 }
 
 @test "a dry run names the hooks that would go, a subset leaves them (#2719)" {
@@ -578,7 +592,7 @@ YAML
 	_write_config_with_gone_hooks v0.34.108
 	run scripts/refresh-from-source.sh --consumer alpha --dry-run
 	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "hooks that v9.9.9 no longer has (would remove): first-gone, middle-gone, last-gone" || return 1
+	assert_output_contains "hooks that v9.9.9 does not have (would remove): first-gone, middle-gone, last-gone" || return 1
 	cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
 	run scripts/refresh-from-source.sh --consumer alpha --files _lib/file-a.sh
 	[ "$status" -eq 0 ] || return 1
@@ -598,7 +612,7 @@ YAML
 			cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
 			run scripts/refresh-from-source.sh --consumer alpha
 			[ "$status" -eq 2 ] || return 1
-			assert_output_contains "lists hooks that v9.9.9 no longer has, and pre-commit would run none of the others: first-gone" || return 1
+			assert_output_contains "lists hooks that v9.9.9 does not have, and pre-commit would run none of the others: first-gone" || return 1
 			[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
 			cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
 		done
@@ -609,13 +623,25 @@ YAML
 	[ -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ]
 }
 
+@test "refuses BEFORE copying when the config's repositories cannot be listed (#2719)" {
+	cd "$TEST_TMP/plugin" || return 1
+	_write_config_with_gone_hooks v0.34.108
+	printf '  - only a word\n' >>"$TEST_TMP/consumer/.pre-commit-config.yaml"
+	cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
+	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "cannot compare the hooks" || return 1
+	[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
+	cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml"
+}
+
 @test "refuses BEFORE copying when this checkout does not say which hooks it has (#2719)" {
 	cd "$TEST_TMP/plugin" || return 1
 	_write_pinned_config v0.34.108
 	: >.pre-commit-hooks.yaml
 	run scripts/refresh-from-source.sh --consumer alpha
 	[ "$status" -eq 2 ] || return 1
-	assert_output_contains "cannot compare the hooks" || return 1
+	assert_output_contains "/.pre-commit-hooks.yaml: it is empty" || return 1
 	rm .pre-commit-hooks.yaml
 	run scripts/refresh-from-source.sh --consumer alpha
 	[ "$status" -eq 2 ] || return 1
