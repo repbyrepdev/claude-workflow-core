@@ -343,6 +343,10 @@ _compose_in_consumer() {
 	grep -qF ".claude/hooks/new.sh, so CodeRabbit reads it this once" "$TMP/notes"
 	grep -qF ".claude/_lib/helper.sh, so CodeRabbit reads it this once" "$TMP/notes"
 	[ "$(grep -c 'this once' "$TMP/notes")" = 2 ]
+	# The same when the folders are named, with a slash at the end (#2728).
+	COMPOSE_CR_HOOKS_DIR="$TMP/hooks" COMPOSE_CR_LIB_DIR="$TMP/lib" COMPOSE_CR_CONSUMER_HOOKS_DIR="$PWD/.claude/hooks/" \
+		COMPOSE_CR_CONSUMER_LIB_DIR="$PWD/.claude/_lib/" "$SCRIPT" --base "$BASE" --out "$TMP/named.yaml" 2>/dev/null
+	cmp "$TMP/named.yaml" .coderabbit.yaml
 	# Committed, it is still this branch that brings them.
 	_commit refresh
 	_compose_in_consumer

@@ -272,6 +272,9 @@ rm -f "$_mvq"
 #   stdout: the paths this branch changed there that the target branch's config
 #           does not exclude. None where no target is known.
 #   rc:     not 0 when git or yq fails on a target that is known.
+# The top folder comes from the path, and git only has to agree. In a worktree git
+# gives its hooks GIT_DIR, and then it takes any folder that it is asked about for
+# the top one (#2728).
 [ -r "$SCRIPT_DIR/../_lib/review-base.sh" ] || {
 	echo "compose-coderabbit: _lib/review-base.sh is missing, so nobody can tell what this branch brings. Fix the plugin install." >&2
 	exit 2
@@ -279,9 +282,10 @@ rm -f "$_mvq"
 # shellcheck source=../_lib/review-base.sh
 source "$SCRIPT_DIR/../_lib/review-base.sh"
 _brought() {
-	local top base config path excluded changed
-	top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+	set -- "${1%/}" "${2%/}"
+	local top=${1%"/$2"} base config path excluded changed
 	[ "$1" -ef "$top/$2" ] || return 0
+	[ "$(git -C "$top" rev-parse --show-toplevel 2>/dev/null)" -ef "$top" ] || return 0
 	base=$(review_base_sha main "$top") || return 0
 	config=$(git -C "$top" ls-tree --name-only "$base" -- .coderabbit.yaml) || return 1
 	[ -z "$config" ] || config=$(git -C "$top" show "$base:.coderabbit.yaml") || return 1
