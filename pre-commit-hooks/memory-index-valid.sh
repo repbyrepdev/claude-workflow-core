@@ -8,7 +8,9 @@ set -euo pipefail
 #
 # Part of v3.19 meta-learning infrastructure (#239).
 
-MEM_DIR="${MEMORY_DIR:-$HOME/.claude/projects/-Users-adamsfamily/memory}"
+# shellcheck source=../_lib/main-checkout.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../_lib/main-checkout.sh"
+MEM_DIR=$(memory_dir) || MEM_DIR=""
 INDEX="$MEM_DIR/MEMORY.md"
 
 # Run on any .claude/ staged change (the common case where memory rules matter

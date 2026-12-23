@@ -15,7 +15,7 @@
 # WHETHER. --git-path hooks also returns a GLOBAL or SYSTEM core.hooksPath,
 # a dir every repository on the machine uses. The wrappers those installers
 # write run a script from whichever repository git is working in
-# (post-merge: hooks/post-merge-release-fire.sh). Written into a shared dir,
+# (post-merge: scripts/post-merge-release-fire.sh). Written into a shared dir,
 # the wrapper replaces that dir's own hook, and `git pull` in ANY repository
 # that ships an executable at that path runs it. So a hooks
 # dir outside this repository gets its own return code, and callers refuse.

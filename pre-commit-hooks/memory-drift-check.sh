@@ -35,11 +35,10 @@ if ! REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then
 	echo "  Override: MEMORY_DRIFT_GATE_SKIP=1 git commit ..." >&2
 	exit 1
 fi
-# Derive MEMORY_DIR from env override or $HOME-based path (no hardcoded username).
-# CR #634 round 3 finding 29: honor both CLAUDE_MEMORY_DIR (this hook's
-# original contract) and MEMORY_DIR (used by session-start-report.sh) so
-# operators have one consistent knob across hooks.
-MEMORY_DIR="${CLAUDE_MEMORY_DIR:-${MEMORY_DIR:-$HOME/.claude/projects/${HOME//\//-}/memory}}"
+# CLAUDE_MEMORY_DIR is this hook's own name for $MEMORY_DIR.
+# shellcheck source=../_lib/main-checkout.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../_lib/main-checkout.sh"
+MEMORY_DIR=${CLAUDE_MEMORY_DIR:-$(memory_dir "$REPO_ROOT")} || MEMORY_DIR=""
 [ -d "$MEMORY_DIR" ] || exit 0
 
 if [ "${MEMORY_DRIFT_GATE_SKIP:-0}" = "1" ]; then

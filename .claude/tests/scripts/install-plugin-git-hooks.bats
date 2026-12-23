@@ -16,14 +16,14 @@ setup() {
 		cd "$TEST_TMP"
 		git init -q
 		git -c user.email=t@t -c user.name=t commit --allow-empty -q -m init
-		mkdir -p .claude-plugin hooks scripts
+		mkdir -p .claude-plugin scripts
 		echo '{"name":"test","version":"0.0.0"}' >.claude-plugin/plugin.json
 		# Real source hook content not required; just executable presence
-		cat >hooks/post-merge-release-fire.sh <<'STUB'
+		cat >scripts/post-merge-release-fire.sh <<'STUB'
 #!/usr/bin/env bash
 echo "release-fire fired"
 STUB
-		chmod +x hooks/post-merge-release-fire.sh
+		chmod +x scripts/post-merge-release-fire.sh
 		cp "$SCRIPT" scripts/install-plugin-git-hooks.sh
 		chmod +x scripts/install-plugin-git-hooks.sh
 		# The hooks-dir SSOT it sources from ../_lib, as in the plugin tree.
@@ -172,12 +172,12 @@ TRICKY
 	# which swallowed every release-fire failure.
 	cd "$TEST_TMP" || return 1
 	# Replace stub source-hook with one that exits non-zero
-	cat >hooks/post-merge-release-fire.sh <<'FAIL'
+	cat >scripts/post-merge-release-fire.sh <<'FAIL'
 #!/usr/bin/env bash
 echo "release-fire intentional failure" >&2
 exit 2
 FAIL
-	chmod +x hooks/post-merge-release-fire.sh
+	chmod +x scripts/post-merge-release-fire.sh
 	scripts/install-plugin-git-hooks.sh >/dev/null
 	# Fire the wrapper directly
 	run .git/hooks/post-merge
@@ -188,9 +188,40 @@ FAIL
 	grep -q '"rc":2' .claude/logs/post-merge-wrapper-failures.jsonl
 }
 
+@test "a wrapper from an older version is drift, and an install replaces it (#2725)" {
+	cd "$TEST_TMP" || return 1
+	scripts/install-plugin-git-hooks.sh >/dev/null
+	sed -i.old 's#/scripts/post-merge#/hooks/post-merge#' .git/hooks/post-merge
+	run scripts/install-plugin-git-hooks.sh --check
+	[ "$status" -eq 1 ]
+	[[ $output == *"not the wrapper this version writes"* ]] || return 1
+	run scripts/install-plugin-git-hooks.sh
+	[ "$status" -eq 0 ]
+	grep -q '/hooks/post-merge-release-fire.sh' .git/hooks/post-merge.bak.*
+	run .git/hooks/post-merge
+	[ "$output" = "release-fire fired" ]
+	run scripts/install-plugin-git-hooks.sh --check
+	[ "$status" -eq 0 ]
+}
+
+@test "a merge in a checkout without the release script says that nothing is released (#2725)" {
+	cd "$TEST_TMP" || return 1
+	scripts/install-plugin-git-hooks.sh >/dev/null
+	rm scripts/post-merge-release-fire.sh
+	run .git/hooks/post-merge
+	[ "$status" -eq 0 ]
+	[[ $output == *"this merge releases nothing"* ]]
+}
+
+@test "hooks/ holds no script that git runs: every consumer gets a copy of what is there (#2725)" {
+	run grep -lE '^# event: +git' "$REPO_ROOT"/hooks/*.sh
+	[ "$status" -eq 1 ]
+	[ -x "$REPO_ROOT/scripts/post-merge-release-fire.sh" ]
+}
+
 @test "exits 2 if source hook is missing" {
 	cd "$TEST_TMP" || return 1
-	rm hooks/post-merge-release-fire.sh
+	rm scripts/post-merge-release-fire.sh
 	run scripts/install-plugin-git-hooks.sh
 	[ "$status" -eq 2 ]
 	[[ $output == *"source hook missing"* ]]
@@ -231,7 +262,7 @@ FAIL
 # --- #2667: never a hooks dir outside this repo -----------------------------
 # `--git-path hooks` also returns a global or system core.hooksPath. A
 # wrapper written there replaces that dir's post-merge for EVERY repo, and
-# runs hooks/post-merge-release-fire.sh from whichever repo is pulled.
+# runs scripts/post-merge-release-fire.sh from whichever repo is pulled.
 
 # _shared_hooks: a hooks dir outside the fixture repo, holding the post-merge
 # every repo that uses it already runs. Sets SHARED (teardown removes it).

@@ -11,8 +11,9 @@ set -euo pipefail
 #   of a branch    (#2717) its one local review is recorded, no blocker is
 #                  open, and the branch has not outgrown it
 #                  (_lib/branch-review.sh); and every changed script in test
-#                  scope passed its tests at the content being pushed. The
-#                  plugin tested a consumer's byte copies of its files.
+#                  scope, and every changed suite (#2726), passed at the content
+#                  being pushed. The plugin tested a consumer's byte copies of
+#                  its files.
 #   of a v* tag    .claude/scripts/deploy/tag-eligibility.sh agrees, where the
 #                  repository has one (#521): a release must be deployed.
 #   of the rest    nothing: other tags, and deletions.
@@ -83,10 +84,10 @@ _orphan_hook_advisory() {
 	return 0
 }
 
-# The scripts in test scope whose code changed and whose tests have not passed at
-# the pushed content (_lib/test-pass.sh), one per line. rc 1, with the reason on stderr,
-# when that cannot be told.
-_untested_scripts() {
+# The scripts in test scope whose code changed, and the suites that changed, that
+# have not passed at the pushed content (_lib/test-pass.sh), one per line. rc 1,
+# with the reason on stderr, when that cannot be told.
+_untested() {
 	local base="$1" sha="$2" log="$REPO_ROOT/.claude/logs/bats-run.jsonl"
 	local changed="" path="" plugin="" suites="" suite="" major="" red=""
 	# An empty scope reads as "nothing to check", which would pass every push.
@@ -105,8 +106,12 @@ _untested_scripts() {
 	changed=$(branch_review_names "$REPO_ROOT" "$base" "$sha" --diff-filter=d) || return 1
 	plugin=$(branch_review_plugin_root "$REPO_ROOT" "$sha") || plugin=""
 	while IFS= read -r path; do
-		case "$path" in *.sh) ;; *) continue ;; esac
-		if ! bats_in_scope "$path" || branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin" ||
+		case "$path" in
+		.claude/tests/*.bats) ;;
+		*.sh) bats_in_scope "$path" || continue ;;
+		*) continue ;;
+		esac
+		if branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin" ||
 			test_pass_not_needed "$sha" "$path" "$base" || suites=$(test_pass_check "$log" "$sha" "$path"); then
 			continue
 		fi
@@ -181,10 +186,10 @@ while read -r local_ref local_sha remote_ref _; do
 	fi
 	review=$(branch_review_check "$REPO_ROOT" "$branch" "$local_sha") || refuse "$review"
 
-	if ! base=$(branch_review_base "$REPO_ROOT" "$local_sha") || ! untested=$(_untested_scripts "$base" "$local_sha"); then
-		refuse "cannot tell which scripts in $branch were tested."
+	if ! base=$(branch_review_base "$REPO_ROOT" "$local_sha") || ! untested=$(_untested "$base" "$local_sha"); then
+		refuse "cannot tell what in $branch was tested."
 	elif [ -n "$untested" ]; then
-		refuse "these scripts have no test pass at the content being pushed:"
+		refuse "these have no test pass at the content being pushed:"
 		printf '%s\n' "$untested" | sed 's/^/  /' >&2
 		echo "  Run their suites: scripts/test-touched.sh" >&2
 	fi

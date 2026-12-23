@@ -14,6 +14,7 @@ set -euo pipefail
 #   .claude/scripts/cr/resolve-stranded.sh <pr-num> --count      # just report the count
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC2034 # _common.sh reads it
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$SCRIPT_DIR/../../.." && pwd; })
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"
@@ -30,7 +31,7 @@ for arg in "$@"; do
 		exit 0
 		;;
 	*)
-		if [ -z "$PR" ] && [[ "$arg" =~ ^[0-9]+$ ]]; then
+		if [ -z "$PR" ] && [[ $arg =~ ^[0-9]+$ ]]; then
 			PR="$arg"
 		else
 			scm_fail "unknown or invalid arg: $arg"
@@ -40,21 +41,15 @@ for arg in "$@"; do
 done
 [ -n "$PR" ] || scm_fail "usage: $0 <pr-num> [--dry-run] [--count]"
 
-# Resolve repo for the graphql owner/repo args. Don't merge stderr into
-# the captured value — on success, a spurious stderr warning would
-# pollute OWNER_REPO and break the split below. Capture separately with
-# an EXIT trap so the tempfile is cleaned up even on early abort.
-TMPERR=$(mktemp)
-trap 'rm -f "$TMPERR"' EXIT
-if ! OWNER_REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>"$TMPERR"); then
-	ERR=$(cat "$TMPERR" 2>/dev/null || echo "")
-	scm_fail "gh repo view failed: $ERR"
+# Resolve repo for the graphql owner/repo args.
+if ! OWNER_REPO=$(gh_read repo view --json nameWithOwner --jq .nameWithOwner); then
+	scm_fail "gh repo view failed"
 fi
 OWNER="${OWNER_REPO%/*}"
 REPO="${OWNER_REPO#*/}"
 
 # Fetch review threads (isResolved + isOutdated + id for mutation).
-if ! THREADS=$(gh api graphql -f query='
+if ! THREADS=$(gh_read api graphql -f query='
 query($owner: String!, $repo: String!, $pr: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $pr) {
@@ -64,7 +59,7 @@ query($owner: String!, $repo: String!, $pr: Int!) {
       }
     }
   }
-}' -f "owner=$OWNER" -f "repo=$REPO" -F "pr=$PR" 2>&1); then
+}' -f "owner=$OWNER" -f "repo=$REPO" -F "pr=$PR"); then
 	scm_fail "gh graphql reviewThreads failed: $THREADS"
 fi
 
@@ -110,12 +105,12 @@ RESOLVED=0
 FAILED=0
 for thread_id in $(printf '%s' "$STRANDED" | jq -r '.[] | .id'); do
 	rc=0
-	RESULT=$(gh api graphql -f query='
+	RESULT=$(gh_read api graphql -f query='
 mutation($id: ID!) {
   resolveReviewThread(input: {threadId: $id}) {
     thread { isResolved }
   }
-}' -f "id=$thread_id" 2>&1) || rc=$?
+}' -f "id=$thread_id") || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		scm_warn "failed to resolve $thread_id: $RESULT"
 		FAILED=$((FAILED + 1))

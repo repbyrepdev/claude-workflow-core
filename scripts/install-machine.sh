@@ -186,7 +186,7 @@ echo ""
 # install-machine.sh runs INSIDE the plugin checkout — detected by the
 # installer itself via .claude-plugin/plugin.json presence (exits 2 +
 # silently no-ops here in any other repo). Required to wire
-# .git/hooks/post-merge → hooks/post-merge-release-fire.sh so plugin.json
+# .git/hooks/post-merge → scripts/post-merge-release-fire.sh so plugin.json
 # version bumps cascade to tag + cache + consumer cascade.
 if [ -f "$REPO_ROOT/.claude-plugin/plugin.json" ]; then
 	echo "=== Step 4: plugin git-hooks (#139, plugin-repo only) ==="

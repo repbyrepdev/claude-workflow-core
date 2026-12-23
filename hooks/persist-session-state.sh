@@ -10,7 +10,7 @@ set -euo pipefail
 # gh + scrollback.
 #
 # Files written:
-#   current-pr.txt       — PR # tied to the current branch (latest gh observation)
+#   current-pr.txt       — open PR # of the current branch (latest gh observation)
 #   last-tool-cmd.txt    — last meaningful Bash command (gh/git/cr/test/bats)
 #   cr-round-state.jsonl — append-only {ts, pr, branch, cmd} snapshots
 #
@@ -40,11 +40,14 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null || 
 # Resolve current PR via `gh pr view` (the only mechanism — there is no
 # branch-name → PR shortcut). The branch value plays two roles: (1) skip-on-
 # main guard, since `gh pr view` on main has no PR to resolve, and (2) cache
-# invalidation key so we don't re-hit gh on every Bash call.
+# invalidation key so we don't re-hit gh on every Bash call. That a branch has
+# no open PR is kept as well (#2726).
 BRANCH=$(git -C "$REPO_ROOT" branch --show-current 2>/dev/null || echo "")
 PR_NUM=""
 if [ -n "$BRANCH" ] && [ "$BRANCH" != "main" ]; then
 	CACHE="$STATE_DIR/current-pr.txt"
+	# The pull request that this very command opened is not in it yet.
+	case "$CMD" in *"github-pr-creation/run.sh"* | *"gh pr create"*) rm -f "$CACHE" ;; esac
 	# Cache hit when the recorded branch matches AND the record is < 10 min
 	# old. Reuse session_state_read from _lib.sh — single SSOT for the
 	# `key=value` parser shared by persist / restore / pre-compact-flush.
@@ -57,14 +60,12 @@ if [ -n "$BRANCH" ] && [ "$BRANCH" != "main" ]; then
 		# Cache fresh — reuse the recorded PR for the JSONL append below.
 		PR_NUM="$CACHED_PR"
 	else
-		PR_NUM=$(cd "$REPO_ROOT" && gh pr view --json number -q '.number' 2>/dev/null || echo "")
-		if [ -n "$PR_NUM" ]; then
-			{
-				echo "pr=$PR_NUM"
-				echo "branch=$BRANCH"
-				echo "ts=$NOW"
-			} >"$CACHE"
-		fi
+		PR_NUM=$(cd "$REPO_ROOT" && gh pr view --json number,state -q 'select(.state == "OPEN").number' 2>/dev/null || echo "")
+		{
+			echo "pr=$PR_NUM"
+			echo "branch=$BRANCH"
+			echo "ts=$NOW"
+		} >"$CACHE"
 	fi
 fi
 

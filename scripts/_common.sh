@@ -13,15 +13,17 @@
 # propagate errors via exit codes, not silent fallbacks.
 
 # Guard against double-source (common when scripts chain-invoke each other).
-if [ -n "${SCRIPTS_COMMON_LOADED:-}" ]; then
-	return 0 2>/dev/null || true
-fi
+[ -z "${SCRIPTS_COMMON_LOADED:-}" ] || return 0
 SCRIPTS_COMMON_LOADED=1
 
 # Resolve REPO_ROOT from any caller depth. Callers ideally set this
 # themselves; we fall back to `git rev-parse` only if unset.
 : "${REPO_ROOT:=$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 export REPO_ROOT
+
+# gh_read, for a script that uses gh's answer.
+# shellcheck source=../_lib/gh-read.sh
+source "${BASH_SOURCE[0]%/*}/../_lib/gh-read.sh"
 
 SCRIPTS_LOG_DIR="$REPO_ROOT/.claude/logs"
 SCRIPTS_LAST_RUN_DIR="$REPO_ROOT/.claude/logs/last-run"
@@ -141,7 +143,7 @@ scm_last_run_get() {
 	# under set -e. Defaulting to 0 matches the no-file path.
 	local val
 	val=$(cat "$file")
-	if [[ "$val" =~ ^[0-9]+$ ]]; then
+	if [[ $val =~ ^[0-9]+$ ]]; then
 		echo "$val"
 	else
 		echo 0

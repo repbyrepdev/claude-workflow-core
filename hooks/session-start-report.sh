@@ -1,13 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 # event: SessionStart
-# SessionStart hook — surface meta-learning status to Claude on session boot:
-# recent corrections, drift alerts, degraded hooks, underused skills.
+# Tells a new session what needs attention in this repository.
 #
-# Fires once per session. Must not block; emits summary via additionalContext.
+#   session-start-report.sh          the hook: JSON, with what is new
+#   session-start-report.sh --all    every note, as text
 #
-# Part of v3.19 meta-learning infrastructure (complements session-start skill
-# which is user-invoked; this is passive boot-time context).
+# (#2726) Notes that say the same at every start are soon read by nobody, so
+#   alert TEXT       is shown every time: what failed, a deploy that is due,
+#                    what the next push will be refused for;
+#   note KEY TEXT    is shown once a week, or when KEY changes. KEY is a name
+#                    and, after ": ", what makes the note news. Something that
+#                    changes by itself, like an age, is not part of it.
+# The notes that are left out are named in one line. What was shown is kept for
+# the repository, in its main checkout, so a new worktree does not repeat it.
+
+ALL=""
+[ "${1:-}" != "--all" ] || ALL=1
 
 # Before any cd: the hook may have been started by a relative path.
 _SSR_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -15,548 +24,250 @@ _SSR_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Compact/resume may set cwd outside repo root. If cwd doesn't have a
 # .claude/ child, navigate to the script's resolved repo root. Tests that
 # pre-cd into an isolated tmpdir-with-.claude/ keep their isolation.
-# Use ${BASH_SOURCE[0]} (not $0) so dirname resolves correctly when the
-# script is sourced or invoked via a symlink.
 if [ ! -d ".claude" ]; then
-	REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd; })
+	REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$_SSR_DIR/../.." && pwd; })
 	cd "$REPO_ROOT" || exit 2
 fi
 
-# Telemetry: log hook run at exit (from _lib.sh). By its full path: after the
-# cd above a relative one is wrong, and bash 3.2 ends a `set -e` script at a
-# file that is not there, `|| true` or not.
 _HOOK_START=$(date +%s)
-# shellcheck source=/dev/null
-source "$_SSR_DIR/_lib.sh" 2>/dev/null || true
+for lib in _lib.sh ../_lib/branch-review.sh ../_lib/main-checkout.sh; do
+	# shellcheck source=/dev/null
+	[ ! -r "$_SSR_DIR/$lib" ] || . "$_SSR_DIR/$lib"
+done
 trap 'hook_log_run "$0" "$?" "$_HOOK_START" 2>/dev/null || true' EXIT
 
-LOG_FILE=".claude/session-log.jsonl"
-ARCHIVE_DIR=".claude/session-log-archive"
-HOOK_RUNS=".claude/hook-runs.jsonl"
+MAIN=$(main_checkout 2>/dev/null) || MAIN=$PWD
+SEEN="$MAIN/.claude/.session-state/start-notes" # "<when it was shown><tab><key>"
+WEEK_AGO=$((_HOOK_START - 604800))
+shown="" same="" seen_now=""
 
-# Rotate session log if >24h old
-if [ -f "$LOG_FILE" ]; then
-	mtime=$(stat -f %m "$LOG_FILE" 2>/dev/null || stat -c %Y "$LOG_FILE" 2>/dev/null || date +%s)
-	age=$((($(date +%s) - mtime) / 3600))
-	if [ "$age" -gt 24 ]; then
-		mkdir -p "$ARCHIVE_DIR"
-		mv "$LOG_FILE" "$ARCHIVE_DIR/$(date -u +%Y-%m-%dT%H%M%S).jsonl"
+alert() {
+	shown="$shown
+• $1"
+}
+
+note() {
+	local key="${1//$'\n'/ }"
+	if [ -z "$ALL" ] && KEY="$key" awk -F '\t' -v since="$WEEK_AGO" '
+		$1 > since && $2 == ENVIRON["KEY"] { found = 1 }
+		END { exit !found }' "$SEEN" 2>/dev/null; then
+		same="$same, ${key%%:*}"
+		return 0
 	fi
+	alert "$2"
+	seen_now="$seen_now$_HOOK_START	$key
+"
+}
+
+# Whether the file was last written more than so many minutes ago.
+_older() { [ -n "$(find "$1" -mmin "+$2" 2>/dev/null)" ]; }
+
+# --- what the next push will be refused for ---------------------------------
+
+# (#2717) The branch's one local review, by the push gate's own function, so the
+# two cannot disagree. main and a detached HEAD are not pushed.
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=""
+if [ -n "$branch" ] && [ "$branch" != main ] && [ "$(type -t branch_review_check)" = function ]; then
+	review=$(branch_review_check . "$branch" "$(git rev-parse HEAD)" 2>/dev/null) ||
+		alert "Before the next push: $review"
 fi
 
-# Collect quick stats
-bits=""
+# --- what failed, and what is due -------------------------------------------
 
-# 1. Corrections in last 24h — grep -c exits non-zero when no matches;
-# always emit a clean integer, never concatenate "0" + "0" = "00".
-if [ -f "$LOG_FILE" ]; then
-	recent_corrections=$(jq -r '.signal_type // empty' "$LOG_FILE" 2>/dev/null |
-		{ grep -c "^correction$" || true; })
-	recent_corrections=${recent_corrections:-0}
-	[ "$recent_corrections" -gt 0 ] && bits="$bits
-• $recent_corrections correction signals captured last session — consider running /retro"
-fi
+failing=$(tail -100 .claude/hook-runs.jsonl 2>/dev/null | jq -nRr '
+	[inputs | fromjson? | objects] | group_by(.hook)
+	| map({hook: .[0].hook, runs: length, failed: (map(select(.exit != 0)) | length)}
+		| select(.runs >= 5 and .failed * 10 > .runs) | "\(.hook) \(.failed)/\(.runs)")
+	| join(", ")' 2>/dev/null) || failing=""
+[ -z "$failing" ] || alert "Hooks that failed in more than 10% of their last runs: $failing"
 
-# 2. Hook health — check last 100 runs, flag hooks with >10% failure rate
-# (implements the documented threshold, not just "hooks with >=2 failures").
-if [ -f "$HOOK_RUNS" ]; then
-	recent=$(tail -100 "$HOOK_RUNS" 2>/dev/null)
-	degraded=""
-	if [ -n "$recent" ]; then
-		for hook in $(echo "$recent" | jq -r '.hook' 2>/dev/null | sort -u); do
-			total=$(echo "$recent" | jq -r --arg h "$hook" 'select(.hook == $h)' 2>/dev/null | grep -c '.' || true)
-			fails=$(echo "$recent" | jq -r --arg h "$hook" 'select(.hook == $h and .exit != 0)' 2>/dev/null | grep -c '.' || true)
-			[ "${total:-0}" -lt 5 ] && continue # <5 recent runs = noise, skip
-			if [ "${fails:-0}" -gt 0 ] && [ $((fails * 10)) -gt "${total:-1}" ]; then
-				degraded="$degraded $hook(${fails}/${total})"
-			fi
-		done
-	fi
-	if [ -n "$degraded" ]; then
-		bits="$bits
-• Degraded hooks (>10% failure, last 100 runs):$degraded"
-	fi
-fi
-
-# 3. Unfollowed retro drafts. `|| true` on the pipeline: under set -euo pipefail
-# `find` on a missing directory exits 1 (stderr silenced) → pipefail aborts the
-# assignment. Defends against fresh-clone state where .claude/retro-drafts/
-# doesn't exist yet.
-draft_count=$(find .claude/retro-drafts -type f -name "*.md" 2>/dev/null | wc -l | tr -d ' ' || true)
-[ "${draft_count:-0}" -gt 0 ] && bits="$bits
-• $draft_count unfollowed /retro draft(s) in .claude/retro-drafts/"
-
-# 4. Memory file count — surface consolidation prompt when over threshold
-# (v3.20 #244). Helps prevent memory bloat without being coercive.
-# Compute the Claude Code project memory dir from $HOME at runtime instead of
-# hardcoding `-Users-adamsfamily`. Claude Code encodes project paths as
-# `${path//\//-}` (slashes → dashes), so $HOME becomes `-Users-adamsfamily`
-# for this user but the same expression works portably.
-_HOME_ENCODED=$(printf '%s' "$HOME" | sed 's#^/##; s#/#-#g; s#^#-#' || echo "")
-MEM_DIR="${MEMORY_DIR:-$HOME/.claude/projects/${_HOME_ENCODED}/memory}"
-MEM_COUNT_THRESHOLD="${MEM_COUNT_THRESHOLD:-25}"
-if [ -d "$MEM_DIR" ]; then
-	# `|| true` mirrors the draft_count assignment fix above — find can fail mid-session
-	# (perm flip, mount race) and pipefail would abort the hook.
-	mem_count=$(find "$MEM_DIR" -maxdepth 1 -type f -name "*.md" 2>/dev/null | wc -l | tr -d ' ' || true)
-	if [ "${mem_count:-0}" -gt "$MEM_COUNT_THRESHOLD" ]; then
-		bits="$bits
-• $mem_count memory files (threshold $MEM_COUNT_THRESHOLD) — consider running memory-consolidate skill"
-	fi
-fi
-
-# 5b. iCloud quota pressure — warn when Postgres dumps are at risk of
-# silent failure. v3.22.1 #277: a full iCloud plan silently drops dumps
-# and auto-prunes old ones = data-loss window.
-#
-# CR v3.22.1: df reports the local volume's free space, not the iCloud
-# PLAN quota. On macOS, iCloud quota isn't exposed via a public API; we
-# approximate two separate signals:
-#   (a) local FS pressure at the BACKUP_DIR volume (df) — catches the
-#       common "disk is full" case
-#   (b) Mobile Documents directory SIZE growth relative to a soft cap —
-#       catches "iCloud plan is full" via the proxy "local cache is
-#       saturated because iCloud refuses to evict"
-# Both are surfaced as warnings, clearly labelled.
-CFG_FILE="config.env"
-if [ -f "$CFG_FILE" ]; then
-	# `|| true`: grep no-match (BACKUP_DIR not set in config.env) propagates rc=1
-	# through pipefail and aborts the hook; default to empty so the guard below skips.
-	BACKUP_DIR_VAL=$(grep -E '^BACKUP_DIR=' "$CFG_FILE" | head -1 | sed -E 's/^BACKUP_DIR="?([^"]*)"?$/\1/' || true)
-	if [ -n "$BACKUP_DIR_VAL" ] && [ -d "$BACKUP_DIR_VAL" ]; then
-		# (a) Volume-level fill — local FS where the iCloud cache lives.
-		# `|| true`: df can fail on permission issues even with a valid -d guard.
-		USE_PCT=$(df -P "$BACKUP_DIR_VAL" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}' || true)
-		if [ -n "$USE_PCT" ] && [ "$USE_PCT" -ge 90 ] 2>/dev/null; then
-			bits="$bits
-• Local volume backing iCloud cache (BACKUP_DIR) is ${USE_PCT}% full — Postgres dumps may fail. Clear space before next nightly run. (Note: this is disk-level; for iCloud plan fill, check iCloud.com storage settings.)"
-		fi
-	fi
-fi
-
-# 5. Stale maintain.sh — alert if the nightly cron hasn't fired in >48h.
-# v3.22 #271: cron entry was silently missing; symptom = no new files in
-# maintain-logs/ for days. Surface this at session start so "nothing ran
-# last night" becomes visible instead of drifting undetected.
-MAINTAIN_LOG_DIR="maintain-logs"
-MAINTAIN_MAX_AGE_HOURS="${MAINTAIN_MAX_AGE_HOURS:-48}"
-if [ -d "$MAINTAIN_LOG_DIR" ]; then
-	# Pick newest *.log by mtime without xargs (SC2038-safe); find prints
-	# "<epoch> <path>" per line, sort numerically desc, take top.
-	latest_entry=$(find "$MAINTAIN_LOG_DIR" -type f -name "*.log" \
-		-exec stat -f "%m %N" {} + 2>/dev/null ||
-		find "$MAINTAIN_LOG_DIR" -type f -name "*.log" \
-			-exec stat -c "%Y %n" {} + 2>/dev/null || true)
-	# CR fix: awk preserves path-with-spaces (cut -d' ' -f2- breaks at first space)
-	latest_log=$(echo "$latest_entry" | sort -rn | head -1 | awk '{$1=""; sub(/^[[:space:]]+/, ""); print}')
-	if [ -n "$latest_log" ]; then
-		log_mtime=$(stat -f %m "$latest_log" 2>/dev/null || stat -c %Y "$latest_log" 2>/dev/null || echo 0)
-		log_age_hours=$((($(date +%s) - log_mtime) / 3600))
-		if [ "$log_age_hours" -gt "$MAINTAIN_MAX_AGE_HOURS" ]; then
-			bits="$bits
-• maintain.sh hasn't run in ${log_age_hours}h (threshold ${MAINTAIN_MAX_AGE_HOURS}h) — cron may be broken. Check \`crontab -l\` for the 3:30 AM entry."
-		fi
+# The nightly run, by its own log: other jobs write into the folder too.
+if [ -d "$MAIN/maintain-logs" ]; then
+	nightly="" hours="${MAINTAIN_MAX_AGE_HOURS:-48}"
+	for log in "$MAIN"/maintain-logs/launchd.out.log \
+		"$MAIN"/maintain-logs/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log; do
+		[ -f "$log" ] || continue
+		if [ -z "$nightly" ] || [ "$log" -nt "$nightly" ]; then nightly=$log; fi
+	done
+	if [ -z "$nightly" ]; then
+		alert "maintain-logs/ has no log of a nightly run, so it never ran here"
+	elif _older "$nightly" $((hours * 60)); then
+		alert "The nightly run wrote nothing for more than $hours hours. Is its job loaded? ($nightly)"
 	else
-		bits="$bits
-• maintain-logs/ exists but has no log files — nightly cron likely never fired. Run \`scripts/install-cron.sh\`."
+		# How the last run ended. Without its last line it stopped half way, or
+		# is still at work.
+		ending=$(LC_ALL=C awk '
+			/=== PHASE 1/ { ending = "" }
+			/Maintenance complete/ { ending = $0 }
+			END { print ending }' "$nightly") || ending=""
+		case "$ending" in
+		*"complete with "*) alert "The last nightly run: ${ending#*\] } ($nightly)" ;;
+		"") ! _older "$nightly" 60 || alert "The last nightly run stopped before its end ($nightly)" ;;
+		esac
 	fi
 fi
 
-# 6. Actions cap deferral (v4.3.H #375). If workflows are disabled_manually
-# OR recent runs show 0ms billable failure, we're in the cap-deferral state
-# from issue #366. Surface it so Claude knows not to rely on CI for gating
-# AND lists stale local-backup workflows so operator can run them via
-# `.claude/local-backups/run-workflow.sh <name>`.
-# rc capture under set -e: bare `cmd; rc=$?` aborts under set -e if cmd exits
-# non-zero; `if ! cmd; then rc=$?` always returns 0; only `cmd || rc=$?`
-# captures the non-zero exit without aborting (per feedback_rc_capture_set_e).
-# Section-scoped name `cap_rc` matches drift_rc/dash_rc convention elsewhere.
-cap_rc=0
-# Guard the relative-path invocation: when SessionStart fires in a cwd that
-# isn't a consumer repo (e.g. $HOME, /tmp), this file doesn't exist and a
-# bare invocation surfaces "command not found" stderr. The downstream
-# `if [ "$cap_rc" = "1" ]` branch already treats cap_rc=0 as "no cap" so
-# the silent-skip path produces the correct outcome (#42).
-if [ -x .claude/hooks/detect-actions-cap.sh ]; then
-	.claude/hooks/detect-actions-cap.sh --quiet || cap_rc=$?
-fi
-if [ "$cap_rc" = "1" ]; then
-	cap_msg='• ⚠ GitHub Actions capped/deferred (#366). Local gating via `.claude/hooks/run-required-checks.sh`; run stale workflows via `.claude/local-backups/run-workflow.sh <name>`'
-	# v4.4.B: auto-discover disabled workflows (NOT hardcoded 5). Query
-	# gh workflow list, iterate, check staleness via two signals:
-	#   - timestamp > cadence derived from `on.schedule` cron
-	#   - current file hash != .last-run/<name>.sha (file drifted since last run)
-	stale_list=""
-	if [ -d .claude/local-backups/.last-run ]; then
-		# Pull disabled schedule-triggered workflows only. PR-event workflows
-		# don't have a "cadence" to be stale against; they fire on events.
-		# v4.4 round-2 fix (CR): grep -rl "^name: ${wf_name}$" fails on
-		# quoted/indented/trailing-whitespace variants of the `name:` line.
-		# Switch to yq per-file comparison which normalizes YAML reading.
-		disabled_sched=$(gh workflow list --all --limit 100 2>/dev/null |
-			awk -F'\t' '$2 == "disabled_manually" { print $1 }' |
-			while IFS= read -r wf_name; do
-				# Find the workflow file with this name via yq, check for on.schedule
-				for f in .github/workflows/*.yml .github/workflows/*.yaml; do
-					[ -f "$f" ] || continue
-					file_name=$(yq -r '.name // ""' "$f" 2>/dev/null)
-					if [ "$file_name" = "$wf_name" ]; then
-						if yq -e '.on.schedule' "$f" >/dev/null 2>&1; then
-							basename "$f"
-						fi
-						break
-					fi
-				done
-			done)
-
-		for wf in $disabled_sched; do
-			name="${wf%.yml}"
-			name="${name%.yaml}"
-			ts_file=".claude/local-backups/.last-run/${name}.ts"
-			sha_file=".claude/local-backups/.last-run/${name}.sha"
-			wf_path=".github/workflows/$wf"
-
-			if [ ! -f "$ts_file" ]; then
-				stale_list="$stale_list $wf(never-run)"
-				continue
-			fi
-
-			# Signal 1 — file hash changed since last run
-			if [ -f "$sha_file" ] && [ -f "$wf_path" ]; then
-				last_sha=$(cat "$sha_file" 2>/dev/null)
-				current_sha=$(git hash-object "$wf_path" 2>/dev/null)
-				if [ -n "$last_sha" ] && [ "$last_sha" != "$current_sha" ]; then
-					stale_list="$stale_list $wf(file-changed)"
-					continue
-				fi
-			fi
-
-			# Signal 2 — age vs cron-derived threshold
-			ts=$(cat "$ts_file" 2>/dev/null)
-			age_s=$(($(date +%s) - $(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$ts" +%s 2>/dev/null || date -u -d "$ts" +%s 2>/dev/null || echo 0)))
-			age_d=$((age_s / 86400))
-
-			# v4.5.F: field-by-field cron parse. Cron format: min hour dom month dow.
-			# Old bash-case arms conflated positions ("0 1 * * *" daily-at-1am
-			# was falsely matching the "* 1 * *" monthly pattern). Split via
-			# awk and test each field explicitly so matching is precise.
-			#
-			# v4.5 Phase 1 hardening: if yq returns non-empty cron but parsing
-			# fails, default to 7d with a warning (session-start context, not
-			# a hard failure — don't crash the whole hook for one bad cron).
-			# `|| echo ""`: yq exits non-zero on schema drift / missing key
-			# in some versions; under set -euo pipefail that aborts the loop.
-			cron=$(yq -r '.on.schedule[0].cron' "$wf_path" 2>/dev/null || echo "")
-			threshold=7
-			if [ -n "$cron" ] && [ "$cron" != "null" ]; then
-				dom=$(echo "$cron" | awk '{print $3}')
-				dow=$(echo "$cron" | awk '{print $5}')
-				if [ "$dom" != "*" ] && [ "$dom" != "?" ]; then
-					threshold=30 # specific day-of-month = monthly
-				elif [ "$dow" != "*" ] && [ "$dow" != "?" ]; then
-					threshold=7 # specific day-of-week = weekly
-				else
-					threshold=1 # all wildcards = daily (or more frequent)
-				fi
-			fi
-			# v4.5 Phase 1 hardening: if date parse failed (age_s=0 fallback
-			# yields now-0 = ~56-year-old timestamp, falsely stale), skip
-			# the staleness report for this entry instead of flagging it.
-			# v4.5 round 3 fix (CR): use age_d > 3650 (10 years). The old
-			# sentinel (age_s > 2B) wouldn't trigger until ~May 2033 at
-			# current epoch. No legitimate workflow last-run is 10 years old.
-			if [ "$age_d" -gt 3650 ] 2>/dev/null; then
-				continue
-			fi
-
-			if [ "$age_d" -gt "$threshold" ] 2>/dev/null; then
-				stale_list="$stale_list $wf(${age_d}d,threshold=${threshold}d)"
-			fi
-		done
-	fi
-	if [ -n "$stale_list" ]; then
-		cap_msg="$cap_msg"$'\n'"  Stale workflows:$stale_list"
-	fi
-	bits="$bits
-$cap_msg"
-fi
-
-# 7. Container drift vs compose.yaml (v4.11). Renovate auto-merges bump image
-# pins in compose.yaml, but nothing on the host runs `docker compose up -d`
-# until maintain.sh cron (3:30 AM local) — leaving running containers on
-# OLD images while main has NEW pins. Memory `feedback_merge_is_not_deploy.md`
-# documents the rule; this surfaces the gap on session start so drift is
-# visible without me having to remember to check.
+# Renovate's merges change image pins, and nothing recreates the containers
+# before the nightly run.
 if [ -x .claude/hooks/check-deploy-drift.sh ]; then
-	# Distinguish exit 0 (clean) / 1 (drift) / 2 (tooling missing) — the
-	# original `|| true` version silently reported clean when the detector
-	# couldn't run. Now: 0 emits nothing, 1 emits the quiet line, 2 emits
-	# an explicit "check skipped" so the user knows the section ran.
-	drift_out=$(.claude/hooks/check-deploy-drift.sh --quiet 2>&1) && drift_rc=0 || drift_rc=$?
-	case "$drift_rc" in
-	0) : ;; # clean, no output
-	1) [ -n "$drift_out" ] && bits="$bits
-$drift_out" ;;
-	2)
-		bits="$bits
-• ⚠ drift check skipped — tooling missing (yq/docker/daemon). Install or start the missing component."
-		;;
-	*)
-		# Any other non-zero: treat as a crash (SIGKILL=137, SIGSEGV=139,
-		# unhandled set -e abort, etc.) — surface loudly with stderr so a
-		# real bug in the detector doesn't masquerade as a benign "skip".
-		bits="$bits
-• 🔴 drift check CRASHED (rc=$drift_rc) — ${drift_out:-no output}"
-		;;
+	rc=0
+	drift=$(.claude/hooks/check-deploy-drift.sh --quiet 2>&1) || rc=$?
+	case "$rc" in
+	0) ;;
+	1) alert "${drift#• }" ;;
+	2) alert "⚠ Deploy drift is unchecked: yq or docker is missing, or docker does not run" ;;
+	*) alert "🔴 The deploy drift check crashed (rc=$rc): ${drift:-no output}" ;;
 	esac
 fi
 
-# 8. What is left to do on this branch and on the board.
-HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
-CUR_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-# 8b. Un-triaged open issues (v4.11 #457). During Actions cap, ai-triage.yml
-# is disabled — the github-issue-creation skill is supposed to fire
-# .claude/local-backups/ai-triage.sh + project-board-sync.sh after each
-# creation, but it's easy to forget (did so 2026-04-20 on #451-#457).
-# Flag any open issue missing a priority:* label so the gap is visible
-# at session start instead of being discovered by the user looking at
-# a bare board. Relies on gh REST (not GraphQL) to stay cheap.
-# --limit 500 per feedback_gh_query_limits (default 30 silently truncates).
-# Separate rc capture so a gh auth / rate-limit failure surfaces as
-# "check skipped" instead of silently emitting "all clean" (which
-# defeats the whole point of this section).
-if untriaged=$(gh issue list --state open --limit 500 --json number,labels --jq '[.[] | select(any(.labels[]; .name | startswith("priority:")) | not)] | .[].number' 2>/dev/null); then
-	if [ -n "$untriaged" ]; then
-		untriaged_csv=$(echo "$untriaged" | paste -sd, -)
-		bits="$bits
-• ⚠ open issues without priority:* label: $untriaged_csv — fire ai-triage.sh on each (Actions cap means server-side triage is disabled, local replica must be invoked per github-issue-creation skill Step 9)"
+# More than 3 skips a day mean that the gate asks for something nobody can give
+# it, which is a fault to fix (#561). A row names the gate that was skipped
+# (#2545); rows without a name are from the pre-push hook.
+skips=$(jq -nRr --arg today "$(date -u +%Y-%m-%d)" '
+	[inputs | fromjson? | objects | select((.ts // "") | tostring | startswith($today)) | .gate // "pre-push"]
+	| select(length > 3)
+	| "\(length) time(s) today (\(group_by(.) | map("\(.[0])=\(length)") | join(", ")))"
+	' .claude/logs/pipeline-skip.jsonl 2>/dev/null) || skips=""
+[ -z "$skips" ] ||
+	alert "⚠ PIPELINE_GATE_SKIP used $skips — a skip has become the routine. Find out why the gate keeps refusing, and fix that."
+
+# The weekly run of all tests counts for a week at both gates (_lib/test-pass.sh).
+if [ -f "$MAIN/.claude/logs/bats-run.jsonl" ]; then
+	last=$(grep '"baseline":true' "$MAIN/.claude/logs/bats-run.jsonl" | tail -1 |
+		jq -r '.ts | fromdateiso8601' 2>/dev/null) || last=0
+	if [ "${last:-0}" -eq 0 ]; then
+		note "weekly tests" "No bats baseline run recorded yet — install via scripts/install-bats-baseline-scheduler.sh (--verify tells whether it is)"
+	elif [ "$last" -lt $((_HOOK_START - 14 * 86400)) ]; then
+		alert "The weekly run of all tests is $(((_HOOK_START - last) / 86400)) days old. See scripts/install-bats-baseline-scheduler.sh --verify"
 	fi
+fi
+
+# --- GitHub -----------------------------------------------------------------
+
+# Renovate lists what waits for a yes under "Pending Approval", and leaves that
+# heading out when nothing does.
+if issues=$(gh issue list --state open --limit 500 --json number,title,labels,body 2>/dev/null) &&
+	bare=$(jq -r 'map(select(any(.labels[]; .name | startswith("priority:")) | not) | .number) | join(", ")' <<<"$issues") &&
+	waiting=$(jq -r 'map(select(.title == "Dependency Dashboard"))[]
+		| (.body | split("\n## ")[1:] | map(select(test("^[^\n]*approval"; "i"))) | join("\n")
+			| [scan("- \\[ \\][^\n]*")]) as $boxes
+		| select($boxes != []) | "\($boxes | length) on #\(.number)\t\($boxes | join(" "))"' <<<"$issues"); then
+	[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"
+	[ -z "$waiting" ] || note "updates to approve: ${waiting#*$'\t'}" \
+		"Updates that wait for a yes: ${waiting%%$'\t'*}, the Dependency Dashboard (skills dashboard-analysis, dashboard-approve)"
 else
-	bits="$bits
-• ⚠ untriaged-issue check skipped — gh issue list failed (rate limit / auth / network?)"
+	alert "⚠ GitHub did not answer: open issues and the Dependency Dashboard are unchecked"
 fi
 
-# 8c. (#2717) The branch's one local review. The push gate refuses a branch
-# without it, so say so here first, with the command that comes next. It is the
-# gate's own function, so the two cannot disagree. main and a detached HEAD are
-# not pushed.
-if [ -n "$HEAD_SHA" ] && [ "$CUR_BRANCH" != "main" ] && [ "$CUR_BRANCH" != "HEAD" ] &&
-	[ -r "$_SSR_DIR/../_lib/branch-review.sh" ]; then
-	# shellcheck source=../_lib/branch-review.sh
-	. "$_SSR_DIR/../_lib/branch-review.sh"
-	review=$(branch_review_check . "$CUR_BRANCH" "$HEAD_SHA" 2>/dev/null) || bits="$bits
-• Before the next push: $review"
+# A scheduled workflow that is off on GitHub runs here instead, through
+# .claude/local-backups/run-workflow.sh, which notes each good run.
+if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
+	late=""
+	while IFS= read -r workflow; do
+		cron=$(yq -r '.on.schedule[0].cron // ""' "$workflow" 2>/dev/null) || cron=""
+		[ -n "$cron" ] || continue
+		read -r _ _ day month weekday <<<"$cron"
+		months=${month//[^,]/}
+		case "$day $month $weekday" in
+		"* * *") days=1 ;;
+		"* * "*) days=7 ;;
+		*" * "*) days=31 ;;
+		*) days=$((372 / (${#months} + 1))) ;; # some months of the year, as in "1,4,7,10"
+		esac
+		name=${workflow##*/}
+		name=${name%.*}
+		run="$MAIN/.claude/local-backups/.last-run/$name.ts"
+		if [ ! -f "$run" ]; then
+			late="$late, $name (never)"
+		elif _older "$run" $((days * 1440 + 720)); then
+			late="$late, $name ($(date -r "$run" +%F))"
+		fi
+	done < <(gh workflow list --all --limit 100 --json path,state \
+		--jq '.[] | select(.state == "disabled_manually").path' 2>/dev/null)
+	[ -z "$late" ] || note "overdue jobs${late//, /: }" \
+		"Scheduled jobs of this machine without a good run in time: ${late#, }. Run one: .claude/local-backups/run-workflow.sh NAME"
 fi
 
-# 9. Orphan audit (v4.11.1). User 2026-04-20: "ensure local matches main
-# no orphans anything issues prs branches locally or remote". Flag the
-# easy-to-miss leftovers at session start so they can be cleaned while
-# still fresh: stale local branches (not main, tracking a deleted remote),
-# remote-tracking refs gone upstream (needs prune), tags local-only or
-# remote-only (push/fetch mismatch), dirty working tree on main.
+# --- what piles up ----------------------------------------------------------
+
+LOG_FILE=".claude/session-log.jsonl"
+if [ -f "$LOG_FILE" ] && _older "$LOG_FILE" 1500; then
+	mkdir -p .claude/session-log-archive
+	mv "$LOG_FILE" ".claude/session-log-archive/$(date -u +%Y-%m-%dT%H%M%S).jsonl"
+fi
+count=$(jq -nR '[inputs | fromjson? | objects | select(.signal_type == "correction")] | length' "$LOG_FILE" 2>/dev/null) || count=0
+[ "$count" -eq 0 ] || note "corrections" "$count correction signals captured last session — consider running /retro"
+
+count=$(find .claude/retro-drafts -type f -name '*.md' 2>/dev/null | wc -l | tr -d ' ') || count=0
+[ "$count" -eq 0 ] || note "retro drafts: $count" "$count unfollowed /retro draft(s) in .claude/retro-drafts/"
+
+dir=$(memory_dir 2>/dev/null) || dir=""
+count=$(find "$dir" -maxdepth 1 -type f -name '*.md' 2>/dev/null | wc -l | tr -d ' ') || count=0
+[ "$count" -le "${MEM_COUNT_THRESHOLD:-25}" ] ||
+	note "memory files" "$count memory files in $dir (threshold ${MEM_COUNT_THRESHOLD:-25}) — consider running memory-consolidate skill"
+
+# The nightly database dumps go there (#277). How full the iCloud plan is,
+# macOS does not tell.
+dir=$(sed -n 's/^BACKUP_DIR="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' config.env 2>/dev/null | head -1) || dir=""
+if [ -n "$dir" ] && [ -d "$dir" ]; then
+	full=$(df -P "$dir" 2>/dev/null | awk 'NR == 2 { print $5 + 0 }') || full=0
+	[ "${full:-0}" -lt 90 ] ||
+		note "disk space: $((full / 5 * 5))%" "The disk of BACKUP_DIR is ${full}% full, so the database dumps may fail"
+fi
+
+# Leftovers in the main checkout: changes on main, branches that no worktree
+# uses, tags that only one side has.
 if [ -d .git ]; then
-	orphan_bits=""
-	# Dirty working tree on main — uncommitted leftovers
-	if [ "$CUR_BRANCH" = "main" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-		orphan_bits="$orphan_bits · uncommitted changes on main"
-	fi
-	# Local branches other than main (could be WIP or orphan).
-	# `|| true` on the pipe: when on main with no other local branches,
-	# grep -v filters everything → exit 1 → pipefail aborts assignment →
-	# every section after this one (Renovate dashboard, maintain.sh ERRORS,
-	# PIPELINE_GATE_SKIP overuse, bats baseline staleness) silently skipped.
-	stale_local=$(git branch --format '%(refname:short)' 2>/dev/null | grep -vE '^(main|HEAD)$' | paste -sd, - 2>/dev/null || true)
-	[ -n "$stale_local" ] && orphan_bits="$orphan_bits · local branches: $stale_local"
-	# Remote-tracking refs to branches that were deleted upstream (need --prune)
-	# Uses for-each-ref to catch "[gone]" upstream status without shelling out 3x.
-	gone=$(git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads 2>/dev/null | grep -c '\[gone\]' 2>/dev/null || true)
-	[ "${gone:-0}" -gt 0 ] && orphan_bits="$orphan_bits · $gone local branch(es) tracking deleted remote — run \`git fetch --prune\`"
-	# Tag mismatch local↔remote. `--refs` filters out the `^{}` peeled
-	# refs so we don't double-count annotated tags. Guard on `origin`
-	# existing — in a fresh-clone / detached repo the remote may be
-	# absent and we should skip the comparison rather than false-fire.
-	# `|| true`: `git tag` can exit 128 if .git is corrupt/incomplete (the outer
-	# `if [ -d .git ]` doesn't verify the repo state, only directory presence).
-	local_tags=$(git tag --list 'v*' 2>/dev/null | wc -l | tr -d ' ' || true)
-	if git remote get-url origin >/dev/null 2>&1; then
-		# Capture both stdout and exit — a failed `ls-remote` (offline,
-		# auth lapse, rate-limited) must NOT false-positive as "tag drift"
-		# by defaulting remote_tags to 0. Mirror the Section 7 rc-capture
-		# pattern instead.
-		if remote_out=$(git ls-remote --tags --refs origin 'v*' 2>/dev/null); then
-			if [ -z "$remote_out" ]; then
-				remote_tags=0
-			else
-				remote_tags=$(printf '%s\n' "$remote_out" | wc -l | tr -d ' ' || true)
-			fi
-			if [ "${local_tags:-0}" != "${remote_tags:-0}" ]; then
-				orphan_bits="$orphan_bits · tag drift: local=$local_tags remote=$remote_tags (run \`git fetch --tags\` or push missing tags)"
-			fi
-		fi
-	fi
-	if [ -n "$orphan_bits" ]; then
-		bits="$bits
-• ⚠ orphan audit:${orphan_bits}"
+	changes=$(git status --porcelain 2>/dev/null | cut -c4- | paste -sd, -) || changes=""
+	[ "$branch" != main ] || [ -z "$changes" ] ||
+		note "changes on main: $changes" "Uncommitted changes on main: $(printf '%.300s' "$changes")"
+
+	branches=$(git for-each-ref --sort=-committerdate \
+		--format='%(refname:short)%09%(worktreepath)%09%(upstream:track)' refs/heads 2>/dev/null | awk -F '\t' '
+		$1 == "main" || $2 != "" { next }
+		{ n++; gone += ($3 == "[gone]"); if (n <= 5) newest = newest ", " $1 }
+		END { if (n) printf "%d, %d of them deleted on GitHub: %s%s", n, gone, substr(newest, 3), (n > 5 ? ", …" : "") }') || branches=""
+	[ -z "$branches" ] || note "local branches: $branches" "Local branches that no worktree uses: $branches"
+
+	if remote=$(git ls-remote --tags --refs origin 'v*' 2>/dev/null); then
+		tags=$(comm -3 <(git tag --list 'v*' | sort) <(sed -n 's#.*refs/tags/##p' <<<"$remote" | sort) |
+			tr -d '\t' | paste -sd, -) || tags=""
+		[ -z "$tags" ] || note "tags: $tags" "Tags that only this checkout or only GitHub has: $tags"
 	fi
 fi
 
-# 10. Renovate Dependency Dashboard pending-approval surfacing (v4.12 #463).
-# Majors need manual approval (e.g. Postgres 16→18 sat unchecked overnight
-# and was invisible until user asked). Parse the dashboard issue body for
-# unchecked items in its '## Pending Approval' section.
-if ! command -v gh >/dev/null 2>&1; then
-	bits="$bits
-• ⚠ gh CLI missing — cannot check Renovate dashboard"
+# (#152) In the plugin: the consumers that are behind its version.
+if [ -x scripts/cascade-status.sh ]; then
+	rc=0
+	behind=$(scripts/cascade-status.sh --quiet 2>&1) || rc=$?
+	[ "$rc" -eq 0 ] || note "consumers: $behind" "${behind:-cascade-status failed (rc=$rc)}"
+fi
+
+# --- the answer -------------------------------------------------------------
+
+if [ -n "$ALL" ]; then
+	printf '%s\n' "${shown#?}"
+	exit 0
+fi
+
+[ -z "$same" ] || same="As before: ${same#, }. In full: bash $_SSR_DIR/session-start-report.sh --all"
+if [ -n "$shown" ]; then
+	shown="$shown${same:+
+• $same}"
+elif [ -n "$same" ]; then
+	shown=" nothing new. $same"
 else
-	# Capture body OR error in a single call via 2>&1 — avoids the
-	# predictable-temp-file / double-invocation patterns. On success,
-	# dash_out is the issue body; on failure, it's the stderr message.
-	dash_out=$(gh issue view 24 --json body -q '.body' 2>&1) && dash_rc=0 || dash_rc=$?
-	if [ "$dash_rc" -ne 0 ]; then
-		bits="$bits
-• ⚠ Dashboard #24 unreachable ($(printf '%s' "$dash_out" | head -c 80)) — check gh auth / rate limit"
-	elif ! grep -q '^## Pending Approval' <<<"$dash_out"; then
-		# Format canary: if the "## Pending Approval" header ever disappears
-		# upstream (Renovate renames it), awk silently returns 0 and majors
-		# float by unnoticed. Flag the format drift loudly so the fix comes
-		# to us instead of waiting for a user to notice missed approvals.
-		bits="$bits
-• ⚠ Renovate Dashboard #24 has no 'Pending Approval' section — format may have changed; check the awk parse"
-	else
-		pending=$(printf '%s\n' "$dash_out" | awk '
-			/^## Pending Approval/ {in_section=1; next}
-			/^## / && in_section {exit}
-			in_section && /^ *- \[ \]/ {count++}
-			END {print count+0}
-		')
-		if [ "${pending:-0}" -gt 0 ]; then
-			bits="$bits
-• ⚠ Renovate Dependency Dashboard (#24) has $pending pending-approval major(s) — dashboard-analysis/dashboard-approve skill to process"
-		fi
-	fi
+	exit 0
 fi
 
-# 11. maintain.sh nightly ERROR count from last run (v4.12 #464). The
-# launchd log prints an end-of-run summary like '[...] Maintenance
-# complete with N ERRORS' — surface N at session boot so morning review
-# catches it instead of having to read the log manually. Reuses the
-# $latest_log already resolved by Section 5 (no duplicate pipeline).
-if [ -n "${latest_log:-}" ] && [ -f "$latest_log" ]; then
-	# Match the summary line's exact format emitted by maintain.sh. If
-	# the format ever drifts (wording change, missing summary because
-	# maintain.sh crashed mid-run), canary to a warning rather than
-	# silently reporting zero errors.
-	summary=$(grep -oE 'Maintenance complete with [0-9]+ ERRORS?' "$latest_log" 2>/dev/null | tail -1 || true)
-	if [ -z "$summary" ]; then
-		bits="$bits
-• ⚠ $latest_log has no 'Maintenance complete' summary — run may have crashed mid-flight, or format drifted"
-	else
-		err_count=$(printf '%s' "$summary" | grep -oE '[0-9]+' || true)
-		if [ -n "$err_count" ] && [ "$err_count" -gt 0 ] 2>/dev/null; then
-			bits="$bits
-• ⚠ maintain.sh last run had $err_count ERROR(s) — tail $latest_log"
-		fi
-	fi
+# Entries of more than a week ago count no more. When this cannot be written,
+# the next start shows everything again.
+if mkdir -p "${SEEN%/*}" 2>/dev/null && {
+	awk -F '\t' -v since="$WEEK_AGO" '$1 > since' "$SEEN" 2>/dev/null || true
+	printf '%s' "$seen_now"
+} 2>/dev/null >"$SEEN.$$"; then
+	mv "$SEEN.$$" "$SEEN" || rm -f "$SEEN.$$"
 fi
 
-# 12. v4.23-O (#561): flag PIPELINE_GATE_SKIP overuse. A skip is for an
-# emergency, not a routine: more than 3 a day means that the gate asks for
-# something nobody can give it, which is a fault to fix.
-SKIP_LOG="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/logs/pipeline-skip.jsonl"
-if [ -f "$SKIP_LOG" ]; then
-	today=$(date -u +%Y-%m-%d)
-	# #2545: a row names the gate that was skipped, so the warning counts
-	# them apart; rows older than that field are all from the pre-push hook.
-	# ONE jq pass yields both the total and the breakdown;
-	# `(.ts // "")` keeps a legacy ts-less row from breaking the filter.
-	# jq absent/failing degrades to the original grep total, un-segmented
-	# (`|| true`, NOT `|| echo 0`: grep -c no-match outputs '0' AND exits 1,
-	# so an echo fallback would produce '0\n0' and break the -gt test).
-	skip_summary=$(jq -rs --arg today "$today" \
-		'[.[] | select((.ts // "") | startswith($today))] | "\(length)\t\(group_by(.gate // "pre-push") | map("\(.[0].gate // "pre-push")=\(length)") | join(", "))"' \
-		"$SKIP_LOG" 2>/dev/null || true)
-	if [ -n "$skip_summary" ]; then
-		today_count=${skip_summary%%$'\t'*}
-		gate_breakdown=${skip_summary#*$'\t'}
-	else
-		today_count=$(grep -c "\"ts\":\"$today" "$SKIP_LOG" 2>/dev/null || true)
-		gate_breakdown=""
-	fi
-	if [ "${today_count:-0}" -gt 3 ] 2>/dev/null; then
-		bits="$bits
-• ⚠ PIPELINE_GATE_SKIP used $today_count time(s) today${gate_breakdown:+ ($gate_breakdown)} — a skip has become the routine. Find out why the gate keeps refusing, and fix that."
-	fi
-fi
-
-# 13. v4.23-V (#591): flag stale bats baseline. The weekly cron should
-# touch bats-run.jsonl with `baseline: true` every Sunday 05:00 local.
-# If the most-recent baseline entry is >14 days old (2x miss), the cron
-# is probably broken or not installed — push-gate's 7-day fallback
-# relies on fresh baselines.
-BATS_LOG="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/logs/bats-run.jsonl"
-if [ -f "$BATS_LOG" ] && command -v jq >/dev/null 2>&1; then
-	# tac is GNU-only; macOS ships `tail -r`. Pick whichever exists.
-	if command -v tac >/dev/null 2>&1; then
-		_reverse() { tac "$@"; }
-	else
-		_reverse() { tail -r "$@"; }
-	fi
-	# One pass: _reverse + grep -m1 already short-circuits to the most
-	# recent match. If there's no match, the pipeline emits empty and the
-	# final jq turns that into "". Prior `grep -q && _reverse | ...`
-	# double-scanned the file for the same signal.
-	latest_baseline_ts=$(grep -m1 '"baseline":true' < <(_reverse "$BATS_LOG" 2>/dev/null) | jq -r '.ts // ""' 2>/dev/null || echo "")
-	if [ -z "$latest_baseline_ts" ]; then
-		bits="$bits
-• ⚠ No bats baseline run recorded yet — install via scripts/install-bats-baseline-scheduler.sh (weekly cron for v4.23-V)."
-	else
-		# Compare latest baseline ts to 14 days ago. Prior form silently
-		# fell back to now_s on parse failure — which masked the
-		# "timestamp malformed" case as "fresh baseline", never firing
-		# the warning. Use empty sentinel instead + flag parse failures.
-		now_s=$(date -u +%s)
-		bl_s=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$latest_baseline_ts" +%s 2>/dev/null || date -d "$latest_baseline_ts" +%s 2>/dev/null || echo "")
-		if [ -z "$bl_s" ]; then
-			bits="$bits
-• ⚠ Latest bats baseline ts is unparseable ($latest_baseline_ts) — log schema may have drifted. Check .claude/logs/bats-run.jsonl."
-		else
-			age_days=$(((now_s - bl_s) / 86400))
-			if [ "$age_days" -gt 14 ]; then
-				bits="$bits
-• ⚠ Latest bats baseline is ${age_days}d old (>14 days, 2× cadence miss) — cron may be broken. Verify: scripts/install-bats-baseline-scheduler.sh --verify"
-			fi
-		fi
-	fi
-fi
-
-# 14. v0.22.0 (#152) — flag consumers behind plugin version. Plugin-side
-# only; consumer repos don't ship scripts/cascade-status.sh so the guard
-# silently skips for them. Suppresses output when all consumers current
-# (--quiet). Best-effort: any cascade-status failure (gh auth, network)
-# falls through with a hint rather than aborting session-start.
-CASCADE_STATUS_SH="$(git rev-parse --show-toplevel 2>/dev/null)/scripts/cascade-status.sh"
-if [ -x "$CASCADE_STATUS_SH" ]; then
-	# --quiet: exit 0 if all current, exit 1 if any behind (with a
-	# stderr summary line). 2 = precondition error → surface as warning.
-	cascade_out=$("$CASCADE_STATUS_SH" --quiet 2>&1) && cascade_rc=0 || cascade_rc=$?
-	case "$cascade_rc" in
-	0) : ;; # all current
-	1)
-		[ -n "$cascade_out" ] && bits="$bits
-• $cascade_out"
-		;;
-	*)
-		bits="$bits
-• ⚠ cascade-status check failed (rc=$cascade_rc): ${cascade_out:-no output}"
-		;;
-	esac
-fi
-
-# Only emit if we have something to say
-if [ -n "$bits" ]; then
-	jq -nc \
-		--arg ctx "📊 Meta-learning status:$bits" \
-		'{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
-fi
-
-exit 0
+jq -nc --arg ctx "📊 Meta-learning status:$shown" \
+	'{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'

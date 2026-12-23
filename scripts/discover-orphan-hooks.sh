@@ -13,8 +13,7 @@ set -euo pipefail
 #
 # The discovery signal is `# auto-register: true` in the .sh file header
 # — the same sentinel scripts/register-hook.sh uses. Files without this
-# directive (CLI tools, helpers, custom-event-firing scripts like
-# post-merge-release-fire.sh which uses `git-post-merge`) are
+# directive (CLI tools, helpers) are
 # explicitly out of scope: this script does NOT decide what should be
 # registered; it surfaces what the AUTHOR opted in.
 #

@@ -262,18 +262,54 @@ rm -f "$_mvq"
 # resolvable from a dev-checkout OR the pinned cache) whose consumer mirror is
 # BYTE-IDENTICAL. Consumer-OVERRIDDEN (differ) + consumer-AUTHORED (no canonical
 # sibling) files stay REVIEWED — no blind spot. Idempotent: recomputed each run.
+# One exception, for the pull request that brings such a file: see _brought.
 #
+# (#2725) CodeRabbit withholds its approval of a pull request that excludes files
+# it changes itself and that the target branch still lets it read. So a plugin
+# file that this branch brings, changes or takes over is not excluded yet.
+#
+# _brought <consumer_dir> <yaml_path_prefix>
+#   stdout: the paths this branch changed there that the target branch's config
+#           does not exclude. None where no target is known, or where it has no
+#           config yet.
+#   rc:     not 0 when git or yq fails on a target that is known.
+if [ -r "$SCRIPT_DIR/../_lib/review-base.sh" ]; then
+	# shellcheck source=../_lib/review-base.sh
+	source "$SCRIPT_DIR/../_lib/review-base.sh"
+else
+	review_base_sha() { return 1; }
+fi
+_brought() {
+	local top base config path excluded changed
+	top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+	[ "$1" -ef "$top/$2" ] || return 0
+	base=$(review_base_sha main "$top") || return 0
+	config=$(git -C "$top" show "$base:.coderabbit.yaml" 2>/dev/null) || return 0
+	excluded=$'\n'$(yq -r '.reviews.path_filters // [] | .[]' <<<"$config")$'\n' || return 1
+	changed=$(git -C "$top" diff --name-only --no-renames "$base" -- "$2" &&
+		git -C "$top" ls-files --others --exclude-standard -- "$2") || return 1
+	while IFS= read -r path; do
+		case "$excluded" in
+		*$'\n'"!$path"$'\n'*) ;;
+		*) printf '%s\n' "$path" ;;
+		esac
+	done <<<"$changed"
+}
+
 # _emit_canonical_exclusions <canonical_dir> <consumer_dir> <yaml_path_prefix>
 #   stdout: newline-sorted `!<prefix><name>` for each *.sh in <canonical_dir>
-#           whose <consumer_dir>/<name> is absent OR byte-identical (cmp -s).
-#   rc 0 = enumerated (list may be empty); rc 2 = cd into canonical dir failed.
+#           whose <consumer_dir>/<name> is absent OR byte-identical (cmp -s),
+#           without those that _brought names.
+#   rc 0 = enumerated (list may be empty); rc 2 = cd into canonical dir failed,
+#   or _brought did.
 # Absent consumer file → exclude (byte-identical mirror assumed). cmp rc 1
 # (differ) → consumer override → keep reviewed. cmp rc>=2 (error) → keep
 # reviewed + WARN (fail SAFE toward more review; rc captured via `|| _c=$?` so a
 # bare `cmp; _c=$?` cannot abort under set -e). Called in $(...) so the `cd` is
 # isolated to the command-substitution subshell.
 _emit_canonical_exclusions() {
-	local _canon=$1 _consumer=$2 _prefix=$3 _f _c
+	local _canon=$1 _consumer=$2 _prefix=$3 _f _c _new
+	_new=$'\n'$(_brought "$_consumer" "$_prefix")$'\n' || return 2
 	cd "$_canon" || return 2
 	for _f in *.sh; do
 		[ -e "$_f" ] || continue
@@ -287,6 +323,12 @@ _emit_canonical_exclusions() {
 				continue
 			fi
 		fi
+		case "$_new" in
+		*$'\n'"$_prefix$_f"$'\n'*)
+			echo "compose-coderabbit: NOTE: this branch brings or changes $_prefix$_f, so CodeRabbit reads it this once; compose again after the merge to leave it out" >&2
+			continue
+			;;
+		esac
 		printf '!%s%s\n' "$_prefix" "$_f"
 	done | LC_ALL=C sort
 }

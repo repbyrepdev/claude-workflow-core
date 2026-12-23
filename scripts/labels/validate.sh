@@ -49,10 +49,10 @@ done
 # feedback_gh_query_limits). Comfortable margin above any realistic
 # open-issue count for this repo (currently ~60 open); if the repo
 # ever exceeds 1000 open issues we'd need proper pagination.
-ISSUES=$(gh issue list --state open --limit 1000 \
+ISSUES=$(gh_read issue list --state open --limit 1000 \
 	--json number,title,labels \
-	--jq '[.[] | {num: .number, title: .title, labels: [.labels[].name]}]' 2>&1) ||
-	scm_fail "gh issue list failed: $ISSUES"
+	--jq '[.[] | {num: .number, title: .title, labels: [.labels[].name]}]') ||
+	scm_fail "gh issue list failed"
 
 # Truncation warn: if we fetched exactly --limit, there's probably more.
 # Switch to pagination when this fires.

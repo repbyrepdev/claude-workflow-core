@@ -18,6 +18,9 @@ so skill-bypass-guard honors the internal `gh pr merge` call.
   [--tag vX.Y.Z] [--auto]
 ```
 
+Without `--auto`, a check that failed, required or not, stops the merge when
+nobody is asked (`--yes`, or no terminal), and is a question otherwise (#2725).
+
 **`--auto` is the required flag for agent-driven merges (#2487)** — note
 it is OPT-IN: omitting it takes the immediate-merge path. It ARMS GitHub
 native auto-merge; the platform merges when the branch ruleset is

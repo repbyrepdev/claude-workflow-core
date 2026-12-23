@@ -406,6 +406,20 @@ EOF
 	[[ $output == *"add a file in the happy-path sandbox"* ]]
 }
 
+@test "a message is checked in a repository that has no copy of the validator (#2725)" {
+	echo "content" >"$SANDBOX/file.txt"
+	git -C "$SANDBOX" add file.txt
+	printf 'feature: a type that the template does not know\n\nWhy.\n' >"$SANDBOX/msg.txt"
+	# From a subfolder too, with the wrapper named by a relative path.
+	mkdir "$SANDBOX/sub"
+	ln -s "$(cd "${BATS_TEST_DIRNAME}/../../.." && pwd)" "$SANDBOX/sub/plugin"
+	run bash -c "cd '$SANDBOX/sub' && COPILOT_DRAFT_OFF=1 bash plugin/skills/git-commit/run.sh --no-copilot --message-file '$SANDBOX/msg.txt'"
+	[ "$status" -eq 0 ]
+	[[ $output == *"commit-message validation drift"* ]] || return 1
+	# A supplied message is committed all the same.
+	[ "$(git -C "$SANDBOX" log -1 --format=%s)" = "feature: a type that the template does not know" ]
+}
+
 @test "partial stage: only the staged file is committed" {
 	echo "staged" >"$SANDBOX/staged.txt"
 	echo "loose" >"$SANDBOX/unstaged.txt" # left untracked on purpose

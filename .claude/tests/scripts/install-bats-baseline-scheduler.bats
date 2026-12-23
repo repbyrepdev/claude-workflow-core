@@ -715,6 +715,33 @@ STUB
 	fi
 }
 
+@test "#2726: the job ends with an error when either of its two runs does" {
+	SCHED_PLATFORM=cron
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	mkdir "$WORK/scripts"
+	printf '#!/bin/bash\necho "$3"\n[ "$3" != "$(cat failing)" ]\n' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+	_sched --install
+	[ "$status" -eq 0 ]
+	local job failing log="$WORK/.claude/logs/bats-baseline.log"
+	job=$(grep -F 'scripts/test.sh' "$CRONTAB_FILE" | cut -d ' ' -f 6-)
+	for failing in /bin/bash /opt/example/bin/bash; do
+		echo "$failing" >"$WORK/failing"
+		rm -f "$log"
+		run bash -c "$job"
+		[ "$status" -ne 0 ] || {
+			echo "a failure under $failing went unnoticed"
+			return 1
+		}
+		# The second run happens either way.
+		[ "$(cat "$log")" = $'/bin/bash\n/opt/example/bin/bash' ]
+	done
+	echo none >"$WORK/failing"
+	run bash -c "$job"
+	[ "$status" -eq 0 ]
+}
+
 @test "#2645: --install refuses when no bash 4+ can be found" {
 	SCHED_PLATFORM=cron
 	_stub_scheduler

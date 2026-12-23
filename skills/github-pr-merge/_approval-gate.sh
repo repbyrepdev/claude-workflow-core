@@ -27,8 +27,9 @@ set -euo pipefail
 #   0 — gate satisfied (APPROVED record at head, possibly after nudge),
 #       or gate disabled by policy (no policy on the default branch /
 #       require:false), or audited APPROVAL_GATE_SKIP.
-#   2 — refused: no record and not verifiably converged; nudge timed out;
-#       policy/tooling/query unusable (fail-closed).
+#   2 — refused: no record and not verifiably converged; CodeRabbit says why
+#       it withholds its approval; nudge timed out; policy/tooling/query
+#       unusable (fail-closed).
 #
 # Test seams (bats only — production callers set none of these):
 # APPROVAL_GATE_POLICY (local policy file, bypasses the default-branch
@@ -445,7 +446,12 @@ _AG_JQ_STRIP_RL='def strip_rl:
 #   2. TEXT: the head sha inside a policy-bot comment body, after
 #      rate-limit blocks are stripped (see strip_rl above).
 _head_witness() {
-	local pinned
+	local pinned rc=0
+	gh api "repos/$OWNER_NAME/issues/$PR/comments" --paginate >"$AG_TMP/comments.json" 2>"$AG_TMP/err" || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "approval-gate: ERROR — comments query failed (rc=$rc): $(cat "$AG_TMP/err")" >&2
+		return 2
+	fi
 	if ! pinned=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$_AG_JQ_STRIP_RL"'
 		add // [] | [.[] | select(.user.login as $l | $bots | index($l))
 			| select(.commit_id == $head)
@@ -464,12 +470,6 @@ _head_witness() {
 	fi
 	if [ "$pinned" -gt 0 ]; then
 		return 0
-	fi
-	local rc=0
-	gh api "repos/$OWNER_NAME/issues/$PR/comments" --paginate >"$AG_TMP/comments.json" 2>"$AG_TMP/err" || rc=$?
-	if [ "$rc" -ne 0 ]; then
-		echo "approval-gate: ERROR — comments query failed (rc=$rc): $(cat "$AG_TMP/err")" >&2
-		return 2
 	fi
 	# .body // "" — a null body (deleted/edited-away) must not error the
 	# whole parse and permanently block on a "re-run when the API
@@ -492,6 +492,23 @@ if [ "$_hw_rc" -eq 2 ]; then
 elif [ "$_hw_rc" -ne 0 ]; then
 	echo "approval-gate: REFUSING — CR findings are clean but the final head $HEAD_SHA appears in NO policy-bot review record or non-rate-limited comment: the final head is not verifiably reviewed." >&2
 	echo "  Wait for CR-in-CI to review the head (its summary shows the reviewed range), then re-run. NOT nudging — '@coderabbitai approve' on an unreviewed head would launder it." >&2
+	exit 2
+fi
+
+# CodeRabbit can say itself why it withholds its approval, for example because
+# it was told not to read some of the files (#2725). A nudge would get past that
+# reason without removing it. Open threads are not among these reasons: the
+# findings check above has counted them.
+if ! withheld=$(jq -rs --argjson bots "$APPROVERS_JSON" --arg head "$HEAD_SHA" "$CR_DEFS_JQ"'
+	[add // [] | .[] | select(.user.login as $l | $bots | index($l)) | cr_withheld
+		| select(.commit as $about | $head | startswith($about)) | .reason] | last // ""' \
+	"$AG_TMP/comments.json" 2>"$AG_TMP/err"); then
+	echo "approval-gate: ERROR — cannot tell whether an approver withholds its approval: $(cat "$AG_TMP/err"); refusing (fail-closed). No nudge was posted." >&2
+	exit 2
+fi
+if [ -n "$withheld" ]; then
+	echo "approval-gate: REFUSING — CodeRabbit withholds its approval of $HEAD_SHA: $withheld" >&2
+	echo "  Remove that reason and push. NOT nudging: it would stand all the same." >&2
 	exit 2
 fi
 

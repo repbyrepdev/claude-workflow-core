@@ -20,6 +20,10 @@ export SKILL_WRAPPER=1
 # Opt-out: CR_RESOLVE_CONFLICT_DISABLED=1 → emit one-line stderr warning
 # so callers (ship-pr-cycle) can't mistake "disabled" for "resolved" silently.
 
+# gh_read: gh's answer, kept apart from what it says beside it (#2725).
+# shellcheck source=../../_lib/gh-read.sh
+source "$(CDPATH='' cd -- "$(dirname "$0")" && pwd)/../../_lib/gh-read.sh"
+
 PR=""
 TIMEOUT_SEC="${CR_RESOLVE_TIMEOUT_SEC:-600}"
 POLL_INTERVAL=15
@@ -159,10 +163,9 @@ _log_event() {
 	fi
 }
 
-# Pre-check PR state. Capture stderr separately so failure messages reach
-# both operator + telemetry (Phase 1 silent-failure finding 5).
-if ! PR_STATE=$(gh pr view "$PR" --json mergeStateStatus,mergeable,headRefOid 2>&1); then
-	echo "cr-resolve-conflict: failed to fetch PR #$PR: $PR_STATE — refusing (rc=3)" >&2
+# Pre-check PR state.
+if ! PR_STATE=$(gh_read pr view "$PR" --json mergeStateStatus,mergeable,headRefOid); then
+	echo "cr-resolve-conflict: failed to fetch PR #$PR — refusing (rc=3)" >&2
 	_log_event "prereq-failed" "" "" 0 "pr-view-failed"
 	exit 3
 fi
@@ -229,9 +232,9 @@ while true; do
 
 	# Check head SHA — did CR push a resolution? Treat API failure
 	# distinctly from "no change yet" to avoid hiding outages.
-	if ! HEAD_AFTER=$(gh pr view "$PR" --json headRefOid --jq '.headRefOid' 2>&1); then
+	if ! HEAD_AFTER=$(gh_read pr view "$PR" --json headRefOid --jq '.headRefOid'); then
 		POLL_ERR_COUNT=$((POLL_ERR_COUNT + 1))
-		echo "cr-resolve-conflict: gh pr view failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX}): $HEAD_AFTER" >&2
+		echo "cr-resolve-conflict: gh pr view failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX})" >&2
 		_log_event "poll-error" "$HEAD_ORIG" "$HEAD_BEFORE" "$ELAPSED" "gh-pr-view-failed"
 		if [ "$POLL_ERR_COUNT" -ge "$POLL_ERR_MAX" ]; then
 			echo "cr-resolve-conflict: gh failing repeatedly — aborting (rc=3)" >&2
@@ -244,9 +247,9 @@ while true; do
 	if [ "$HEAD_AFTER" != "$HEAD_BEFORE" ]; then
 		# Verify the commit author — operator force-push mid-poll would
 		# otherwise be mistaken for CR's resolution.
-		if ! LATEST_AUTHOR=$(gh api "repos/{owner}/{repo}/commits/$HEAD_AFTER" --jq '.author.login // ""' 2>&1); then
+		if ! LATEST_AUTHOR=$(gh_read api "repos/{owner}/{repo}/commits/$HEAD_AFTER" --jq '.author.login // ""'); then
 			POLL_ERR_COUNT=$((POLL_ERR_COUNT + 1))
-			echo "cr-resolve-conflict: commit-author lookup failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX}): $LATEST_AUTHOR — will retry" >&2
+			echo "cr-resolve-conflict: commit-author lookup failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX}) — will retry" >&2
 			_log_event "poll-error" "$HEAD_ORIG" "$HEAD_AFTER" "$ELAPSED" "author-lookup-failed"
 			if [ "$POLL_ERR_COUNT" -ge "$POLL_ERR_MAX" ]; then
 				echo "cr-resolve-conflict: gh failing repeatedly — aborting (rc=3)" >&2
@@ -273,14 +276,18 @@ while true; do
 	# finding 10 + code-simplifier finding 2 + comment-analyzer finding 1).
 	# Match both `coderabbitai` and `coderabbitai[bot]` authors.
 	# Marker phrases anchored — no bare-word `manual` substring traps.
+	# (#2725) The filter is jq's own call: gh's --jq takes an expression and
+	# no --argjson, so this fetch used to fail each time and the skill gave up
+	# after five polls without ever seeing a decline.
 	# shellcheck disable=SC2016  # jq expression, $since is a jq var not a shell var
-	if ! LATEST_CR=$(gh pr view "$PR" --json comments --jq --argjson since "$START_TS" \
-		'[.comments[]
-		  | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
-		           and ((.createdAt | fromdateiso8601) >= $since))]
-		 | last | .body // ""' 2>&1); then
+	if ! COMMENTS=$(gh_read pr view "$PR" --json comments) ||
+		! LATEST_CR=$(jq -r --argjson since "$START_TS" \
+			'[.comments[]
+			  | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
+			           and ((.createdAt | fromdateiso8601) >= $since))]
+			 | last | .body // ""' <<<"$COMMENTS"); then
 		POLL_ERR_COUNT=$((POLL_ERR_COUNT + 1))
-		echo "cr-resolve-conflict: comment-fetch failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX}): $LATEST_CR — will retry" >&2
+		echo "cr-resolve-conflict: comment-fetch failed (${POLL_ERR_COUNT}/${POLL_ERR_MAX}) — will retry" >&2
 		_log_event "poll-error" "$HEAD_ORIG" "$HEAD_BEFORE" "$ELAPSED" "comment-fetch-failed"
 		if [ "$POLL_ERR_COUNT" -ge "$POLL_ERR_MAX" ]; then
 			echo "cr-resolve-conflict: gh failing repeatedly — aborting (rc=3)" >&2
@@ -294,8 +301,9 @@ while true; do
 
 	# Phrase-anchored decline markers (Phase 1 code-reviewer + code-simplifier
 	# + comment-analyzer + silent-failure all flagged the bare `manual`).
-	if echo "$LATEST_CR" | grep -qiE "(unable to resolve|cannot automatically (resolve|merge)|declined to resolve|ambiguous conflict|security-critical|requires manual (rebase|resolution|intervention|review))"; then
-		REASON=$(echo "$LATEST_CR" | grep -oiE "(unable to resolve|cannot automatically (resolve|merge)|declined to resolve|ambiguous conflict|security-critical|requires manual (rebase|resolution|intervention|review))" | head -1 | tr '[:upper:]' '[:lower:]')
+	REASON=$(grep -oiE "(unable to resolve|cannot automatically (resolve|merge)|declined to resolve|ambiguous conflict|security-critical|requires manual (rebase|resolution|intervention|review))" <<<"$LATEST_CR" |
+		sed -n 1p | tr '[:upper:]' '[:lower:]') || REASON=""
+	if [ -n "$REASON" ]; then
 		echo "cr-resolve-conflict: CR declined (reason='$REASON') — falling back to manual (rc=2)" >&2
 		_log_event "declined" "$HEAD_ORIG" "$HEAD_BEFORE" "$ELAPSED" "$REASON"
 		exit 2

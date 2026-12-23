@@ -57,7 +57,7 @@ while :; do
 	if [ "$PAGE_COUNT" -gt 50 ]; then
 		scm_fail "pagination exceeded 50 pages — possible stuck cursor"
 	fi
-	PAGE=$(gh api graphql -f query='
+	PAGE=$(gh_read api graphql -f query='
 query($cursor: String) {
   viewer {
     projectV2(number: 2) {
@@ -85,7 +85,7 @@ query($cursor: String) {
       }
     }
   }
-}' -F "cursor=$CURSOR" 2>&1) || scm_fail "gh graphql query failed: $PAGE"
+}' -F "cursor=$CURSOR") || scm_fail "gh graphql query failed: $PAGE"
 	# GraphQL returns HTTP 200 + `.errors` on partial failures (auth scope,
 	# deprecated fields, etc.) — surface them instead of letting the
 	# downstream `.data.nodes` read null-coerce into "0 gaps, clean".

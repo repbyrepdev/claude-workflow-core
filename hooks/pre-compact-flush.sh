@@ -21,6 +21,10 @@ _HOOK_START=$(date +%s)
 source "$(dirname "$0")/_lib.sh" 2>/dev/null || true
 trap 'hook_log_run "$0" "$?" "$_HOOK_START" 2>/dev/null || true' EXIT
 
+# Everything below is at the top of the repository, whichever of its folders
+# the session is in (#2725).
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 0
+
 LOG_FILE=".claude/session-log.jsonl"
 ARCHIVE_DIR=".claude/session-log-archive"
 SNAPSHOT_DIR=".claude/compact-snapshots"

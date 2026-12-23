@@ -14,6 +14,10 @@ set -euo pipefail
 # IMPORTANT: functions exit non-zero on error. Callers should `set -e` so
 # helper failures propagate without silent-continuation.
 
+# gh_read, for a wrapper that uses gh's answer.
+# shellcheck source=../../_lib/gh-read.sh
+source "${BASH_SOURCE[0]%/*}/../../_lib/gh-read.sh"
+
 # Resolve repo owner/name from the active remote. Used by GraphQL mutations
 # that require the canonical owner/name (not path-munged slugs).
 # Prints "owner/name" on stdout; exits 2 on failure.
@@ -145,7 +149,7 @@ skc_graphql_add_sub_issue() {
 		return 2
 	fi
 	local result
-	result=$(gh api graphql -H "GraphQL-Features: sub_issues" -f query="mutation { addSubIssue(input: {issueId: \"$parent_node\", subIssueId: \"$new_node\"}) { issue { number } } }" 2>&1) || {
+	result=$(gh_read api graphql -H "GraphQL-Features: sub_issues" -f query="mutation { addSubIssue(input: {issueId: \"$parent_node\", subIssueId: \"$new_node\"}) { issue { number } } }") || {
 		echo "skc: addSubIssue mutation failed: $result" >&2
 		return 2
 	}

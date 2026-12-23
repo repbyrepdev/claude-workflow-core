@@ -64,7 +64,7 @@ if [ "$SCM_DRY_RUN" = "1" ]; then
 	exit 0
 fi
 
-RESULT=$(gh api graphql -f query='
+RESULT=$(gh_read api graphql -f query='
 mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   updateProjectV2ItemFieldValue(input: {
     projectId: $project,
@@ -74,7 +74,7 @@ mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   }) {
     projectV2Item { id }
   }
-}' -f "project=$BOARD_PROJECT_ID" -f "item=$ITEM_ID" -f "field=$FIELD_ID" -f "option=$OPTION_ID" 2>&1) || {
+}' -f "project=$BOARD_PROJECT_ID" -f "item=$ITEM_ID" -f "field=$FIELD_ID" -f "option=$OPTION_ID") || {
 	echo "✗ graphql mutation failed: $RESULT" >&2
 	exit 2
 }

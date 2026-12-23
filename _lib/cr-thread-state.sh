@@ -100,6 +100,12 @@ CR_THREAD_IS_CR_AUTHORED_JQ='((((.comments.nodes // [])[0].author.login) // "") 
 #   cr_lines    the text of a comment as a list of lines: no HTML comments, no
 #               folded sections, no picture or layout tags, no blank lines
 #   cr_finding  {severity, title, text} of a comment that opens a thread
+#   cr_withheld {commit, reason} of a comment in which CodeRabbit says why it
+#               holds back its approval of a commit, and nothing of any other
+#               (#2725). Open threads are not taken for a reason: every reader
+#               lists those, and closing them brings the approval. What it says
+#               about asking for the approval is left out, because the reason
+#               stands whoever asks.
 #
 # The first line of a finding names its severity ("**<picture>...</picture>
 # Minor** · **Functional Correctness** · **Quick win**", earlier
@@ -123,6 +129,12 @@ def cr_finding: cr_lines as $l
 	   // {key: $from, title: ($l[$from] // $l[0] // ""), rest: ""}) as $t
 	| {severity: $severity, title: ($t.title | .[0:160]),
 	   text: ($l[$from:$t.key] + [$t.rest] + $l[$t.key + 1:] | map(select(. != "")) | join("\n") | .[0:900])};
+def cr_withheld: (.body // "") | split("<!-- approval_notice_start -->")[1] // "" | split("<!-- approval_notice_end -->")[0] // ""
+	| gsub("[^.\n]*@coderabbitai[^.\n]*[.]?"; "") | cr_lines
+	| select(.[0] // "" | test("approval withheld"; "i"))
+	| {commit: (map(capture("^Commit: `(?<sha>[0-9a-f]{7,40})`").sha)[0] // ""),
+	   reason: (.[1:] | map(select(startswith("Commit: ") | not)) | join("\n") | .[0:900] | if . == "" then "It gives no reason." else . end)}
+	| select(.reason | test("review threads? (is|are) still open") | not);
 '
 
 # Each reviewer's latest decision, from one array of GitHub's review records.

@@ -11,7 +11,7 @@ Run ALL checks and report results. Flag anything needing attention.
 ## 1. Memory Check
 Read the memory index for context from previous sessions:
 ```bash
-MEMORY_INDEX="$HOME/.claude/projects/$(pwd | sed 's#/#-#g')/memory/MEMORY.md"
+MEMORY_INDEX="$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir)/MEMORY.md"
 if [ -f "$MEMORY_INDEX" ]; then
   cat "$MEMORY_INDEX"
 else
@@ -33,12 +33,12 @@ Returns ALL items regardless of board size (paginates `pageInfo.hasNextPage`).
 
 ## 3. Open PRs (including Renovate)
 ```bash
-gh pr list --state open
+gh pr list --state open --limit 100
 ```
 
 ## 4. Open Issues
 ```bash
-gh issue list --state open
+gh issue list --state open --limit 500
 ```
 
 ## 4b. Renovate Dependency Dashboard

@@ -24,7 +24,7 @@ scm_board_resolve_ids() {
 	[ -n "$BOARD_PROJECT_ID" ] && return 0
 
 	local data
-	data=$(gh api graphql -f query='
+	data=$(gh_read api graphql -f query='
 query($num: Int!) {
   viewer {
     projectV2(number: $num) {
@@ -40,7 +40,7 @@ query($num: Int!) {
       }
     }
   }
-}' -F "num=$BOARD_PROJECT_NUMBER" 2>&1) || {
+}' -F "num=$BOARD_PROJECT_NUMBER") || {
 		echo "scm-board: graphql field-resolve failed: $data" >&2
 		return 2
 	}
@@ -111,14 +111,14 @@ scm_board_item_id_for_issue() {
 	# Resolve owner/repo dynamically from gh context — hardcoding breaks
 	# on forks/renames. Single `gh repo view` gives both.
 	local owner_repo owner repo
-	owner_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1) || {
-		echo "scm-board: gh repo view failed: $owner_repo" >&2
+	owner_repo=$(gh_read repo view --json nameWithOwner --jq .nameWithOwner) || {
+		echo "scm-board: gh repo view failed" >&2
 		return 2
 	}
 	owner="${owner_repo%/*}"
 	repo="${owner_repo#*/}"
 	local data
-	data=$(gh api graphql -f query='
+	data=$(gh_read api graphql -f query='
 query($owner: String!, $repo: String!, $num: Int!) {
   repository(owner: $owner, name: $repo) {
     issue(number: $num) {
@@ -127,7 +127,7 @@ query($owner: String!, $repo: String!, $num: Int!) {
       }
     }
   }
-}' -f "owner=$owner" -f "repo=$repo" -F "num=$issue_num" 2>&1) || {
+}' -f "owner=$owner" -f "repo=$repo" -F "num=$issue_num") || {
 		echo "scm-board: graphql item-id lookup failed: $data" >&2
 		return 2
 	}

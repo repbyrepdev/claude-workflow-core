@@ -1,20 +1,28 @@
 #!/usr/bin/env bats
 # covers: hooks/session-start-report.sh
-# (#2717) A new session is told what the push gate will ask for, by the gate's
-# own function.
+# A new session is told what the push gate will ask for, by the gate's own
+# function (#2717), what failed, and what is new (#2726).
 
 load ../assert
+load ../gh-stub
 load ../review-base-fixture
 load ../branch-review-fixture
 
 setup() {
 	branch_review_setup
-	HOOK="$BATS_TEST_DIRNAME/../../../hooks/session-start-report.sh"
-	mkdir .claude "$BATS_TEST_TMPDIR/bin"
-	# Nothing here asks GitHub.
-	printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/gh"
-	chmod +x "$BATS_TEST_TMPDIR/bin/gh"
-	PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+	git branch -qD feat/a # a leftover is reported
+	HOOK=$(cd "$BATS_TEST_DIRNAME/../../../hooks" && pwd)/session-start-report.sh
+	SEEN=.claude/.session-state/start-notes
+	mkdir .claude
+	# GitHub answers with what a test puts into these files, and not without.
+	export ISSUES="$BATS_TEST_TMPDIR/issues.json" WORKFLOWS="$BATS_TEST_TMPDIR/workflows.json"
+	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
+case "$1 $2" in
+"issue list") [ ! -e "$ISSUES" ] || say "$(cat "$ISSUES")" ;;
+"workflow list") [ ! -e "$WORKFLOWS" ] || say "$(cat "$WORKFLOWS")" ;;
+esac
+SH
+	unset MEMORY_DIR
 }
 
 # The text the session is given. $1 is the hook to run; the default is the
@@ -24,6 +32,22 @@ report() {
 	[ "$status" -eq 0 ]
 	# It got as far as saying something, so silence about the branch means that.
 	assert_output_contains "Meta-learning status"
+}
+
+# A branch that may be pushed, and a GitHub without issues: nothing to say.
+all_well() {
+	branch_review_reviewed
+	echo '[]' >"$ISSUES"
+	silent
+}
+
+silent() {
+	[ -z "$(bash "$HOOK" </dev/null 2>&1)" ]
+}
+
+# Makes the file so many minutes old.
+aged() {
+	touch -t "$(date -v-"$2"M +%Y%m%d%H%M 2>/dev/null || date -d "$2 minutes ago" +%Y%m%d%H%M)" "$1"
 }
 
 @test "an unreviewed branch is named, with the command that comes next" {
@@ -74,4 +98,226 @@ report() {
 	report
 	assert_output_contains "PIPELINE_GATE_SKIP used 4 time(s) today (approval=1, pre-push=3)"
 	assert_output_contains "Find out why the gate keeps refusing"
+}
+
+@test "a note is shown once, and again when it changes or after a week (#2726)" {
+	all_well
+	mkdir .claude/retro-drafts
+	touch .claude/retro-drafts/one.md
+	report
+	assert_output_contains "• 1 unfollowed /retro draft"
+	report
+	[ "$output" = "📊 Meta-learning status: nothing new. As before: retro drafts. In full: bash $HOOK --all" ]
+	touch .claude/retro-drafts/two.md
+	report
+	assert_output_contains "• 2 unfollowed /retro draft"
+	awk -F '\t' -v OFS='\t' '{ $1 -= 604801; print }' "$SEEN" >aged && mv aged "$SEEN"
+	report
+	assert_output_contains "• 2 unfollowed /retro draft"
+	# The old entries went.
+	[ "$(wc -l <"$SEEN")" -eq 1 ]
+}
+
+@test "beside something new, what is as before is named in one line (#2726)" {
+	all_well
+	mkdir .claude/retro-drafts scripts
+	touch .claude/retro-drafts/one.md
+	report
+	printf '#!/bin/sh\necho "one consumer is behind"\nexit 1\n' >scripts/cascade-status.sh
+	chmod +x scripts/cascade-status.sh
+	report
+	assert_output_contains "• one consumer is behind"
+	assert_output_contains "• As before: retro drafts. In full:"
+	assert_output_lacks "unfollowed"
+}
+
+@test "--all shows every note as text, and leaves the memory alone (#2726)" {
+	all_well
+	mkdir .claude/retro-drafts
+	touch .claude/retro-drafts/one.md
+	run bash "$HOOK" --all
+	[ "$status" -eq 0 ]
+	[ "$output" = "• 1 unfollowed /retro draft(s) in .claude/retro-drafts/" ]
+	[ ! -e "$SEEN" ]
+	report
+	run bash "$HOOK" --all
+	assert_output_contains "unfollowed"
+}
+
+@test "a worktree is not told again what the main checkout was told (#2726)" {
+	all_well
+	echo '[{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""},
+		{"number": 6, "title": "y", "labels": [{"name": "priority:p1"}], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues without a priority label: 5"
+	git worktree add -q --detach "$BATS_TEST_TMPDIR/wt"
+	mkdir "$BATS_TEST_TMPDIR/wt/.claude"
+	cd "$BATS_TEST_TMPDIR/wt"
+	report
+	assert_output_contains "nothing new. As before: issues without a priority."
+	[ ! -e .claude/.session-state ]
+}
+
+@test "what failed is shown at every start (#2726)" {
+	all_well
+	local i
+	for i in 1 0 0 0 0 0 0 0 0 0; do
+		printf '{"hook": "guard.sh", "exit": %s}\n{"hook": "bad.sh", "exit": 1}\n' "$i" >>.claude/hook-runs.jsonl
+	done
+	mkdir .claude/hooks
+	printf '#!/bin/sh\necho "• 2 containers drifted"\nexit "$DRIFT"\n' >.claude/hooks/check-deploy-drift.sh
+	chmod +x .claude/hooks/check-deploy-drift.sh
+	rm "$ISSUES"
+	export DRIFT=1
+	for i in 1 2; do
+		report
+		assert_output_contains "of their last runs: bad.sh 10/10"
+		assert_output_lacks "guard.sh"
+		assert_output_contains "• 2 containers drifted"
+		assert_output_contains "GitHub did not answer"
+	done
+	DRIFT=2 report
+	assert_output_contains "Deploy drift is unchecked"
+	DRIFT=137 report
+	assert_output_contains "crashed (rc=137): • 2 containers drifted"
+	rm .claude/hook-runs.jsonl
+	echo '[]' >"$ISSUES"
+	DRIFT=0
+	silent
+}
+
+@test "the nightly run is judged by its own log (#2726)" {
+	all_well
+	mkdir maintain-logs
+	# Of another job, and newer than all below.
+	echo 'nothing to do' >maintain-logs/other.log
+	touch -t 209901010000 maintain-logs/other.log
+	report
+	assert_output_contains "no log of a nightly run"
+	cat >maintain-logs/launchd.out.log <<-'EOF'
+		=== PHASE 1: BACKUP ===
+		[Tue] Maintenance complete with 3 ERRORS
+		=== PHASE 1: BACKUP ===
+		[Wed] Maintenance complete — no changes
+	EOF
+	silent
+	printf '=== PHASE 1: BACKUP ===\n[Thu] Maintenance complete with 2 ERRORS\n===\n' >>maintain-logs/launchd.out.log
+	report
+	assert_output_contains "The last nightly run: Maintenance complete with 2 ERRORS ("
+	# At work, and then stopped half way.
+	echo '=== PHASE 1: BACKUP ===' >>maintain-logs/launchd.out.log
+	silent
+	aged maintain-logs/launchd.out.log 90
+	report
+	assert_output_contains "The last nightly run stopped before its end"
+	aged maintain-logs/launchd.out.log 3000
+	report
+	assert_output_contains "wrote nothing for more than 48 hours"
+	# The newest log is the one that counts.
+	echo '[Fri] Maintenance complete — no changes' >maintain-logs/2026-01-02.log
+	silent
+}
+
+@test "what waits for a yes is read from Renovate's dashboard, by its title (#2726)" {
+	all_well
+	dashboard() {
+		jq -n --arg title "$1" --arg body "$2" '[{number: 24, title: $title, labels: [{name: "priority:p2"}], body: $body}]' >"$ISSUES"
+	}
+	local rest=$'\n\n## Open\n\n - [ ] <!-- rebase-branch=b -->two\n'
+	dashboard "Dependency Dashboard" "It lists updates.$rest"
+	silent
+	dashboard "Another issue" $'## Pending Approval\n\n - [ ] one'
+	silent
+	dashboard "Dependency Dashboard" $'It lists updates.\n\n## Pending Approval\n\n - [ ] <!-- approve-branch=a -->one'"$rest"
+	report
+	assert_output_contains "• Updates that wait for a yes: 1 on #24, the Dependency Dashboard"
+	report
+	assert_output_contains "nothing new. As before: updates to approve."
+	# The same number of them, and yet news.
+	dashboard "Dependency Dashboard" $'It lists updates.\n\n## Pending Approval\n\n - [ ] <!-- approve-branch=c -->three'"$rest"
+	report
+	assert_output_contains "• Updates that wait for a yes: 1 on #24"
+}
+
+@test "a job that is off on GitHub is overdue once it had no good run in time (#2726)" {
+	all_well
+	local job last=.claude/local-backups/.last-run
+	mkdir -p .github/workflows "$last"
+	for job in 'daily:0 5 * * *' 'weekly:0 5 * * 0' 'monthly:0 5 1 * *' 'quarterly:0 5 1 1,4,7,10 *' \
+		'on-github:0 5 * * *'; do
+		printf 'on:\n  schedule:\n    - cron: "%s"\n' "${job#*:}" >".github/workflows/${job%%:*}.yml"
+	done
+	echo 'on: push' >.github/workflows/push.yml
+	printf '{"path": ".github/workflows/%s.yml", "state": "%s"}\n' daily disabled_manually weekly disabled_manually \
+		monthly disabled_manually quarterly disabled_manually push disabled_manually on-github active |
+		jq -s . >"$WORKFLOWS"
+	touch "$last/daily.ts" "$last/weekly.ts" "$last/monthly.ts" "$last/quarterly.ts"
+	aged "$last/daily.ts" 1500
+	aged "$last/weekly.ts" $((7 * 1440))
+	aged "$last/monthly.ts" $((31 * 1440))
+	aged "$last/quarterly.ts" $((92 * 1440))
+	silent
+	aged "$last/weekly.ts" $((8 * 1440))
+	rm "$last/daily.ts"
+	report
+	assert_output_contains "without a good run in time: daily (never), weekly ($(date -r "$last/weekly.ts" +%F)). Run one:"
+}
+
+@test "the memory files of this repository are counted (#2726)" {
+	all_well
+	local i dir
+	mkdir -p "$HOME/.claude/projects/-other/memory"
+	dir="$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/memory"
+	mkdir -p "$dir"
+	for i in $(seq 1 26); do touch "$dir/$i.md" "$HOME/.claude/projects/-other/memory/$i.md"; done
+	report
+	assert_output_contains "• 26 memory files in $dir (threshold 25)"
+	rm "$dir/26.md"
+	silent
+}
+
+@test "leftovers of the main checkout: branches, tags and changes on main" {
+	all_well
+	git branch old/one
+	git tag v0.0.1
+	report
+	assert_output_contains "• Local branches that no worktree uses: 1, 0 of them deleted on GitHub: old/one"
+	assert_output_contains "• Tags that only this checkout or only GitHub has: v0.0.1"
+	git push -q origin v0.0.1
+	git branch -qD old/one
+	silent
+	echo .claude/ >>.git/info/exclude
+	git checkout -q main
+	git branch -qD feat/b
+	silent
+	touch left.txt
+	report
+	assert_output_contains "• Uncommitted changes on main: left.txt"
+}
+
+@test "a weekly test run that stopped coming is shown, and counted from the main checkout (#2726)" {
+	all_well
+	mkdir -p .claude/logs
+	jq -nc '{ts: (now - 15 * 86400 | todateiso8601), baseline: true}, {ts: (now | todateiso8601), baseline: false}' \
+		>.claude/logs/bats-run.jsonl
+	git worktree add -q --detach "$BATS_TEST_TMPDIR/wt"
+	mkdir "$BATS_TEST_TMPDIR/wt/.claude"
+	cd "$BATS_TEST_TMPDIR/wt"
+	report
+	assert_output_contains "• The weekly run of all tests is 15 days old"
+	jq -nc '{ts: (now - 13 * 86400 | todateiso8601), baseline: true}' >>"$RB_REPO/.claude/logs/bats-run.jsonl"
+	silent
+}
+
+@test "damaged logs do not end the report" {
+	branch_review_reviewed
+	printf 'not json\n{"cut off' | tee .claude/session-log.jsonl .claude/hook-runs.jsonl >/dev/null
+	mkdir .claude/logs
+	cp .claude/session-log.jsonl .claude/logs/pipeline-skip.jsonl
+	printf '{"baseline":true, cut\n' >.claude/logs/bats-run.jsonl
+	echo '{"signal_type": "correction"}' >>.claude/session-log.jsonl
+	echo 'not json' >"$ISSUES"
+	report
+	assert_output_contains "GitHub did not answer"
+	assert_output_contains "No bats baseline run recorded yet"
 }

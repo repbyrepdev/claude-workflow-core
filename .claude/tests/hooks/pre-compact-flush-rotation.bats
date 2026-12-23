@@ -45,6 +45,16 @@ _run_hook() {
 	[ "$(head -1 "$TEST_TMP/.claude/logs/big.jsonl")" = '{"n":501}' ]
 }
 
+@test "from a folder of the repo it works on the logs at the top (#2725)" {
+	git init -q "$TEST_TMP"
+	mkdir -p "$TEST_TMP/a/b"
+	for i in $(seq 1 600); do echo "{\"n\":$i}"; done >"$TEST_TMP/.claude/logs/big.jsonl"
+	run bash -c 'cd "$1/a/b" && echo "{}" | PRE_COMPACT_LOG_MAX_LINES=100 bash "$1/pre-compact-flush.sh"' _ "$TEST_TMP"
+	[ "$status" -eq 0 ]
+	[ "$(wc -l <"$TEST_TMP/.claude/logs/big.jsonl" | tr -d ' ')" -eq 100 ]
+	[ ! -e "$TEST_TMP/a/b/.claude" ]
+}
+
 @test "under-cap log left untouched (no needless rewrite)" {
 	for i in $(seq 1 50); do echo "{\"n\":$i}"; done >"$TEST_TMP/.claude/logs/small.jsonl"
 	before=$(md5 -q "$TEST_TMP/.claude/logs/small.jsonl" 2>/dev/null || md5sum "$TEST_TMP/.claude/logs/small.jsonl" | awk '{print $1}')

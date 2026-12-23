@@ -1,6 +1,6 @@
 ---
 name: memory-consolidate
-description: Use when user says "consolidate memory", "audit memory", "clean up memories", "dedupe memories", or when the weekly drift validator flags overlap. Scans `~/.claude/projects/-Users-adamsfamily/memory/*.md` for topic duplication, outdated references, split-by-accident feedback files, and underspecified memories. Proposes explicit merges — never auto-mutates. User approves each merge before applying.
+description: Use when user says "consolidate memory", "audit memory", "clean up memories", "dedupe memories", or when the weekly drift validator flags overlap. Scans this repository's memory files for topic duplication, outdated references, split-by-accident feedback files, and underspecified memories. Proposes explicit merges — never auto-mutates. User approves each merge before applying.
 allowed-tools: Bash(*), Read, Edit, Write, Grep
 ---
 
@@ -17,8 +17,8 @@ Companion to `claude-md-management` (CLAUDE.md audits) and `validate-meta-freshn
 ## Step 1: Inventory
 
 ```bash
-MEM="$HOME/.claude/projects/-Users-adamsfamily/memory"
-ls -la "$MEM"/*.md | wc -l    # count
+MEM=$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir)    # this repository's
+ls "$MEM"/*.md | wc -l    # count
 ```
 
 For each file, extract:
@@ -112,19 +112,6 @@ Summary:
 - **Always** preserve all information from source files — merge = combine, not discard
 - **Always** re-run memory-index-valid hook after merges to confirm integrity
 - **Never** reduce below the minimum useful count — if consolidation would leave <5 memories, pause and reconsider (usually signals over-aggressive merging)
-
-## Current memory corpus (snapshot as of v3.19)
-
-16 files:
-- 1 user profile, 2 homelab refs, 1 secrets, 1 project
-- 11 feedback memories (candidates for overlap review)
-
-Likely merge candidates (analyze first):
-- `feedback_autonomy_gates.md` + `feedback_workflow_pattern.md` (both cover workflow gates)
-- `feedback_deep_audit.md` + `feedback_full_cycle_rebuild.md` (both cover verification discipline)
-- `feedback_batch_related_subissues.md` (standalone — specific scope, likely keep)
-
-Run the skill to produce concrete proposals.
 
 ## Acceptance criteria
 

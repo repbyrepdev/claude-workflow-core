@@ -53,8 +53,8 @@ request).
   changed lines, or a quarter of what the review read if that is more, so fixes
   for CodeRabbit need no second review. Past that, `run.sh start` asks for one
   of the new lines only;
-- every changed script has a test pass at the content being pushed, from the last
-  day, and no suite of it failed last.
+- every changed script and every changed suite has a test pass at the content being
+  pushed, from the last day, and no suite of it failed last.
 
 An amend, a squash or a rebase keeps the review. Prose, pictures and generated
 files need none, and a consumer's copies of plugin files need neither a review
@@ -81,6 +81,6 @@ Go from one step to the next without asking. Stop for the owner only where
 
 - the gate would have to be skipped;
 - a finding needs a decision that is theirs, such as dropping a feature;
-- `run.sh pr wait` ends because no review will come (exit 4), and what it
-  suggests did not help;
+- `run.sh pr wait` ends because no review or no approval will come (exit 4),
+  and what it suggests did not help;
 - this repository wants their yes before a merge.

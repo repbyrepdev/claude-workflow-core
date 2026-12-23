@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
-# covers: hooks/post-merge-release-fire.sh
+# covers: scripts/post-merge-release-fire.sh
 #
 # Tests for the post-merge release auto-fire hook (#88).
 
 setup() {
-	SCRIPT="${BATS_TEST_DIRNAME}/../../../hooks/post-merge-release-fire.sh"
+	SCRIPT="${BATS_TEST_DIRNAME}/../../../scripts/post-merge-release-fire.sh"
 	READER="${BATS_TEST_DIRNAME}/../../../hooks/_read-actions-mode.sh"
 	TEST_TMP=$(mktemp -d -t pmrf.XXXXXX) || {
 		echo "FATAL: mktemp failed" >&2

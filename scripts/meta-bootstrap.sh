@@ -388,7 +388,7 @@ _dispatch_plugin() {
 	# here). This dispatcher's job is to verify-on-demand: confirm the
 	# plugin manifest version is set + the plugin's own files match the
 	# scope=plugin manifest. Post-merge cache packaging is fired by a
-	# git post-merge hook (hooks/post-merge-release-fire.sh), not on
+	# git post-merge hook (scripts/post-merge-release-fire.sh), not on
 	# operator invocation.
 	#
 	# --verify-only and the default path are equivalent for plugin since

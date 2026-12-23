@@ -221,6 +221,39 @@ teardown() {
 	[ -z "$output" ] # clean pass is silent
 }
 
+@test "a config that leaves the branch's new plugin file readable passes, and the next branch excludes it (#2725)" {
+	_compose() {
+		bash scripts/compose-coderabbit.sh --base .coderabbit.base.yaml \
+			--overlay .coderabbit.overlay.yaml --out .coderabbit.yaml >/dev/null 2>&1 && git add -A
+	}
+	_excluded() { yq -r '.reviews.path_filters // [] | .[]' .coderabbit.yaml | tr '\n' ' '; }
+	cd "$TEST_TMP" || return 1
+	git branch -M main
+	git checkout -qb feat/x
+	cp "$BATS_TEST_DIRNAME/../../../_lib/review-base.sh" _lib/
+	printf '#!/bin/bash\necho x\n' >hooks/x.sh
+	mkdir -p .claude/hooks .claude/_lib
+	cp hooks/x.sh .claude/hooks/
+	cp _lib/review-base.sh .claude/_lib/
+	printf 'reviews:\n  request_changes_workflow: false\n' >.coderabbit.overlay.yaml
+	_compose
+	[ "$(_excluded)" = "" ]
+	run bash "$GATE"
+	[ "$status" -eq 0 ]
+	git -c user.email=t@t -c user.name=t commit -qm "bring x"
+	git checkout -q main
+	git merge -q feat/x
+	git checkout -qb feat/y
+	printf 'reviews:\n  request_changes_workflow: true\n' >.coderabbit.overlay.yaml
+	git add -A
+	run bash "$GATE"
+	[ "$status" -eq 1 ]
+	_compose
+	[ "$(_excluded)" = "!.claude/hooks/x.sh !.claude/_lib/review-base.sh " ]
+	run bash "$GATE"
+	[ "$status" -eq 0 ]
+}
+
 @test "hook-sibling compose fallback POSITIVE path works (r2 pr-test-analyzer)" {
 	# Every consumer repo runs the gate from the plugin cache and resolves the
 	# compose script via _hook_self_dir/../scripts — prove that path composes,

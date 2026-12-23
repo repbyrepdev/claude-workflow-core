@@ -51,6 +51,23 @@ _event_list_ok() {
 	[ "$_ntok" -gt 0 ]
 }
 
+@test "no workflow behind a required check has a concurrency group (#2726)" {
+	# On #2721 the newest pr-lint run was cancelled by its own group while the
+	# one before it had passed.
+	local wf file n=0
+	while IFS= read -r wf; do
+		n=$((n + 1))
+		for file in "$REPO_ROOT"/.github/workflows{,-source}/"$wf"; do
+			run yq -e '[.concurrency, .jobs[].concurrency] | map(select(. != null)) | length == 0' "$file"
+			[ "$status" -eq 0 ] || {
+				echo "$file has a concurrency group"
+				return 1
+			}
+		done
+	done < <(yq -r '.required[].workflow_file | select(. != null)' "$CHECKS_YML")
+	[ "$n" -ge 3 ]
+}
+
 # Validate every entry in a given section ($1 = "required" or "advisory")
 _validate_section() {
 	local section=$1

@@ -540,6 +540,33 @@ EOF
 	[ ! -f "$NUDGE_MARKER" ]
 }
 
+@test "LAUNDERING GUARD: an approval that CodeRabbit withholds for a reason of its own is not asked for (#2725)" {
+	_install_gh_shim
+	_reviews '[{"user":{"login":"coderabbitai[bot]"},"state":"COMMENTED","commit_id":"'"$HEAD_SHA"'","submitted_at":"2026-08-24T15:30:00Z","body":""}]'
+	_write_findings 0
+	_write_policy 1
+	export FAKE_COMMENTS_FILE="$TEST_TMP/comments.json"
+	local notice='<!-- approval_notice_start -->\n**Automatic approval withheld**\n\n%s\n\nA reviewer can post `@coderabbitai approve` as a new top-level comment to request approval.\n\nCommit: `%s`.\n<!-- approval_notice_end -->'
+	_withheld_comment() { # <reason> <commit>
+		# shellcheck disable=SC2059  # the format is the notice above
+		printf "$notice" "$1" "$2" | jq -Rs '[{user: {login: "coderabbitai[bot]"}, body: .}]' >"$FAKE_COMMENTS_FILE"
+	}
+	_withheld_comment "The saved review excluded files." "${HEAD_SHA:0:12}"
+	_run_gate
+	[ "$status" -eq 2 ]
+	[[ $output == *"CodeRabbit withholds its approval of $HEAD_SHA: The saved review excluded files."* ]] || return 1
+	[ ! -f "$NUDGE_MARKER" ]
+	# Not about this commit, or about threads, which the findings check has
+	# found closed by now: the nudge is what brings the approval.
+	_withheld_comment "The saved review excluded files." 0123456789ab
+	_run_gate
+	[ -f "$NUDGE_MARKER" ]
+	rm "$NUDGE_MARKER"
+	_withheld_comment "1 review thread is still open and must be resolved first:" "${HEAD_SHA:0:12}"
+	_run_gate
+	[ -f "$NUDGE_MARKER" ]
+}
+
 # ---------- convergence + nudge ----------
 
 @test "converged-but-unrecorded: nudge posted with -R, record lands, gate passes" {

@@ -126,6 +126,8 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 	mkdir -p "$plug/skills/github-pr-creation" "$plug/skills/_lib" "$plug/scripts" "$cons/scripts" "$t/bin"
 	cp "$(_wrapper github-pr-creation)" "$plug/skills/github-pr-creation/run.sh"
 	cp "$REPO/skills/_lib/skill-common.sh" "$plug/skills/_lib/"
+	mkdir -p "$plug/_lib"
+	cp "$REPO/_lib/gh-read.sh" "$plug/_lib/"
 	printf '#!/bin/bash\necho plugin >>"%s/which"\nexit 0\n' "$t" >"$plug/scripts/meta-bootstrap.sh"
 	printf '#!/bin/bash\necho consumer >>"%s/which"\nexit 1\n' "$t" >"$cons/scripts/meta-bootstrap.sh"
 	# no network: every gh call fails at once
@@ -152,6 +154,8 @@ _wrapper() { echo "$REPO/skills/$1/run.sh"; }
 	mkdir -p "$plug/skills/github-pr-creation" "$plug/skills/_lib" "$cons/scripts" "$t/bin"
 	cp "$(_wrapper github-pr-creation)" "$plug/skills/github-pr-creation/run.sh"
 	cp "$REPO/skills/_lib/skill-common.sh" "$plug/skills/_lib/"
+	mkdir -p "$plug/_lib"
+	cp "$REPO/_lib/gh-read.sh" "$plug/_lib/"
 	printf '#!/bin/bash\necho consumer >>"%s/which"\nexit 1\n' "$t" >"$cons/scripts/meta-bootstrap.sh"
 	printf '#!/bin/bash\nexit 1\n' >"$t/bin/gh"
 	chmod +x "$cons/scripts/meta-bootstrap.sh" "$t/bin/gh"

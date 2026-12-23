@@ -597,8 +597,8 @@ expected=${#SUB_NUMS[@]}
 owner_name=$(skc_repo_owner_name)
 owner="${owner_name%/*}"
 name="${owner_name#*/}"
-if ! actual=$(gh api graphql -H "GraphQL-Features: sub_issues" -f query="{ repository(owner: \"$owner\", name: \"$name\") { issue(number: $PARENT_NUM) { subIssues(first: 100) { totalCount } } } }" \
-	--jq '.data.repository.issue.subIssues.totalCount' 2>&1); then
+if ! actual=$(gh_read api graphql -H "GraphQL-Features: sub_issues" -f query="{ repository(owner: \"$owner\", name: \"$name\") { issue(number: $PARENT_NUM) { subIssues(first: 100) { totalCount } } } }" \
+	--jq '.data.repository.issue.subIssues.totalCount'); then
 	echo "⚠ sub-issue verify query failed: $actual" >&2
 	echo "  Parent #$PARENT_NUM has $expected sub-issues (assumed from creates above)." >&2
 	echo "  Verify manually: gh issue view $PARENT_NUM" >&2
