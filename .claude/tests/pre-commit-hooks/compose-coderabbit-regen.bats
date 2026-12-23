@@ -258,6 +258,26 @@ teardown() {
 	[ -z "$output" ]
 }
 
+@test "a commit in a worktree reads the branch's new plugin file the same way (#2728)" {
+	cd "$TEST_TMP" || return 1
+	git branch -M main
+	git worktree add -q -b feat/x wt
+	ln -s "$GATE" .git/hooks/pre-commit
+	printf '#!/bin/bash\necho x\n' >hooks/x.sh
+	mkdir -p wt/.claude/hooks wt/.claude/_lib
+	cp hooks/x.sh wt/.claude/hooks/
+	cd wt || return 1
+	ln -s ../scripts scripts
+	printf 'reviews:\n  request_changes_workflow: false\n' >.coderabbit.overlay.yaml
+	bash scripts/compose-coderabbit.sh --base .coderabbit.base.yaml \
+		--overlay .coderabbit.overlay.yaml --out .coderabbit.yaml >/dev/null 2>&1
+	[ "$(yq -r '.reviews.path_filters[]' .coderabbit.yaml)" = "!.claude/_lib/review-base.sh" ]
+	git add .claude .coderabbit.overlay.yaml .coderabbit.yaml
+	run git -c user.email=t@t -c user.name=t commit -qm "bring x"
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
 @test "hook-sibling compose fallback POSITIVE path works (r2 pr-test-analyzer)" {
 	# Every consumer repo runs the gate from the plugin cache and resolves the
 	# compose script via _hook_self_dir/../scripts — prove that path composes,

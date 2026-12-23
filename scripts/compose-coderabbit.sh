@@ -272,6 +272,8 @@ rm -f "$_mvq"
 #   stdout: the paths this branch changed there that the target branch's config
 #           does not exclude. None where no target is known.
 #   rc:     not 0 when git or yq fails on a target that is known.
+# Call it in $(...). In a worktree git gives its hooks GIT_DIR, and then it takes
+# any folder it is asked about for the top one, so its variables go first (#2728).
 [ -r "$SCRIPT_DIR/../_lib/review-base.sh" ] || {
 	echo "compose-coderabbit: _lib/review-base.sh is missing, so nobody can tell what this branch brings. Fix the plugin install." >&2
 	exit 2
@@ -280,6 +282,8 @@ rm -f "$_mvq"
 source "$SCRIPT_DIR/../_lib/review-base.sh"
 _brought() {
 	local top base config path excluded changed
+	# shellcheck disable=SC2046 # one variable name per word
+	unset $(git rev-parse --local-env-vars)
 	top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
 	[ "$1" -ef "$top/$2" ] || return 0
 	base=$(review_base_sha main "$top") || return 0
