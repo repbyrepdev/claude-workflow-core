@@ -113,7 +113,8 @@ _run_suite() { # $1 = .bats file, $2 = 3 for bash 3.2; the output and status of 
 		while IFS= read -r _v; do
 			[ -z "$_v" ] || unset "$_v"
 		done <<<"$_git_env"
-		[ "${2:-}" != 3 ] || set -- --shell /bin/bash "$1"
+		# The runner takes one suite, and no word more.
+		if [ "${2:-}" = 3 ]; then set -- --shell /bin/bash "$1"; else set -- "$1"; fi
 		scripts/test.sh "$@"
 	)
 }
@@ -165,7 +166,7 @@ _refuse() { # $1 = reason, one word, $2 = the script, $3 = what is wrong
 }
 
 check_sh_gate() {
-	local sh=$1 rc=0 suites="" suite="" major=""
+	local sh=$1 rc=0 suites="" suite="" major="" ran=""
 
 	# v0.34.31 (#2235): canonical .sh in a consumer is validated upstream +
 	# byte-identity-enforced by hash-drift — don't require a local bats pass.
@@ -200,11 +201,12 @@ check_sh_gate() {
 				_refuse "autorun-failed" "$sh" "$suite failed. Fix the failure above, and retry"
 				return
 			fi
+			ran="$ran$suite "
 		done <<<"$suites"
 		rc=0
 		suites=$(test_pass_check "$BATS_LOG" "" "$sh") || rc=$?
 		[ "$rc" -ne 0 ] || return 0
-		_refuse "stale-bats-pass" "$sh" "$suite passed, and there is still no pass at the staged content of $sh. Has it changes that are not staged?"
+		_refuse "stale-bats-pass" "$sh" "${ran}passed, and there is still no pass at the staged content of $sh. Has it, or its suite, changes that are not staged?"
 		return
 	fi
 	_refuse "stale-bats-pass" "$sh" "$sh has no test pass at its staged content"

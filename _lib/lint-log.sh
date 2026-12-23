@@ -7,7 +7,11 @@ set -u
 # Schema per entry:
 #   {ts: "...", content_hash: "<sha256 of file content>", file: "<path>",
 #    linter: "shellcheck|shfmt|yamllint|actionlint",
+#    tool: "<the program and its options>",
 #    issues: <int>, status: "pass|fail", detail: "<short summary>"}
+#
+# A verdict counts for the tool that gave it (#2720): the next version, or other
+# options, may judge the same content differently, so the file is linted again.
 #
 # v0.30.G (#194): the hash field is `content_hash`, NOT `sha`. It is a
 # sha256 of FILE CONTENT, not a git commit sha, which other logs keep
@@ -20,6 +24,23 @@ set -u
 #
 # Nothing here is lint-specific beyond the `linter` field; adding new
 # linters is just another write-site + another matcher in the gate.
+
+if ! declare -F lint_tool >/dev/null && [ -r "${BASH_SOURCE[0]%/*}/lint-tool.sh" ]; then
+	# shellcheck source=lint-tool.sh
+	. "${BASH_SOURCE[0]%/*}/lint-tool.sh"
+fi
+
+# Sets LINT_LOG_TOOL to what lints a file now: the program with its options, and
+# where the program is a link, its target. Homebrew's links stay the same from
+# one version to the next. Empty without such a tool.
+_lint_log_tool() { # <linter>
+	local LINT_TOOL=() IFS=' '
+	LINT_LOG_TOOL=""
+	if declare -F lint_tool >/dev/null && lint_tool "$1"; then
+		LINT_LOG_TOOL="${LINT_TOOL[*]}"
+		if [ -L "${LINT_TOOL[0]}" ]; then LINT_LOG_TOOL="$LINT_LOG_TOOL ($(readlink "${LINT_TOOL[0]}"))"; fi
+	fi
+}
 
 # sha256 helper — GNU sha256sum or BSD shasum. Uses stdin.
 _lint_sha256_stdin() {
@@ -43,7 +64,7 @@ lint_sha256_file() {
 	_lint_sha256_stdin <"$path"
 }
 
-# Append one {ts, sha, file, linter, issues, status, detail} entry.
+# Append one entry, as in the schema above.
 # Args: $1=path $2=linter $3=lint_status (pass|fail) $4=issues_count $5=detail
 # (zsh reserves `status` as a read-only $? mirror — avoid that local name.)
 lint_log_append() {
@@ -55,6 +76,7 @@ lint_log_append() {
 	hash=$(lint_sha256_file "$lpath")
 	[ -n "$hash" ] || hash="unknown"
 	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	_lint_log_tool "$llinter"
 	# Use jq for safe JSON encoding (handles quotes/newlines in $ldetail).
 	# Visible stderr on failure (disk full, permissions, jq crash): the
 	# gate walks this log and falls back to "unknown" if the entry is
@@ -64,10 +86,10 @@ lint_log_append() {
 	# ends up on stderr alongside our diagnostic, surfacing useful detail.
 	if ! jq -nc \
 		--arg ts "$ts" --arg content_hash "$hash" --arg file "$lpath" \
-		--arg linter "$llinter" --arg status "$lstatus" \
+		--arg linter "$llinter" --arg tool "$LINT_LOG_TOOL" --arg status "$lstatus" \
 		--argjson issues "${lissues:-0}" \
 		--arg detail "$ldetail" \
-		'{ts:$ts, content_hash:$content_hash, file:$file, linter:$linter, status:$status, issues:$issues, detail:$detail}' \
+		'{ts:$ts, content_hash:$content_hash, file:$file, linter:$linter, tool:$tool, status:$status, issues:$issues, detail:$detail}' \
 		>>"$log"; then
 		echo "lint-log: append failed for $lpath ($llinter) — check disk/permissions on $log" >&2
 		return 1
@@ -75,10 +97,10 @@ lint_log_append() {
 }
 
 # Walk the log for the LATEST entry matching (file, current-content-hash,
-# linter). Returns:
+# linter, tool). Returns:
 #   0 + echoes "pass" if most recent matching entry is pass
 #   1 + echoes "fail" if most recent matching entry is fail (also echoes detail on stderr)
-#   2 + echoes "unknown" if no entry for that (file, hash, linter) tuple
+#   2 + echoes "unknown" if there is no such entry
 # Args: $1=file $2=linter
 lint_log_verdict() {
 	local lpath=$1 llinter=$2
@@ -95,8 +117,9 @@ lint_log_verdict() {
 		return 2
 	fi
 	local last
-	last=$(jq -c --arg f "$lpath" --arg h "$hash" --arg l "$llinter" \
-		'select(.file==$f and .content_hash==$h and .linter==$l)' "$log" 2>/dev/null | tail -1)
+	_lint_log_tool "$llinter"
+	last=$(jq -c --arg f "$lpath" --arg h "$hash" --arg l "$llinter" --arg t "$LINT_LOG_TOOL" \
+		'select(.file==$f and .content_hash==$h and .linter==$l and .tool==$t)' "$log" 2>/dev/null | tail -1)
 	if [ -z "$last" ]; then
 		echo "unknown"
 		return 2

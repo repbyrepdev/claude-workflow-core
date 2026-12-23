@@ -88,6 +88,12 @@ _gh_returns() {
 	[ -x "$REAL_SCRIPT" ]
 }
 
+@test "it is there for every Bash call, and refuses the call when it fails (#2720)" {
+	[ "$(. "$BATS_TEST_DIRNAME/../../../_lib/event-frontmatter.sh" && event_frontmatter_parse "$REAL_SCRIPT" | sed -n '1,2p;6p')" = "PreToolUse
+Bash
+block" ]
+}
+
 @test "non-merge command passes through (exit 0)" {
 	_install_helper 1 # would deny IF it ran — proves it does not
 	run _run_gate "gh pr view 42"
@@ -278,6 +284,17 @@ _gh_returns() {
 	[ "$status" -eq 0 ]
 	[[ $output == *deny* ]] || return 1
 	[[ $output == *"#42"* ]]
+}
+
+@test "a merge in any of several bash -c commands fires, not only in the first (#2720)" {
+	local quote
+	_install_helper 1
+	for quote in "'" '"'; do
+		run _run_gate "bash -c 'echo a'
+bash -c ${quote}gh pr merge 42$quote
+bash -c 'echo b'"
+		[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	done
 }
 
 @test "multi-space gh pr merge still fires (anchor uses [[:space:]]+)" {

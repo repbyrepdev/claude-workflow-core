@@ -564,6 +564,27 @@ not ok 3 its teardown hangs" ]
 	done
 }
 
+@test "#2720: the hash of a script is the plugin's own, whatever the repository has" {
+	local expected log="$TEST_TMP/rows.jsonl"
+	mkdir -p "$TEST_TMP/scripts" "$TEST_TMP/.claude/tests" "$TEST_TMP/.claude/_lib"
+	printf '%s\n' '#!/bin/bash' '# A comment, which does not count.' 'echo hi' >"$TEST_TMP/scripts/x.sh"
+	printf '%s\n' '# covers: scripts/x.sh' '@test "ok" { true; }' >"$TEST_TMP/.claude/tests/x.bats"
+	expected=$(. "$BATS_TEST_DIRNAME/../../../_lib/semantic-hash.sh" && compute_semantic_hash "$TEST_TMP/scripts/x.sh")
+	BATS_LOG=$log run "$SCRIPT" "$TEST_TMP/.claude/tests/x.bats"
+	[ "$status" -eq 0 ]
+	[ "$(jq -r '.tested_files[0].hash' "$log")" = "$expected" ]
+	# Another release's library in the repository changes nothing.
+	echo 'compute_semantic_hash() { echo another; }' >"$TEST_TMP/.claude/_lib/semantic-hash.sh"
+	BATS_LOG=$log run "$SCRIPT" "$TEST_TMP/.claude/tests/x.bats"
+	[ "$status" -eq 0 ]
+	[ "$(jq -rs 'last | .tested_files[0].hash' "$log")" = "$expected" ]
+	# A copy of the runner has no library beside it, and takes that one.
+	cp "$SCRIPT" "$TEST_TMP/scripts/test.sh"
+	BATS_LOG=$log run "$TEST_TMP/scripts/test.sh" "$TEST_TMP/.claude/tests/x.bats"
+	[ "$status" -eq 0 ]
+	[ "$(jq -rs 'last | .tested_files[0].hash' "$log")" = another ]
+}
+
 @test "#2645: each logged row records the bash its tests ran under" {
 	# The weekly baseline runs under bash 3.2 and a modern bash; the push gate
 	# counts it only when both passed, which it can tell only from the rows.

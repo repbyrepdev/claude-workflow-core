@@ -107,16 +107,38 @@ command_of() { jq -nc --arg c "$1" '{type: "command", command: $c}'; }
 	[ "$(jq length <<<"$output")" -gt 20 ]
 }
 
+blocking() { # the hooks that refuse the call when they fail, one per line
+	hook_limits_json "$REPO/hooks" | jq -r 'to_entries[] | select(.value.onFailure == "block") | .key'
+}
+
 # Any code but 0 and 2 is a crash to Claude Code, and would refuse a call that
 # the guard meant to let through.
 @test "a hook that blocks when it fails ends in 0 or 2, and nothing else" {
 	local f guards
-	guards=$(hook_limits_json "$REPO/hooks" | jq -r 'to_entries[] | select(.value.onFailure == "block") | .key')
+	guards=$(blocking)
 	[ -n "$guards" ]
 	while IFS= read -r f; do
 		run grep -nE '^[^#]*\bexit ([13-9]|[0-9]{2,}|"?\$)' "$REPO/hooks/$f"
 		[ "$status" -eq 1 ] || return 1
 	done <<<"$guards"
+}
+
+# Longer than a pipe holds: `| head -1` and `| grep -q` stop what is still
+# writing, and pipefail makes a crash of that.
+@test "a long harmless command does not make such a hook crash" {
+	local f
+	git init -q .
+	awk 'BEGIN { for (i = 0; i < 1500; i++) printf "bash -c '\''echo %d, a harmless line that makes it long'\''\n", i }' |
+		jq -Rsc '{tool_name: "Bash", tool_input: {command: .}}' >call.json
+	[ "$(wc -c <call.json)" -gt 80000 ]
+	while IFS= read -r f; do
+		run bash "$REPO/hooks/$f" <call.json
+		[ "$status" -eq 0 ] || {
+			echo "$f ends in $status"
+			return 1
+		}
+		assert_output_lacks '"deny"' || return 1
+	done < <(blocking)
 }
 
 # --- settings.json --------------------------------------------------------

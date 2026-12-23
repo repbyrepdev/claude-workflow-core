@@ -12,7 +12,8 @@
 #   # timeout: 120           seconds; without the line it has 30
 #   # on-failure: block      a crash or a timeout refuses the call. Only for a
 #                            guard that exits 0 or 2: any other code counts as
-#                            a crash.
+#                            a crash. Claude Code before 2.1.295 ignores this
+#                            without a word, and the call goes ahead.
 #
 # and every writer of settings.json (scripts/register-hook.sh,
 # hooks/install-hooks.sh, scripts/install-hook-launchers.sh) sets both on every

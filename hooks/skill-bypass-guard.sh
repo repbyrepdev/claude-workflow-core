@@ -110,10 +110,9 @@ fi
 # where CMD_SEGMENT_ANCHOR splits it (at ; & | and newlines), run that git
 # subcommand? Only segments that name git are read.
 _sbg_runs_git() {
-	local want=$1 rest=$2 seg sub
+	local want=$1 seg sub
 	declare -f call_repo_git_subcommand >/dev/null 2>&1 || return 1
-	while :; do
-		seg=${rest%%[;&|$'\n']*}
+	while IFS= read -r seg; do
 		case $seg in
 		*git*)
 			if sub=$(call_repo_git_subcommand "$seg") && [[ $sub =~ ^$want([[:space:]]|$) ]]; then
@@ -121,9 +120,8 @@ _sbg_runs_git() {
 			fi
 			;;
 		esac
-		[ "$seg" != "$rest" ] || return 1
-		rest=${rest:$((${#seg} + 1))}
-	done
+	done <<<"$(tr ';&|' '[\n*]' <<<"$2")"
+	return 1
 }
 
 # (#2717) A push that runs no pre-push hook: hooks/pre-push-pipeline-gate.sh
@@ -141,21 +139,23 @@ if [ -f "$_SBG_LIB_LEXER" ]; then
 	# shellcheck source=../_lib/shell-write-targets.sh
 	source "$_SBG_LIB_LEXER"
 fi
-# _sbg_marked <program> <words> <marker>...: does a marker stand in front of the
-# program, in the words of one command as shell_runs prints them? Behind it, a
-# marker is an argument, and nobody was asked about that.
-_sbg_marked() {
-	local prog=$1 rest=$2 word="" marker="" sep=$'\035'
-	shift 2
-	while [ -n "$rest" ]; do
-		word=${rest%%"$sep"*}
-		rest=${rest#*"$sep"}
-		case "$word" in "$prog" | */"$prog") return 1 ;; esac
-		for marker in "$@"; do
-			[ "$word" != "$marker" ] || return 0
-		done
-	done
-	return 1
+# _sbg_unmarked_runs <program> <marker>...: the simple commands that run the
+# program without one of the markers in front of it, a line each, as shell_runs
+# prints them. Behind the program a marker is an argument, and nobody was asked
+# about that. rc 1 when the text cannot be read. (awk, because bash 3.2 needs
+# minutes for a long command.)
+_sbg_unmarked_runs() {
+	local prog=$1 runs=""
+	shift
+	declare -F shell_runs >/dev/null 2>&1 || return 1
+	runs=$(printf '%s' "$CMD" | shell_runs "$prog") || return 1
+	LC_ALL=C awk -v prog="$prog" -v markers="$*" '
+		BEGIN { FS = "\035"; for (i = split(markers, list, " "); i; i--) marker[list[i]] }
+		{
+			for (i = 1; i < NF && $i != prog && substr($i, length($i) - length(prog)) != "/" prog; i++)
+				if ($i in marker) next
+			if (NF) print
+		}' <<<"$runs"
 }
 _sbg_unseen_push() {
 	local plain="" runs="" run="" sep=$'\035'
@@ -172,11 +172,8 @@ _sbg_unseen_push() {
 		;;
 	esac
 	# Without words to read, a skip in the text may be in front of anything.
-	if ! declare -F shell_runs >/dev/null 2>&1 || ! runs=$(printf '%s' "$CMD" | shell_runs git); then
-		return 0
-	fi
+	runs=$(_sbg_unmarked_runs git GH_SKILL_BYPASS_SKIP=1) || return 0
 	while IFS= read -r run; do
-		! _sbg_marked git "$run" GH_SKILL_BYPASS_SKIP=1 || continue
 		run=$sep$run
 		case "$run" in *"${sep}push$sep"*) ;; *) continue ;; esac
 		case "$run" in *"${sep}--no-veri$sep"* | *"${sep}--no-verif$sep"* | *"${sep}--no-verify$sep"*) return 0 ;; esac
@@ -209,17 +206,22 @@ fi
 # without a marker are judged below, a line each. When the text cannot be read,
 # no marker counts.
 _sbg_unmarked() {
-	local prog="" runs="" run="" sep=$'\035'
-	declare -F shell_runs >/dev/null 2>&1 || return 1
+	local prog="" runs=""
 	for prog in gh git bats; do
-		runs=$(printf '%s' "$CMD" | shell_runs "$prog") || return 1
-		while IFS= read -r run; do
-			[ -n "$run" ] || continue
-			! _sbg_marked "$prog" "$run" SKILL_WRAPPER=1 GH_SKILL_BYPASS_SKIP=1 || continue
-			# The quotes are gone: what they held must not split a word or a line.
-			run=${run//[!-A-Za-z0-9_=,.:\/@%+$sep]/.}
-			printf '%s\n' "${run//$sep/ }"
-		done <<<"$runs"
+		runs=$(_sbg_unmarked_runs "$prog" SKILL_WRAPPER=1 GH_SKILL_BYPASS_SKIP=1) || return 1
+		# The quotes are gone: what they held must not split a word or a line.
+		# And a line from each word on that can be the program: the patterns below
+		# do not know everything that may stand in front of it, `time -p` or `{`.
+		LC_ALL=C tr -c 'A-Za-z0-9_=,.:/@%+\n\035-' . <<<"$runs" | LC_ALL=C awk -v prog="$prog" '
+			BEGIN { FS = "\035" }
+			{
+				for (i = 1; i < NF; i++) {
+					if ($i != prog) continue
+					printf "%s", $i
+					for (j = i + 1; j < NF; j++) printf " %s", $j
+					print ""
+				}
+			}'
 	done
 }
 bypass_var=""
@@ -317,8 +319,10 @@ fi
 # CR #634 finding 177: also extract the inner command from shell-wrapper
 # invocations like `bash -lc 'git commit ...'` or `sh -c 'bats foo.bats'`.
 # Strip the wrapper to get the inner command, then match against the same
-# regexes. WRAPPED_CMD is "" when CMD doesn't have a wrapper.
-WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" | head -1)
+# regexes. WRAPPED_CMD has a line for each line of CMD with a wrapper, and is ""
+# without one. All of them, and no `| head -1` (#2720): head stopped the sed of a
+# long command, and pipefail made that a crash of the guard.
+WRAPPED_CMD=$(sed -nE "s|.*(bash\|sh\|zsh\|/bin/bash\|/bin/sh\|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*['\"]([^'\"]+)['\"].*|\3|p" <<<"$CMD")
 
 SKILL=""
 REASON=""
@@ -378,9 +382,8 @@ fi
 if [ -n "$SKILL" ]; then
 	# v4.17.R: emit the full directive as the permissionDecisionReason so
 	# Claude reads it via the JSON deny structure (not relying on stderr).
-	CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 120)
 	DIRECTIVE="BLOCKED: raw command invocation detected — use skill instead.
-Command: ${CMD_PREVIEW}...
+Command: ${CMD:0:120}...
 Required skill: ${SKILL}
 Why: ${REASON}
 To proceed: invoke the ${SKILL} skill (natural-language trigger like \"create an issue\" / \"open a PR\" / \"merge it\" / \"commit\", OR via the Skill tool with skill=\"${SKILL}\"). The skill handles template/labels/board-sync/post-action automation that raw command bypasses.
@@ -398,9 +401,8 @@ elif [ -n "$WRAPPED_CMD" ] && grep -qE "$bats_pattern" <<<"$WRAPPED_CMD"; then
 	bats_matched=1
 fi
 if [ "$bats_matched" = "1" ]; then
-	CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 120)
 	BATS_DIRECTIVE="BLOCKED: raw bats invocation — bypasses bats-run.jsonl content-hash log.
-Command: ${CMD_PREVIEW}...
+Command: ${CMD:0:120}...
 Why blocked: bats-gate.sh (pre-commit) reads .claude/logs/bats-run.jsonl to verify that the tests of touched .sh files passed at their content. Raw \`bats <file>\` skips the log entirely → next git commit fails bats-gate.
 
 To proceed (in order of preference):
@@ -410,7 +412,7 @@ To proceed (in order of preference):
   2. scripts/test.sh path/to/file.bats
        Single .bats file, hash-recorded.
   3. scripts/test.sh
-       Full suite (pre-push or weekly baseline).
+       Full suite: the weekly baseline run.
 
 Emergency override (user-facing — audit-logged): GH_SKILL_BYPASS_SKIP=1 bats <file>"
 	deny "$BATS_DIRECTIVE"

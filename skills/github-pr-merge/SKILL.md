@@ -1,6 +1,6 @@
 ---
 name: github-pr-merge
-description: Merges GitHub Pull Requests after CodeRabbit-clean check + unresolved-review-threads check + explicit user confirmation. Use when the user wants to merge / close / finalize / approve + merge / ship a PR. Trusts CI for gate rules (v3.23.H made branch protection authoritative on 5 required status checks; v4.1 promoted CodeRabbit to the 6th required check — don't re-enumerate them in this skill).
+description: Merges GitHub Pull Requests after CodeRabbit-clean check + unresolved-review-threads check + the user's confirmation, which only the repository's own rules can waive. Use when the user wants to merge / close / finalize / approve + merge / ship a PR. Trusts CI for gate rules (v3.23.H made branch protection authoritative on 5 required status checks; v4.1 promoted CodeRabbit to the 6th required check — don't re-enumerate them in this skill).
 ---
 
 # github-pr-merge
@@ -91,7 +91,8 @@ Branch protection enforces these, but sanity-check before committing to merge �
 # `.github/required-checks-list.yml` is the single declaration consumed by
 # this skill, the branch-protection restore command in issue #366, and
 # `.claude/hooks/run-required-checks.sh`.
-REQUIRED_CHECKS=$(yq -r '.required[].check_name' .github/required-checks-list.yml | tr '\n' ' ')
+# One with `enforced: false` is wanted and not required, and may never report.
+REQUIRED_CHECKS=$(yq -r '.required[] | select(.enforced != false) | .check_name' .github/required-checks-list.yml | tr '\n' ' ')
 PAYLOAD=$(gh pr checks "$PR" --json name,state)
 
 # Presence check first — every required name must exist in the payload
@@ -105,7 +106,7 @@ done
 # State check — now safe to group, since all required names are known present.
 # v4.4.A: jq filter is built at run-time from the required-checks list so no
 # name is hardcoded here either.
-NAME_FILTER=$(yq -r '.required[].check_name' .github/required-checks-list.yml | \
+NAME_FILTER=$(yq -r '.required[] | select(.enforced != false) | .check_name' .github/required-checks-list.yml | \
   awk '{printf "\"%s\",", $0}' | sed 's/,$//')
 echo "$PAYLOAD" | jq "
   map(select(.name | IN(${NAME_FILTER})))
@@ -398,7 +399,7 @@ The replica's behavior mirrors `release.yml`:
 
 - Define the required status checks (branch protection enforces; Step 2 does a presence+state sanity check against those names but does not re-implement the gate)
 - Re-verify per-hook pre-commit state (local hooks already ran at commit-time)
-- Auto-merge without explicit user confirmation (never, even for trivial PRs)
+- Merge without the user's confirmation, even a trivial PR, unless the repository's own rules waive it (Step 5)
 - Force-push / amend published commits / rewrite history
 - Review the code (the branch had its local review before the push, and CodeRabbit reviewed the pull request)
 

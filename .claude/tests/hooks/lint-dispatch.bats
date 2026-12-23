@@ -258,7 +258,7 @@ _expect_clean_passthrough() {
 		return 1
 	}
 	# ...and the lint log records skip (linter broken), never fail.
-	grep -q '"linter":"shellcheck","status":"skip"' "$ROOT/.claude/logs/lint-run.jsonl" || {
+	[ "$(jq -r 'select(.linter == "shellcheck").status' "$ROOT/.claude/logs/lint-run.jsonl")" = skip ] || {
 		echo "log: $(cat "$ROOT/.claude/logs/lint-run.jsonl" 2>/dev/null)"
 		return 1
 	}

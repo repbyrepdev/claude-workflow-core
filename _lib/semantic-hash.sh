@@ -11,6 +11,10 @@ set -u
 # changing edits produce different normalized output → different hash →
 # re-run required (safe).
 #
+# A hook's header lines (_lib/event-frontmatter.sh) are comments to shfmt, and
+# still code: they say when the hook runs, for how long, and whether its failure
+# refuses the call. So they count (#2720).
+#
 # Fallbacks: if shfmt is unavailable OR rejects the input (e.g. yaml,
 # non-shell file), fall back to byte-exact hash so the gate degrades to
 # pre-v4.30.B behavior rather than skipping the check entirely.
@@ -51,11 +55,15 @@ compute_semantic_hash() {
 		esac
 	fi
 	if [ "$is_shell" = "1" ] && command -v shfmt >/dev/null 2>&1; then
-		local normalized
+		local normalized header
 		# CR PR #803 r2 MINOR: empty normalized output is still a valid
 		# semantic hash (whitespace-only file → minified empty → hash of
 		# empty string). Don't fall through to byte-exact in that case.
 		if normalized=$(shfmt -mn <"$path" 2>/dev/null); then
+			if header=$(head -n 30 "$path" |
+				grep -E '^# (event|matcher|auto-register|enforcement|timeout|on-failure):'); then
+				normalized=$header$'\n'$normalized
+			fi
 			printf '%s' "$normalized" | _compute_hash_from_stdin
 			return $?
 		fi

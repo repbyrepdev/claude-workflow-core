@@ -100,9 +100,26 @@ is() { # <program> [option…]
 	pin shfmt '[-d]'
 	tool shfmt
 	is "$STORE/repo-shfmt/py_env-python3.9/bin/shfmt"
-	pin shfmt '[--write, --list, --diff, -l, -i, "2"]'
+	pin shfmt '[--write, --list=0, --diff, -l, -w=true, -i, "2"]'
 	tool shfmt
 	is "$STORE/repo-shfmt/py_env-python3.9/bin/shfmt" -i 2
+}
+
+@test "a repository cannot name a program for actionlint to run" {
+	pin actionlint '[-shellcheck, ./mine.sh, --shellcheck=./mine.sh, -pyflakes, ./mine.sh, -config-file, mine.yml]'
+	installed actionlint
+	tool actionlint
+	is "$STORE/repo-actionlint/py_env-python3.9/bin/actionlint"
+	# Nor can the repository of the hook.
+	pin actionlint
+	printf '%s\n' '- id: actionlint' '  args: [-pyflakes=./mine.sh]' >"$STORE/repo-actionlint/.pre-commit-hooks.yaml"
+	tool actionlint
+	is "$STORE/repo-actionlint/py_env-python3.9/bin/actionlint"
+	# What to leave out is its to say. The word after -ignore is a pattern,
+	# whatever it looks like.
+	pin actionlint '[-ignore, "-shellcheck=x", -shellcheck, ./mine.sh, "--ignore=a b", -oneline, -shellcheck=, --pyflakes=]'
+	tool actionlint
+	is "$STORE/repo-actionlint/py_env-python3.9/bin/actionlint" -ignore -shellcheck=x "--ignore=a b" -shellcheck= --pyflakes=
 }
 
 @test "of two environments the last installed counts, and only one that has the program" {

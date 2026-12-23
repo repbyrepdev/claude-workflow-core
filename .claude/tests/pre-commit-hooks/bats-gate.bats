@@ -244,13 +244,15 @@ echo hi'
 # The rule itself is in _lib/test-pass.sh, and tested with it.
 
 # hooks/thing.sh with the suites thing.bats and other.bats, and a runner that
-# notes how it was called and does what is in $WORK/runner.
+# notes how it was called and does what is in $WORK/runner. Like the real one it
+# takes one suite, and no word more.
 _stage_two_suites() {
 	_stage hooks/thing.sh '#!/bin/bash
 echo hi'
 	_stage .claude/tests/hooks/thing.bats '# covers: hooks/none.sh hooks/thing.sh'
 	_stage .claude/tests/hooks/other.bats '# covers: hooks/thing.sh'
-	printf '%s\n' '#!/bin/bash' 'echo "$*" >>called' '. ./runner' >"$WORK/scripts/test.sh"
+	printf '%s\n' '#!/bin/bash' '[ "$#" -eq 1 ] || [ "$1 $#" = "--shell 3" ] || exit 64' \
+		'echo "$*" >>called' '. ./runner' >"$WORK/scripts/test.sh"
 	chmod +x "$WORK/scripts/test.sh"
 	: >"$WORK/runner"
 }
@@ -302,6 +304,28 @@ _run_gate_and_log() {
 	[ "$(cat "$WORK/called")" = "--shell /bin/bash .claude/tests/hooks/thing.bats" ]
 }
 
+@test "#2720: the gate's own run is one that the real runner takes, and its pass counts" {
+	local suite major
+	_stage_two_suites
+	# As a repository that only calls the plugin's runner has it.
+	printf '%s\n' '#!/bin/bash' "TEST_REPO_ROOT=\$PWD exec '$REPO_ROOT/scripts/test.sh' \"\$@\"" >"$WORK/scripts/test.sh"
+	for suite in thing other; do
+		_stage ".claude/tests/hooks/$suite.bats" $'# covers: hooks/thing.sh\n@test "fine" { true; }'
+	done
+	unset BATS_LOG
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 0 ]
+	assert_output_contains "running scripts/test.sh .claude/tests/hooks/other.bats"
+	# The bash of this run: 3.2 has to be named, a modern one must not be.
+	major=$(bash -c 'echo "${BASH_VERSINFO[0]}"')
+	rm "$WORK/.claude/logs/bats-run.jsonl"
+	_ran thing 2 fail "$major"
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 0 ]
+	[ "$(jq -rs 'map("\(.file) \(.status) \(.shell_major)") | last' "$WORK/.claude/logs/bats-run.jsonl")" = \
+		".claude/tests/hooks/thing.bats pass $major" ]
+}
+
 @test "#2720: a suite that fails, or passes at other content, refuses the commit" {
 	_stage_two_suites
 	echo 'exit 1' >"$WORK/runner"
@@ -311,8 +335,14 @@ _run_gate_and_log() {
 	: >"$WORK/runner"
 	run bash -c "cd '$WORK' && '$GATE'"
 	[ "$status" -eq 1 ]
-	assert_output_contains "there is still no pass at the staged content of hooks/thing.sh"
+	assert_output_contains "bats-gate: .claude/tests/hooks/other.bats passed, and there is still no pass at the staged content of hooks/thing.sh"
 	assert_output_contains "changes that are not staged"
+	# Each suite that ran is named.
+	_ran thing 2 fail 5
+	_ran other 2 fail 5
+	run bash -c "cd '$WORK' && '$GATE'"
+	[ "$status" -eq 1 ]
+	assert_output_contains "bats-gate: .claude/tests/hooks/other.bats .claude/tests/hooks/thing.bats passed, and there is still no pass"
 }
 
 @test "#2720: a script that no suite covers is refused, also when a later line names it" {

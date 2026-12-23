@@ -55,6 +55,15 @@ EOF
 	assert_output_contains "1 target(s) FAILED"
 }
 
+@test "a TEST_REPO_ROOT that is empty, or no folder, is refused and not taken for this repository" {
+	local root
+	for root in "" "$BATS_TEST_TMPDIR/none" "$TEST_REPO_ROOT/scripts/test.sh"; do
+		TEST_REPO_ROOT=$root run "$SCRIPT" --list
+		[ "$status" -eq 2 ] || return 1
+		assert_output_contains "TEST_REPO_ROOT='$root' is not a directory" || return 1
+	done
+}
+
 @test "nothing to run is no failure, and a base that does not exist is one" {
 	run "$SCRIPT"
 	[ "$status" -eq 0 ]

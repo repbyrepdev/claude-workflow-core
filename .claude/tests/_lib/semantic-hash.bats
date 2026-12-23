@@ -35,6 +35,41 @@ plain() {
 	[ "$(compute_semantic_hash hooks/x.sh)" != "$before" ]
 }
 
+@test "the header lines that say how a hook runs are code (#2720)" {
+	local before name names
+	# As many as its parser knows.
+	names=$(grep -oE '"# [a-z-]+:"' "$BATS_TEST_DIRNAME/../../../_lib/event-frontmatter.sh" | sed 's/"# //; s/:"//' | sort -u)
+	[ "$(wc -w <<<"$names")" -eq 6 ]
+	for name in $names; do
+		printf '#!/bin/bash\n# %s: one\necho hi\n' "$name" >hooks/x.sh
+		before=$(compute_semantic_hash hooks/x.sh)
+		printf '#!/bin/bash\n# Some words.\n# %s: one\n\necho  hi\n' "$name" >hooks/x.sh
+		[ "$(compute_semantic_hash hooks/x.sh)" = "$before" ] || return 1
+		printf '#!/bin/bash\n# %s: two\necho hi\n' "$name" >hooks/x.sh
+		[ "$(compute_semantic_hash hooks/x.sh)" != "$before" ] || return 1
+	done
+	# Below the lines that the parser reads it is a comment like any other.
+	printf '#!/bin/bash\necho hi\n' >hooks/x.sh
+	before=$(compute_semantic_hash hooks/x.sh)
+	{
+		printf '#!/bin/bash\necho hi\n'
+		for _ in $(seq 28); do echo '# words'; done
+		echo '# timeout: 5'
+	} >hooks/x.sh
+	[ "$(compute_semantic_hash hooks/x.sh)" = "$before" ]
+	# One line higher it counts.
+	sed '3d' hooks/x.sh >hooks/y.sh
+	[ "$(compute_semantic_hash hooks/y.sh)" != "$before" ]
+}
+
+@test "a script without such lines gets its hash under set -e and pipefail too (#2720)" {
+	run bash -c 'set -euo pipefail; . "$1"; compute_semantic_hash hooks/x.sh; echo done' _ \
+		"$BATS_TEST_DIRNAME/../../../_lib/semantic-hash.sh"
+	[ "$status" -eq 0 ]
+	[ "$output" = "$(compute_semantic_hash hooks/x.sh)
+done" ]
+}
+
 @test "a file has the same hash in the worktree, staged and committed" {
 	local committed staged
 	committed=$(compute_semantic_hash hooks/x.sh)

@@ -60,7 +60,7 @@ The installers read these lines from the first 30 of a hook, and
 | `# auto-register: false` | installed by hand only |
 | `# enforcement: enforce` or `inform` | whether an after-the-fact hook blocks or advises |
 | `# timeout: 120` | seconds it may take, up to 600; 30 without the line |
-| `# on-failure: block` | a crash or a timeout stops the call; without the line the call goes ahead unchecked |
+| `# on-failure: block` | a crash or a timeout stops the call; without the line, or in Claude Code before 2.1.295, the call goes ahead unchecked |
 
 ## From a finished branch to its merge (#2716)
 

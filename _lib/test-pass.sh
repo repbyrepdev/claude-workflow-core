@@ -27,7 +27,7 @@
 # test_pass_not_needed <rev> <path> [<base>]
 #   rc 0 when the script says that it needs no tests: "# bats-required: 0". Or
 #   when its code is the same in the commit <base>, so that only comments or the
-#   layout have changed.
+#   layout have changed. The header lines of a hook are code.
 
 # shellcheck source=semantic-hash.sh
 [ ! -r "${BASH_SOURCE[0]%/*}/semantic-hash.sh" ] || . "${BASH_SOURCE[0]%/*}/semantic-hash.sh"

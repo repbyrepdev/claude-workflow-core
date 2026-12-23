@@ -485,6 +485,12 @@ _skip_var_is() {
 	}
 }
 
+@test "it is there for every Bash call, and refuses the call when it fails (#2720)" {
+	[ "$(. "$BATS_TEST_DIRNAME/../../../_lib/event-frontmatter.sh" && event_frontmatter_parse "$HOOK" | sed -n '1,2p;6p')" = "PreToolUse
+Bash
+block" ]
+}
+
 @test "without _lib/cmd-anchor.sh the gate fails closed — even a quoted mention is refused (T29, #2685)" {
 	# A copy of the hook with no _lib beside it: detection falls back to "a skip
 	# assignment anywhere", which over-refuses but never lets a skip through.

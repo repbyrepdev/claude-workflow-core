@@ -22,6 +22,7 @@ set -euo pipefail
 # whether a script has passed its tests at the content they look at.
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+RUNNER_ROOT=$REPO_ROOT
 # TEST_REPO_ROOT names another repository whose suites to run. A consumer's own
 # scripts/test.sh can run this one that way instead of being a copy of it, and
 # this script's own suite gives it fixture trees. Set but empty is refused: a
@@ -361,22 +362,14 @@ _sha256() {
 	# read side (bats-gate) and write side (this) agree on what counts
 	# as "same content". Falls back to byte-exact when shfmt is missing
 	# or the file isn't recognized as shell.
-	# CR PR #803 r2 MAJOR: use script-level $REPO_ROOT (BASH_SOURCE-
-	# derived at line 21) instead of re-deriving via git rev-parse;
-	# that handles installer/non-repo contexts correctly.
-	local repo_root="$REPO_ROOT"
-	# Probe consumer layout first (.claude/_lib/) then plugin layout (_lib/).
-	# Consumers install the helper under .claude/_lib via bootstrap-repo.sh;
-	# the plugin's own repo keeps it at top-level _lib/. Without this fallback
-	# the plugin can't dogfood semantic-hash on its own files — scripts/test.sh
-	# silently writes byte-hash entries that bats-gate (semantic-hash reader)
-	# can't match.
-	local sem_lib=""
-	if [ -r "$repo_root/.claude/_lib/semantic-hash.sh" ]; then
-		sem_lib="$repo_root/.claude/_lib/semantic-hash.sh"
-	elif [ -r "$repo_root/_lib/semantic-hash.sh" ]; then
-		sem_lib="$repo_root/_lib/semantic-hash.sh"
-	fi
+	# Without the library this would write byte hashes, which the gates cannot
+	# match. The one beside this script comes first (#2720): it is of the same
+	# release as the gates, and a repository that only calls this script has no
+	# other. A copy of this script finds it in .claude/_lib/.
+	local dir sem_lib=""
+	for dir in "$RUNNER_ROOT/_lib" "$REPO_ROOT/.claude/_lib"; do
+		if [ -z "$sem_lib" ] && [ -r "$dir/semantic-hash.sh" ]; then sem_lib="$dir/semantic-hash.sh"; fi
+	done
 	if [ -n "$sem_lib" ]; then
 		# shellcheck disable=SC1090  # path resolved at runtime per repo layout
 		. "$sem_lib"

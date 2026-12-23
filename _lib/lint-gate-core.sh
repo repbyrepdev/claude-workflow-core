@@ -139,6 +139,8 @@ lint_gate_check_files() {
 		[ -z "$linters" ] && continue
 		files="$files$file"$'\n'
 		for lin in $linters; do
+			# Found once, here: each verdict is asked for in a process of its own.
+			lint_tool "$lin" || true
 			if [ "$(lint_log_verdict "$file" "$lin")" != "pass" ]; then
 				open="$open$file"$'\n'
 				break

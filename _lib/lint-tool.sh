@@ -13,8 +13,11 @@
 #
 # puts the command in the array LINT_TOOL: the program, and the options that
 # the commit hook gives it. shfmt's come without those that say what to do with
-# the file (-w, -l, -d): that is for the caller to add. Returns 1 when there is
-# no such tool.
+# the file (-w, -l, -d): that is for the caller to add. Of actionlint's options
+# only those that leave something out are taken: -shellcheck and -pyflakes name
+# a program that it runs, and the lint after an edit reads the configuration of
+# any folder a session works in, before anybody has chosen to run its hooks.
+# Returns 1 when there is no such tool.
 #
 # The program comes from the store in which pre-commit keeps what it installed.
 # A repository that pins no such tool, or whose pin is not installed yet, gets
@@ -57,7 +60,14 @@ _lint_tool_find() { # <name>: the words of the command, one to a line
 	if [ -n "$program" ]; then
 		[ "$own" = true ] ||
 			options=$(NAME=$name yq -r '.[] | select(.id == strenv(NAME)) | .args[]' "$home/.pre-commit-hooks.yaml" 2>/dev/null) || options=""
-		[ "$name" != shfmt ] || options=$(grep -vxE -e '-[wld]|--(write|list|diff)' <<<"$options") || options=""
+		case "$name" in
+		shfmt) options=$(grep -vxE -e '(-[wld]|--(write|list|diff))(=.*)?' <<<"$options") || options="" ;;
+		actionlint) # -ignore, with its value in the same word or the next, and the two switched off
+			options=$(awk 'value { print; value = 0; next }
+				/^--?ignore(=|$)/ { print; value = !/=/ }
+				/^--?(shellcheck|pyflakes)=$/' <<<"$options") || options=""
+			;;
+		esac
 	else
 		program=$(command -v "$name") || return 0
 		options=""

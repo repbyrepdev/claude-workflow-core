@@ -132,10 +132,9 @@ GHM_PATTERN="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}gh[[:space:]]+pr[[:space:]]+merge
 # extract different things and a shared sed would couple unrelated contracts).
 _ws_sq="s#.*(bash|sh|zsh|/bin/bash|/bin/sh|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*'([^']*)'.*#\3#p"
 _ws_dq='s#.*(bash|sh|zsh|/bin/bash|/bin/sh|/bin/zsh)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*"([^"]*)".*#\3#p'
-WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "$_ws_sq" | head -1)
-if [ -z "$WRAPPED_CMD" ]; then
-	WRAPPED_CMD=$(printf '%s' "$CMD" | sed -nE "$_ws_dq" | head -1)
-fi
+# All of them, a line each, and no `| head -1` (#2720): head stopped the sed of a
+# long command, and pipefail made that a crash of the guard.
+WRAPPED_CMD=$(sed -nE "$_ws_sq" <<<"$CMD" && sed -nE "$_ws_dq" <<<"$CMD")
 _ghm_fires=0
 if grep -qE "$GHM_PATTERN" <<<"$CMD"; then
 	_ghm_fires=1

@@ -269,6 +269,56 @@ _fixture() {
 	esac
 }
 
+@test "the first line of each kind counts, for each path on it" {
+	local w
+	w=$(_fixture) || return 1
+	printf '# covers: _lib/some-lib.sh _lib/none.sh\n# covers: hooks/some-hook.sh\n' >"$w/.claude/tests/two-covers.bats"
+	printf '# audits: scripts/*.sh _lib/*.sh\n# audits: hooks/*.sh\n' >"$w/.claude/tests/two-audits.bats"
+	(cd "$w" && git add -A && git commit -q -m suites) || return 1
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = $'.claude/tests/covers-only.bats\n.claude/tests/two-audits.bats\n.claude/tests/two-covers.bats' ]
+	(cd "$w" && git checkout -q -- _lib) || return 1
+	printf 'exit 1\n' >"$w/hooks/some-hook.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/audits-only.bats" ]
+}
+
+@test "a script that was deleted still routes, by a pattern too" {
+	local w
+	w=$(_fixture) || return 1
+	# What the pattern finds on disk is not the deleted one.
+	printf 'exit 0\n' >"$w/hooks/stays.sh"
+	(cd "$w" && git add -A && git commit -q -m stays && git rm -q hooks/some-hook.sh) || return 1
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/audits-only.bats" ]
+}
+
+@test "a suite that cannot be read is named, and the others still route" {
+	local w
+	w=$(_fixture) || return 1
+	ln -s nowhere "$w/.claude/tests/broken.bats"
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD"
+	[ "$status" -eq 0 ]
+	[ "${#lines[@]}" -eq 2 ]
+	[ "${lines[0]}" = "test-touched: WARNING: cannot read .claude/tests/broken.bats — it will not route" ]
+	[ "${lines[1]}" = ".claude/tests/covers-only.bats" ]
+}
+
+@test "without a suite nothing routes, and stdin is left alone" {
+	local w
+	w=$(_fixture) || return 1
+	rm "$w"/.claude/tests/*.bats
+	printf 'exit 1\n' >"$w/_lib/some-lib.sh"
+	run bash -c "cd '$w' && scripts/test-touched.sh --list --base HEAD && cat" <<<"still there"
+	[ "$status" -eq 0 ]
+	[ "$output" = "still there" ]
+}
+
 @test "--help documents every flag the parser accepts" {
 	# --help printed a hardcoded `sed -n '4,30p'` range, which stopped covering
 	# the header the moment a flag was documented in it: --list shipped absent

@@ -107,6 +107,64 @@ teardown() {
 	)
 }
 
+@test "a verdict counts for the version and the options that gave it (#2720)" {
+	local verdict options="-S warning" version
+	cd "$TEST_TMP" || return 1
+	echo 'echo hi' >f.sh
+	# As Homebrew does it: the link stays, and points to another version.
+	mkdir bin
+	for version in 1 2; do
+		mkdir -p "cellar/$version"
+		printf '#!/bin/sh\n' >"cellar/$version/shellcheck"
+		chmod +x "cellar/$version/shellcheck"
+	done
+	ln -s ../cellar/1/shellcheck bin/shellcheck
+	# What lint_tool finds: this program, with the options of the moment.
+	# shellcheck disable=SC2329  # called by the library under test
+	lint_tool() {
+		# shellcheck disable=SC2034,SC2206  # read there; two words
+		LINT_TOOL=("$TEST_TMP/bin/$1" $options)
+	}
+	# shellcheck source=/dev/null
+	source "$LIB"
+	verdict() { verdict=$(lint_log_verdict f.sh shellcheck 2>/dev/null) || true; }
+	lint_log_append f.sh shellcheck pass 0 ""
+	[ "$(jq -r .tool .claude/logs/lint-run.jsonl)" = "$TEST_TMP/bin/shellcheck -S warning (../cellar/1/shellcheck)" ]
+	verdict
+	[ "$verdict" = pass ]
+	ln -sfn ../cellar/2/shellcheck bin/shellcheck
+	verdict
+	[ "$verdict" = unknown ]
+	lint_log_append f.sh shellcheck fail 1 "a new rule"
+	verdict
+	[ "$verdict" = fail ]
+	ln -sfn ../cellar/1/shellcheck bin/shellcheck
+	verdict
+	[ "$verdict" = pass ]
+	options="-S style"
+	verdict
+	[ "$verdict" = unknown ]
+	# Nor does a row from before the field was there.
+	options="-S warning"
+	jq -c 'del(.tool)' .claude/logs/lint-run.jsonl >old.jsonl
+	mv old.jsonl .claude/logs/lint-run.jsonl
+	verdict
+	[ "$verdict" = unknown ]
+}
+
+@test "the library finds the tools by itself, and a verdict names one (#2720)" {
+	cd "$TEST_TMP" || return 1
+	echo 'echo hi' >f.sh
+	mkdir bin
+	printf '#!/bin/sh\n' >bin/shellcheck
+	chmod +x bin/shellcheck
+	PATH="$TEST_TMP/bin:$PATH" REPO_ROOT="$TEST_TMP" run bash -c '. "$1" && lint_log_append f.sh shellcheck pass 0 "" &&
+		lint_log_verdict f.sh shellcheck' _ "$LIB"
+	[ "$status" -eq 0 ]
+	[ "$output" = pass ]
+	[ "$(jq -r .tool .claude/logs/lint-run.jsonl)" = "$TEST_TMP/bin/shellcheck -S warning" ]
+}
+
 @test "multi-linter: verdict selects the right linter (no cross-linter bleed)" {
 	# file + content_hash match but a DIFFERENT linter must not satisfy the
 	# query — guards the .linter clause in the verdict selector.

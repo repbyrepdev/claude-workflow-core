@@ -208,6 +208,11 @@ tests/b.bats	3" ]
 	run test_pass_not_needed "" hooks/new.sh HEAD
 	[ "$status" -ne 0 ]
 	[ "$output" = "" ]
+	# A hook's header is code: it says how the hook runs.
+	printf '#!/bin/bash\n# timeout: 5\necho hi\n' >hooks/x.sh
+	git add hooks/x.sh
+	run test_pass_not_needed "" hooks/x.sh HEAD
+	[ "$status" -ne 0 ]
 	printf '#!/bin/bash\necho bye\n' >hooks/x.sh
 	git add hooks/x.sh
 	run test_pass_not_needed "" hooks/x.sh HEAD
