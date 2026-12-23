@@ -220,7 +220,7 @@ EOF
 }
 
 cmd_start() {
-	local again=0 asked="" base="" files="" since="" unseen="" id="" patch="" prompt="" room=""
+	local again=0 asked="" base="" files="" open="" since="" unseen="" id="" patch="" prompt="" room=""
 	case "${1:-}" in
 	'') ;;
 	--again) again=1 ;;
@@ -245,7 +245,9 @@ cmd_start() {
 	fi
 	if [ "$again" -eq 1 ] || ! has_record; then
 		rm -f "$RECORD" "$DIR/seen.patch"
-	elif [ -n "$(branch_review_open "$RECORD")" ]; then
+	elif ! open=$(branch_review_open "$RECORD"); then
+		die "$RECORD is damaged. Run: $CMD start --again"
+	elif [ -n "$open" ]; then
 		branch_review_check "$REPO" "$BRANCH" "$HEAD_SHA" || true
 		die "settle the open blockers first. The next reviewer then reads the fixes too."
 	fi

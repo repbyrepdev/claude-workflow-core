@@ -201,6 +201,12 @@ repos:
         language: script
         pass_filenames: false
         stages: [pre-commit]
+      - id: unused-scripts
+        name: unused-scripts — every shell script is called, or says who runs it (#2720)
+        entry: pre-commit-hooks/unused-scripts.sh
+        language: script
+        pass_filenames: false
+        stages: [pre-commit]
 # Hooks intentionally OMITTED from this dogfood config:
 #
 #   - dogfood-gate: requires .claude/dogfood-registry.yml + recent-pass

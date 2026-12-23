@@ -584,6 +584,7 @@ YAML
 	# Nothing removed, nothing to say about it.
 	_write_pinned_config v9.10.0
 	run scripts/refresh-from-source.sh --consumer alpha
+	[ "$status" -eq 0 ] || return 1
 	assert_output_contains "(DOWNGRADE: this plugin checkout is older than the pin)"
 }
 
@@ -612,7 +613,7 @@ YAML
 			cp "$TEST_TMP/consumer/.pre-commit-config.yaml" "$TEST_TMP/config.before"
 			run scripts/refresh-from-source.sh --consumer alpha
 			[ "$status" -eq 2 ] || return 1
-			assert_output_contains "lists hooks that v9.9.9 does not have, and pre-commit would run none of the others: first-gone" || return 1
+			assert_output_contains "lists hooks that v9.9.9 does not have. While it lists one, pre-commit runs no hook at all: first-gone" || return 1
 			[ ! -e "$TEST_TMP/consumer/.claude/_lib/file-a.sh" ] || return 1
 			cmp "$TEST_TMP/config.before" "$TEST_TMP/consumer/.pre-commit-config.yaml" || return 1
 		done

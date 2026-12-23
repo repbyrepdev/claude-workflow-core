@@ -7,8 +7,7 @@ set -euo pipefail
 # consume the plugin workflow. The operator still needs to:
 #   - `gh repo create <owner>/<repo>` + push
 #   - Enable GitHub Actions in repo Settings
-#   - Set up branch protection on main (required checks per
-#     .github/required-checks-list.yml)
+#   - Set up branch protection on main (scripts/apply-branch-protection.sh)
 #   - Install pre-commit hooks: `pre-commit install`
 #
 # Files written (SEED set — the full generic runtime is then synced, see below):
@@ -433,8 +432,7 @@ _write .github/pull_request_template.md 644 <<'EOF'
 <!-- What changed and why -->
 
 ## Approach
-<!-- Chosen approach + the strongest rejected alternative (the branch-ready
-     approach-review checkpoint asks for this, #2651) -->
+<!-- Chosen approach + the strongest rejected alternative (#2651) -->
 
 ## Changes
 <!-- Files / modules modified -->
@@ -1966,6 +1964,6 @@ _log "  1. cd $TARGET"
 _log "  2. git init && git add . && git commit -m 'initial: bootstrap from claude-workflow-core'"
 _log "  3. gh repo create <owner>/<repo> --source=. --push"
 _log "  4. Enable GitHub Actions in repo Settings → Actions → General"
-_log "  5. Set up branch protection on main (require checks per .github/required-checks-list.yml)"
+_log "  5. Set up branch protection on main: run the plugin's scripts/apply-branch-protection.sh there (it reads .github/required-checks-list.yml)"
 _log "  6. pre-commit install"
 _log "  7. Run scripts/bootstrap-machine.sh from the plugin if you haven't bootstrapped your machine"

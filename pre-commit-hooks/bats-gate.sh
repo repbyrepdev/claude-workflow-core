@@ -3,8 +3,8 @@ set -euo pipefail
 # v4.23-I (#555): commit-time bats-gate with assertion-weakening detection.
 # Absorbs v4.23-K (#557) scope.
 #
-# LAYER 1 (staged .sh files): refuse commit unless content has been
-# exercised by matching bats within last 1h at current content hash.
+# LAYER 1 (staged .sh files): refuse commit unless the tests of each whose code
+# changes have passed at its staged content (_lib/test-pass.sh).
 #
 # LAYER 2 (staged .bats files): refuse commit on net-negative assertion
 # changes OR new `skip "..."` without a #NNN ref in the skip message.
@@ -37,7 +37,7 @@ fi
 
 # v4.28-W3-C r5 (#676 expansion): every gate appends to the universal
 # acknowledgment sentinel on FAIL so a single `cat hook-output-pending.txt`
-# surfaces all blockers (bats + dogfood + lint + prove-yourself) in one
+# surfaces all blockers (bats + dogfood + lint) in one
 # place instead of per-gate jsonl walks.
 LIB_HOOK_ACK="$(dirname "$0")/../_lib/hook-ack.sh"
 # shellcheck source=../_lib/hook-ack.sh
@@ -56,6 +56,8 @@ LIB_CCS="$(dirname "$0")/../_lib/canonical-consumer-skip.sh"
 _scope_self=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || _scope_self=""
 # shellcheck source=../_lib/bats-scope.sh
 [ -n "$_scope_self" ] && [ -r "$_scope_self/_lib/bats-scope.sh" ] && . "$_scope_self/_lib/bats-scope.sh"
+# shellcheck source=../_lib/test-pass.sh
+[ -n "$_scope_self" ] && [ -r "$_scope_self/_lib/test-pass.sh" ] && . "$_scope_self/_lib/test-pass.sh"
 # shellcheck source=../_lib/bats-scope.sh
 [ -n "$_scope_self" ] && [ -r "$_scope_self/.claude/_lib/bats-scope.sh" ] &&
 	! [ "$(type -t bats_in_scope 2>/dev/null)" = "function" ] && . "$_scope_self/.claude/_lib/bats-scope.sh"
@@ -72,6 +74,10 @@ _scope_self=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || _scope_self=""
 # function means only the sourced library can satisfy it.
 if ! [ "$(type -t bats_in_scope 2>/dev/null)" = "function" ]; then
 	echo "bats-gate: ERROR: _lib/bats-scope.sh did not load — refusing to run with an unknown scope (an empty scope would pass every commit silently). Fix the plugin install." >&2
+	exit 2
+fi
+if ! [ "$(type -t test_pass_check 2>/dev/null)" = "function" ]; then
+	echo "bats-gate: ERROR: _lib/test-pass.sh did not load, so no test pass can be looked up. Fix the plugin install." >&2
 	exit 2
 fi
 # Empty OR useless. A non-empty list that selects nothing — a typo, which
@@ -98,7 +104,7 @@ _bats_gate_ack() {
 # them GIT_CONFIG_PARAMETERS, which carries `-c` config into each child git,
 # and GIT_CONFIG_COUNT) and answers outside a repository too. A list that
 # cannot be read is a refusal, not a suite run with the commit's env intact.
-_run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
+_run_suite() { # $1 = .bats file, $2 = 3 for bash 3.2; the output and status of scripts/test.sh
 	(
 		if ! _git_env=$(git rev-parse --local-env-vars) || [ -z "$_git_env" ]; then
 			echo "bats-gate: ERROR: \`git rev-parse --local-env-vars\` gave no list — refusing to auto-run $1 with the commit's git environment still exported" >&2
@@ -107,7 +113,8 @@ _run_suite() { # $1 = .bats file; the output and status of scripts/test.sh
 		while IFS= read -r _v; do
 			[ -z "$_v" ] || unset "$_v"
 		done <<<"$_git_env"
-		scripts/test.sh "$1"
+		[ "${2:-}" != 3 ] || set -- --shell /bin/bash "$1"
+		scripts/test.sh "$@"
 	)
 }
 
@@ -137,179 +144,73 @@ FAIL=0
 
 # ---------- LAYER 1: staged .sh gate ----------
 
+# The suite whose `# covers:` header names the script $1, as staged. Only the
+# first such line of a file counts.
+_covering_suite() {
+	git grep --cached -zE '^#[[:space:]]*covers:' -- '.claude/tests/*.bats' | tr '\0' '\t' |
+		awk -F'\t' -v sh="$1" '
+			seen[$1]++ { next }
+			{
+				sub(/^#[[:space:]]*covers:/, "", $2)
+				n = split($2, covered, " ")
+				for (i = 1; i <= n; i++) if (covered[i] == sh && suite == "") suite = $1
+			}
+			END { print suite }'
+}
+
+_refuse() { # $1 = reason, one word, $2 = the script, $3 = what is wrong
+	echo "bats-gate: $3" >&2
+	_bats_gate_ack "$1" "$2"
+	FAIL=$((FAIL + 1))
+}
+
 check_sh_gate() {
-	local sh=$1
+	local sh=$1 rc=0 suites="" suite="" major=""
 
 	# v0.34.31 (#2235): canonical .sh in a consumer is validated upstream +
 	# byte-identity-enforced by hash-drift — don't require a local bats pass.
 	if command -v canonical_consumer_skip >/dev/null 2>&1 && canonical_consumer_skip "$sh"; then
 		return 0
 	fi
-
-	# Opt-out: `# bats-required: 0` header. Scan the full file — a long
-	# shebang/license block before the directive would hide it from the
-	# prior `head -5` scan. grep -m1 short-circuits on the first match
-	# so full-file scan has negligible cost on typical scripts.
-	if git show ":$sh" 2>/dev/null | grep -m1 -qE '^#[[:space:]]*bats-required:[[:space:]]*0\b'; then
-		return 0
-	fi
-
-	# (#2642) Scope comes from _lib/bats-scope.sh, not a local copy. The
-	# copy that used to live here listed consumer paths only, so in this
-	# repo it matched `scripts/` and nothing else — 22% of production.
-	#
+	# (#2642) Scope comes from _lib/bats-scope.sh, not a local copy.
 	bats_in_scope "$sh" || return 0
+	! test_pass_not_needed "" "$sh" HEAD || return 0
 
-	# Find a .bats that `# covers:` this script. -print0/NUL-delimited
-	# read so filenames containing newlines don't break the loop.
-	local matching_bats=""
-	while IFS= read -r -d '' b; do
-		hdr=$(git show ":$b" 2>/dev/null | grep -m1 -E '^#[[:space:]]*covers:' | sed -E 's/^#[[:space:]]*covers:[[:space:]]*//' || true)
-		for p in $hdr; do
-			if [ "$p" = "$sh" ]; then
-				matching_bats="$b"
-				break 2
-			fi
-		done
-	done < <(find .claude/tests -name "*.bats" -print0 2>/dev/null)
-
-	if [ -z "$matching_bats" ]; then
-		echo "bats-gate: $sh has no matching .bats (no 'covers: $sh' header)" >&2
-		echo "  Write a bats file or mark this script '# bats-required: 0' with justification" >&2
-		_bats_gate_ack "no-matching-bats" "$sh"
-		FAIL=$((FAIL + 1))
+	suites=$(test_pass_check "$BATS_LOG" "" "$sh") || rc=$?
+	[ "$rc" -ne 0 ] || return 0
+	if [ "$rc" -ne 1 ]; then
+		_refuse "cannot-check" "$sh" "cannot tell whether the tests of $sh have passed (see above)"
 		return
 	fi
-
-	# Compute current content hash from the STAGED blob, not working tree.
-	# v4.30.B #802: semantic hash via shfmt -mn (comment + whitespace
-	# stripped) so comment-only edits don't invalidate recent passes.
-	# Falls back to byte-exact when shfmt is unavailable or rejects input.
-	local hash=""
-	if [ -r "$(dirname "$0")/../_lib/semantic-hash.sh" ]; then
-		# shellcheck source=../_lib/semantic-hash.sh
-		. "$(dirname "$0")/../_lib/semantic-hash.sh"
-		# CR PR #803 r2 MAJOR: capture rc with `|| sem_rc=$?` per
-		# AGENTS.md rule. Bare `hash=$(...)` under set -euo pipefail
-		# exits the script when the function returns non-zero,
-		# bypassing the documented byte-exact fallback below.
-		local sem_rc=0
-		hash=$(compute_semantic_hash_staged "$sh" 2>/dev/null) || sem_rc=$?
-		[ "$sem_rc" -eq 0 ] || hash=""
-	fi
-	if [ -z "$hash" ]; then
-		if command -v sha256sum >/dev/null 2>&1; then
-			hash=$(git show ":$sh" 2>/dev/null | sha256sum | awk '{print $1}')
-		elif command -v shasum >/dev/null 2>&1; then
-			hash=$(git show ":$sh" 2>/dev/null | shasum -a 256 | awk '{print $1}')
-		fi
-	fi
-	[ -n "$hash" ] || {
-		echo "bats-gate: cannot compute hash for $sh (no sha256sum/shasum)" >&2
-		_bats_gate_ack "no-hash-tool" "$sh"
-		FAIL=$((FAIL + 1))
-		return
-	}
-
-	# Look for recent (< 1h) pass log with matching path+hash
-	if [ ! -f "$BATS_LOG" ]; then
-		# v4.30.C #798: auto-run on no-log path too (not just hash-drift).
-		# Same accept/refuse pattern as below.
-		if [ "${BATS_GATE_AUTORUN:-1}" = "1" ]; then
-			echo "bats-gate: $sh edited but no bats log yet — auto-running scripts/test.sh $matching_bats" >&2
-			if _run_suite "$matching_bats" >&2; then
-				echo "bats-gate: auto-run completed for $sh (log seeded)" >&2
-				# CR PR #799 r3 MAJOR: defensively verify the log was
-				# actually written. A stub or partial auto-run can exit 0
-				# without seeding the log; falling through to jq under
-				# set -euo pipefail would terminate the hook on jq's
-				# read-of-missing-file rc, bypassing FAIL+=1 accounting.
-				if [ ! -f "$BATS_LOG" ]; then
-					echo "bats-gate: auto-run completed but did not write $BATS_LOG" >&2
-					_bats_gate_ack "autorun-missing-log" "$sh"
-					FAIL=$((FAIL + 1))
-					return
-				fi
-				# Fall through to the hash-match check below; if scripts/
-				# test.sh seeded a matching entry the next jq query passes.
-			else
-				echo "bats-gate: auto-run FAILED for $matching_bats — fix the failure above + retry" >&2
-				_bats_gate_ack "autorun-failed" "$sh"
-				FAIL=$((FAIL + 1))
-				return
-			fi
-		else
-			echo "bats-gate: $sh edited but .claude/logs/bats-run.jsonl doesn't exist yet" >&2
-			echo "  Run: scripts/test.sh $matching_bats" >&2
-			_bats_gate_ack "no-bats-log" "$sh"
-			FAIL=$((FAIL + 1))
+	# To run: the suites that failed last, or else the one that covers it.
+	if [ -z "$suites" ]; then
+		suites=$(_covering_suite "$sh") || suites=""
+		if [ -z "$suites" ]; then
+			_refuse "no-matching-bats" "$sh" "$sh has no matching .bats (no 'covers: $sh' header)
+  Write a bats file or mark this script '# bats-required: 0' with justification"
 			return
 		fi
 	fi
-
-	local now_s cutoff_s
-	now_s=$(date -u +%s)
-	cutoff_s=$((now_s - 3600))
-
-	# jq filter: entries with matching path+hash, pass, AND ts > cutoff.
-	# NOTE: jq precedence — `|` has LOWER precedence than `and`, so the
-	# parens around `((...)|any(...))` are required. Without them the
-	# filter parses as `(select(A and X)) | any(...)` which tries to
-	# iterate a boolean and crashes with "Cannot iterate over boolean".
-	local found
-	found=$(jq -r --arg p "$sh" --arg h "$hash" --argjson cutoff "$cutoff_s" '
-		select(
-			.status == "pass" and
-			((.tested_files // []) | any(.path == $p and .hash == $h))
-		) |
-		(.ts | fromdateiso8601? // 0) as $ts |
-		select($ts > $cutoff) |
-		.ts
-	' "$BATS_LOG" 2>/dev/null | tail -1)
-
-	if [ -z "$found" ]; then
-		# v4.30.C #798: auto-run the missing test instead of refusing
-		# the commit outright. Operator was about to run this manually
-		# anyway; doing it inside the gate eliminates the round-trip.
-		# Override: BATS_GATE_AUTORUN=0 keeps the old refuse-only path.
-		if [ "${BATS_GATE_AUTORUN:-1}" = "1" ]; then
-			echo "bats-gate: $sh content not verified — auto-running scripts/test.sh $matching_bats" >&2
-			# scripts/test.sh writes to BATS_LOG on success; re-query
-			# the same jq filter to confirm a fresh matching entry now
-			# exists. Surface auto-run stderr if it fails.
-			local autorun_err
-			autorun_err=$(mktemp -t bats-gate-autorun.XXXXXX) || autorun_err=/dev/null
-			if _run_suite "$matching_bats" >&2 2>"$autorun_err"; then
-				# Re-check; auto-run should have added a matching entry.
-				now_s=$(date -u +%s)
-				cutoff_s=$((now_s - 3600))
-				found=$(jq -r --arg p "$sh" --arg h "$hash" --argjson cutoff "$cutoff_s" '
-					select(
-						.status == "pass" and
-						((.tested_files // []) | any(.path == $p and .hash == $h))
-					) |
-					(.ts | fromdateiso8601? // 0) as $ts |
-					select($ts > $cutoff) |
-					.ts
-				' "$BATS_LOG" 2>/dev/null | tail -1)
-				[ "$autorun_err" != /dev/null ] && rm -f "$autorun_err"
-				if [ -n "$found" ]; then
-					echo "bats-gate: auto-run cleared the drift for $sh" >&2
-					return
-				fi
-				echo "bats-gate: auto-run completed but no matching log entry for $sh — check $matching_bats covers it" >&2
-			else
-				[ "$autorun_err" != /dev/null ] && [ -s "$autorun_err" ] && head -c 400 "$autorun_err" >&2
-				[ "$autorun_err" != /dev/null ] && rm -f "$autorun_err"
-				echo "bats-gate: auto-run FAILED for $matching_bats — fix the failure above + retry" >&2
+	# v4.30.C #798: run them here. The operator would do it by hand anyway.
+	# BATS_GATE_AUTORUN=0 only refuses.
+	if [ "${BATS_GATE_AUTORUN:-1}" = "1" ]; then
+		while IFS=$'\t' read -r suite major; do
+			echo "bats-gate: $sh has no test pass at its staged content: running $(test_pass_command "$suite" "$major")" >&2
+			if ! _run_suite "$suite" "$major" </dev/null >&2; then
+				_refuse "autorun-failed" "$sh" "$suite failed. Fix the failure above, and retry"
+				return
 			fi
-		fi
-		echo "bats-gate: $sh content not verified by recent bats pass" >&2
-		echo "  Run: scripts/test.sh $matching_bats" >&2
-		_bats_gate_ack "stale-bats-pass" "$sh"
-		FAIL=$((FAIL + 1))
+		done <<<"$suites"
+		rc=0
+		suites=$(test_pass_check "$BATS_LOG" "" "$sh") || rc=$?
+		[ "$rc" -ne 0 ] || return 0
+		_refuse "stale-bats-pass" "$sh" "$suite passed, and there is still no pass at the staged content of $sh. Has it changes that are not staged?"
 		return
 	fi
+	_refuse "stale-bats-pass" "$sh" "$sh has no test pass at its staged content"
+	while IFS=$'\t' read -r suite major; do
+		echo "  Run: $(test_pass_command "$suite" "$major")" >&2
+	done <<<"$suites"
 }
 
 # ---------- LAYER 2: staged .bats gate ----------
@@ -452,7 +353,7 @@ _merge_counts() {
 		}'
 }
 
-_is_count() { case "$1" in "" | *[!0-9]*) return 1 ;; esac }
+_is_count() { [ -n "$1" ] && [ -z "${1//[0-9]/}" ]; }
 
 check_bats_gate() {
 	local b=$1
@@ -464,7 +365,7 @@ check_bats_gate() {
 	# declare `# bats-gate: fixture-file` in its header. When present,
 	# layer-2 checks are relaxed — we still print a note so the opt-out
 	# is visible in pre-commit output, but we don't refuse.
-	if git show ":$b" 2>/dev/null | head -5 | grep -qE '^#[[:space:]]*bats-gate:[[:space:]]*fixture-file\b'; then
+	if grep -qE '^#[[:space:]]*bats-gate:[[:space:]]*fixture-file\b' < <(git show ":$b" 2>/dev/null | head -5); then
 		echo "bats-gate: $b marked 'fixture-file' — skipping assertion/skip checks" >&2
 		return
 	fi

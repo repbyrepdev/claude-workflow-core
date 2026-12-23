@@ -48,11 +48,11 @@ fi
 # form of the absolute target, OR a path-aware suffix. Other entries
 # (different files OR no file) remain — they require their own Read.
 #
-# #223 (CR major): a sentinel fp that CARRIES directory segments (e.g. the
-# phase2-preread key "skills/ship-pr-cycle/SKILL.md") must match by its FULL
+# #223 (CR major): a sentinel fp that CARRIES directory segments (e.g.
+# "skills/ship-pr-cycle/SKILL.md") must match by its FULL
 # multi-segment suffix, NOT a bare basename. A bare-basename match let Reading
-# ANY unrelated SKILL.md clear the phase2-preread gate (basename collision —
-# SKILL.md is far from unique), bypassing the enforced preread. So: when fp
+# ANY unrelated SKILL.md clear the entry (basename collision —
+# SKILL.md is far from unique). So: when fp
 # contains a `/`, require the absolute target to END WITH `/fp` (or equal it /
 # the repo-relative form). That still clears for BOTH the plugin path
 # (.../skills/ship-pr-cycle/SKILL.md) AND the consumer path

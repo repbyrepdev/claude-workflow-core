@@ -274,3 +274,45 @@ _lg_refused() { # the copy was linted and refused, and not skipped
 	_lg_gate
 	_lg_refused || return 1
 }
+
+# ---- the linters that the commit hooks run (#2720) ----------------------------
+
+# The linters that $ROOT pins, as pre-commit would have installed them: each
+# notes how it was called, and shfmt sees a formatting diff until it writes.
+_pinned_linters() {
+	local name
+	export PRE_COMMIT_HOME="$TEST_TMP/store"
+	mkdir -p "$PRE_COMMIT_HOME/pinned/py_env-python3/bin" || return 1
+	sqlite3 "$PRE_COMMIT_HOME/db.db" 'CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)' \
+		"INSERT INTO repos VALUES ('https://example.com/linters', 'v1', '$PRE_COMMIT_HOME/pinned')" || return 1
+	printf '%s\n' 'repos:' '  - repo: https://example.com/linters' '    rev: v1' '    hooks:' \
+		'      - id: shellcheck' '        args: [-S, info]' '      - id: shfmt' '        args: [-w, -s]' \
+		'      - id: yamllint' '        args: []' '      - id: actionlint' '        args: []' >"$ROOT/.pre-commit-config.yaml"
+	for name in shellcheck shfmt yamllint actionlint; do
+		printf '%s\n' '#!/bin/sh' "echo \"$name \$*\" >>'$TEST_TMP/called'" 'case "$*" in *-d*) echo a-diff ;; esac' \
+			>"$PRE_COMMIT_HOME/pinned/py_env-python3/bin/$name"
+	done
+	chmod +x "$PRE_COMMIT_HOME"/pinned/py_env-python3/bin/*
+}
+
+@test "#2720: the gate lints with the version and the options that the commit hooks use" {
+	ROOT="$TEST_TMP/repo"
+	mkdir -p "$ROOT/.github/workflows"
+	git -C "$ROOT" init -q
+	_pinned_linters
+	# The ones on PATH would refuse each of these files.
+	printf '#!/bin/bash\nset -u\ncd nowhere\n' >"$ROOT/a.sh"
+	printf 'key: [unclosed\n' >"$ROOT/a.yml"
+	printf 'on: push\nnope: 1\n' >"$ROOT/.github/workflows/a.yml"
+	git -C "$ROOT" add -A
+	run bash -c 'cd "$1" && "$2"' _ "$ROOT" "$BATS_TEST_DIRNAME/../../../pre-commit-hooks/lint-gate.sh"
+	# Of the four, only the stand-in for shfmt finds something.
+	[ "$status" -eq 1 ]
+	[ "$(grep -c '✗' <<<"$output")" -eq 1 ]
+	grep -qF '✗ a.sh (shfmt): fail' <<<"$output"
+	sort "$TEST_TMP/called" | diff - <(printf '%s\n' 'actionlint .github/workflows/a.yml' 'shellcheck -S info a.sh' \
+		'shfmt -s -d a.sh' 'yamllint .github/workflows/a.yml' 'yamllint .pre-commit-config.yaml' 'yamllint a.yml')
+	# What to run is the pinned one too.
+	run jq -r 'select(.linter == "shfmt") | .detail' "$ROOT/.claude/logs/lint-run.jsonl"
+	[ "$output" = "formatting diff — run $PRE_COMMIT_HOME/pinned/py_env-python3/bin/shfmt -s -w a.sh" ]
+}

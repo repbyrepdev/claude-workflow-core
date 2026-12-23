@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh _lib/retired-hooks.sh
+# covers: scripts/install-hook-launchers.sh _lib/plugin-cache-resolve.sh _lib/retired-hooks.sh _lib/hook-limits.sh
 # shellcheck disable=SC1090  # $LIB resolves at runtime from $BATS_TEST_DIRNAME; a
 # `source=` directive cannot sit inside a @test brace group (SC1009/SC1072/SC1073).
 #
@@ -908,4 +908,74 @@ _seed_retired_settings() {
 	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$after" ] || return 1
 	_ihl --check
 	[ "$status" -eq 0 ]
+}
+
+# --- the limits a hook's header asks for (#2720) ----------------------------
+
+# Settings with two of our hooks under limits that are not their headers', and a
+# hook of the operator's own.
+_seed_limits() {
+	jq -n --arg d "$PLUGIN_LAUNCHER_DIR" '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [
+		{type: "command", command: ($d + "/skill-bypass-guard.sh"), timeout: 5},
+		{type: "command", command: ($d + "/lint-gate-bash.sh")},
+		{type: "command", command: "/opt/mine/lint-gate-bash.sh", timeout: 5}]}]}}' >"$CLAUDE_SETTINGS_FILE"
+}
+_limits_now() {
+	jq -c '[.hooks.PreToolUse[].hooks[] | [.timeout, .onFailure]]' "$CLAUDE_SETTINGS_FILE"
+}
+
+@test "--migrate gives each registration of ours the limits of its header, once (#2720)" {
+	"$SCRIPT" --generate
+	_seed_limits
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "set the limits of 2 registration(s)" || return 1
+	[ "$(_limits_now)" = '[[30,"block"],[120,null],[5,null]]' ] || return 1
+	local after
+	after=$(cat "$CLAUDE_SETTINGS_FILE")
+	run "$SCRIPT" --migrate
+	[ "$status" -eq 0 ] || return 1
+	assert_output_lacks "set the limits" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$after" ]
+}
+
+@test "--check and --verify name a registration with another limit, and change nothing (#2720)" {
+	"$SCRIPT" --generate
+	_stock_cache_hook
+	_seed_limits
+	local before mode
+	before=$(cat "$CLAUDE_SETTINGS_FILE")
+	for mode in --check --verify; do
+		run "$SCRIPT" "$mode"
+		[ "$status" -eq 1 ] || return 1
+		assert_output_contains "skill-bypass-guard.sh (PreToolUse Bash): has 5 s, should have 30 s, on failure block" || return 1
+		assert_output_contains "lint-gate-bash.sh (PreToolUse Bash): has no limit, should have 120 s" || return 1
+		assert_output_lacks "/opt/mine" || return 1
+	done
+	run "$SCRIPT" --migrate --dry-run
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "has 5 s, should have 30 s" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$before" ] || return 1
+	"$SCRIPT" --migrate
+	run "$SCRIPT" --verify
+	[ "$status" -eq 0 ]
+}
+
+@test "a header whose limit cannot be read stops the installer before it writes (#2720)" {
+	local copy="$TEST_TMP/plugin-copy"
+	mkdir -p "$copy/scripts" "$copy/hooks" || return 1
+	cp -R "${BATS_TEST_DIRNAME}/../../../_lib" "$copy/_lib" || return 1
+	cp "$SCRIPT" "$copy/scripts/" || return 1
+	printf '#!/bin/bash\n# event: PreToolUse\n# timeout: soon\nexit 0\n' >"$copy/hooks/odd.sh"
+	_seed_limits
+	local before
+	before=$(cat "$CLAUDE_SETTINGS_FILE")
+	run bash "$copy/scripts/install-hook-launchers.sh" --generate --migrate
+	[ "$status" -eq 2 ] || {
+		echo "status $status: $output"
+		return 1
+	}
+	assert_output_contains "odd.sh: '# timeout: soon'" || return 1
+	[ "$(cat "$CLAUDE_SETTINGS_FILE")" = "$before" ] || return 1
+	[ ! -e "$PLUGIN_LAUNCHER_DIR/odd.sh" ]
 }

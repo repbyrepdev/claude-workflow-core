@@ -71,6 +71,16 @@ _run() {
 	[[ $output == *"hand-off detected"* ]]
 }
 
+# grep stops reading at its match, and the writer of a pipe then dies of it:
+# under pipefail that read as "no match" (#2720).
+@test "a hand-off at the start of a very long message is found too" {
+	_write_transcript "You need to run npm install.
+$(yes 'and a line that says nothing of the kind' | head -5000)"
+	run _run "$TRANSCRIPT"
+	[ "$status" -eq 0 ]
+	[[ $output == *"hand-off detected"* ]]
+}
+
 @test '"run this command yourself" → hand-off directive' {
 	_write_transcript "Please run this command yourself: sudo systemctl restart x."
 	run _run "$TRANSCRIPT"

@@ -212,8 +212,7 @@ _fixture() {
 	# It was read as `${LIST_ONLY:-0}` with no initialisation, so an exported
 	# LIST_ONLY=1 anywhere upstream turned the runner into a lister: it printed
 	# paths and exited 0 having run nothing, while callers that treat exit 0 as
-	# "scoped tests passed" (scripts/cr/autofix-cycle.sh's post-pull re-test
-	# gate, hooks/phase1-launcher.sh) stayed satisfied. LIST_ONLY is not
+	# "scoped tests passed" stayed satisfied. LIST_ONLY is not
 	# matched by hooks/skip-env-approval-gate.sh's `*_SKIP` pattern either, so
 	# it silently disabled a gate with no operator approval.
 	local w
@@ -354,14 +353,16 @@ _fixture() {
 	# gpgsign/hooksPath overridden: a developer with commit signing or a
 	# global hooksPath configured would otherwise have this fixture commit
 	# fail or run their hooks, neither of which this test is about.
-	(cd "$w" && git init -q &&
-		git -c core.excludesFile=/dev/null add -A &&
-		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
-			-c core.hooksPath=/dev/null -c core.excludesFile=/dev/null \
-			commit -qm fixture) || {
+	if ! (
+		cd "$w" && git init -q &&
+			git -c core.excludesFile=/dev/null add -A &&
+			git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+				-c core.hooksPath=/dev/null -c core.excludesFile=/dev/null \
+				commit -qm fixture
+	); then
 		echo "could not make the coverage fixture a git repo"
 		return 1
-	}
+	fi
 
 	run env TEST_REPO_ROOT="$w" "$REPO_ROOT/scripts/test.sh" --coverage
 	[ "$status" -eq 0 ] || {

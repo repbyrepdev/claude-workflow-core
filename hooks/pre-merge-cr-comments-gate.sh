@@ -2,6 +2,8 @@
 set -euo pipefail
 # event: PreToolUse
 # matcher: Bash
+# timeout: 120
+# on-failure: block
 # v0.8.3 — refuse `gh pr merge` (including --admin + SKILL_WRAPPER=1 paths)
 # while the target PR has unresolved CodeRabbit review threads, stranded
 # outdated threads, walkthrough Pre-merge failures, or outside-diff-range
@@ -24,9 +26,8 @@ set -euo pipefail
 # also closes its thread. scripts/cr/pr-review.sh lists what is open and the
 # command for each.
 #
-# Bypass: PRE_MERGE_CR_GATE_SKIP=1 in command preamble (audit-logged).
-# Use ONLY when CR-CLI sandbox limitations produce verified false-positive
-# findings that have prove-yourself rejection-with-evidence records.
+# Bypass: PRE_MERGE_CR_GATE_SKIP=1 in command preamble (audit-logged), with
+# the owner's approval, when neither can be done.
 
 HOOK_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 LIB_DENY="${HOOK_DIR}/../_lib/hook-deny.sh"

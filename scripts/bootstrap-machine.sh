@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Installs (via Homebrew on macOS):
 #   - gh, jq, yq, pre-commit, shellcheck, shfmt, actionlint
-#   - gitleaks, semgrep (via pip)
-#   - coderabbit CLI (npm), copilot CLI (gh extension)
+#   - gitleaks
+#   - copilot CLI (gh extension)
 #   - openwiki CLI (npm, pinned via OPENWIKI_PIN)
 #
 # Wires:
@@ -105,32 +105,6 @@ for pkg in "${brew_packages[@]}"; do
 		_run brew install "$pkg"
 	fi
 done
-
-# --- Python-installed tools (semgrep) --------------------------------
-if ! command -v semgrep >/dev/null 2>&1; then
-	if ! command -v pip3 >/dev/null 2>&1; then
-		_log "  ⚠ pip3 not available — install Python3 first (brew install python@3.12)"
-		_log "    then re-run, or: pip3 install --user semgrep"
-		exit 2
-	fi
-	_log "installing semgrep via pip3..."
-	_run pip3 install --user semgrep
-else
-	_log "  ✓ semgrep already installed ($(semgrep --version 2>&1 | head -1))"
-fi
-
-# --- CodeRabbit CLI (npm global) -------------------------------------
-if ! command -v coderabbit >/dev/null 2>&1; then
-	if ! command -v npm >/dev/null 2>&1; then
-		_log "  ⚠ npm not available — install Node.js first (brew install node)"
-		_log "    then re-run, or: npm install -g @coderabbit/cli"
-		exit 2
-	fi
-	_log "installing @coderabbit/cli via npm..."
-	_run npm install -g @coderabbit/cli
-else
-	_log "  ✓ coderabbit CLI already installed"
-fi
 
 # --- OpenWiki CLI + in-chat MCP lane (npm global) --------------------
 #
@@ -291,7 +265,7 @@ else
 fi
 
 # --- Copilot CLI (gh extension) --------------------------------------
-if gh extension list 2>/dev/null | grep -q "github/gh-copilot"; then
+if grep -q "github/gh-copilot" < <(gh extension list 2>/dev/null); then
 	_log "  ✓ gh-copilot extension already installed"
 else
 	_log "installing gh-copilot extension..."

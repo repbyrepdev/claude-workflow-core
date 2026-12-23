@@ -29,6 +29,9 @@ set -u
 source "$(dirname "$0")/_otel-silence.sh"
 # shellcheck source=../_lib/lint-log.sh
 source "$(dirname "$0")/../_lib/lint-log.sh"
+# The version and the options that the commit hooks use (#2720).
+# shellcheck source=../_lib/lint-tool.sh
+source "$(dirname "$0")/../_lib/lint-tool.sh"
 # v4.28-W3-C: hook-ack helper for the universal acknowledgment sentinel.
 # shellcheck source=../_lib/hook-ack.sh
 [ -f "$(dirname "$0")/../_lib/hook-ack.sh" ] && source "$(dirname "$0")/../_lib/hook-ack.sh"
@@ -93,8 +96,8 @@ _lint_report() {
 # must run BEFORE the generic yaml branch.
 case "$FILE" in
 *.github/workflows/*.yml | *.github/workflows/*.yaml)
-	if command -v actionlint >/dev/null 2>&1 && [ -f "$FILE" ]; then
-		if RESULT=$(actionlint "$FILE" 2>&1); then
+	if [ -f "$FILE" ] && lint_tool actionlint; then
+		if RESULT=$("${LINT_TOOL[@]}" "$FILE" 2>&1); then
 			lint_log_append "$FILE" "actionlint" "pass" 0 ""
 		else
 			issues=$(printf '%s\n' "$RESULT" | grep -cE ':[0-9]+:[0-9]+:' || echo "1")
@@ -109,9 +112,9 @@ case "$FILE" in
 	fi
 	;;
 *.yml | *.yaml)
-	if command -v yamllint >/dev/null 2>&1 && [ -f "$FILE" ]; then
+	if [ -f "$FILE" ] && lint_tool yamllint; then
 		# Config: .yamllint.yaml SSOT at repo root (v4.24-O #601).
-		RESULT=$(yamllint "$FILE" 2>&1)
+		RESULT=$("${LINT_TOOL[@]}" "$FILE" 2>&1)
 		LINT_EXIT=$?
 		if [ "$LINT_EXIT" -eq 0 ]; then
 			lint_log_append "$FILE" "yamllint" "pass" 0 ""
@@ -127,7 +130,7 @@ case "$FILE" in
 *.sh | *.bats)
 	if [ -f "$FILE" ]; then
 		ISSUES=""
-		if command -v shellcheck >/dev/null 2>&1; then
+		if lint_tool shellcheck; then
 			# v0.8.1 (#55): capture rc + output separately so we can
 			# distinguish: rc=0 clean / rc!=0-with-findings / rc!=0-CRASH.
 			# Prior `if SC=$(shellcheck ...)` treated a shellcheck CRASH
@@ -135,7 +138,7 @@ case "$FILE" in
 			# as "fail" then grepped for "^In .*line" which matches 0 →
 			# logged as "fail-0-issues" giving operators a sentinel they
 			# can't resolve.
-			SC=$(shellcheck -S warning "$FILE" 2>&1)
+			SC=$("${LINT_TOOL[@]}" "$FILE" 2>&1)
 			sc_rc=$?
 			if [ "$sc_rc" -eq 0 ]; then
 				lint_log_append "$FILE" "shellcheck" "pass" 0 ""
@@ -157,8 +160,8 @@ case "$FILE" in
 				ISSUES="$ISSUES\nShellCheck:\n$SC"
 			fi
 		fi
-		if command -v shfmt >/dev/null 2>&1; then
-			DIFF=$(shfmt -d "$FILE" 2>&1)
+		if lint_tool shfmt; then
+			DIFF=$("${LINT_TOOL[@]}" -d "$FILE" 2>&1)
 			if [ -z "$DIFF" ]; then
 				lint_log_append "$FILE" "shfmt" "pass" 0 ""
 			else
@@ -170,7 +173,7 @@ case "$FILE" in
 				# rewrites whitespace/structure, never logic. The pre-fix
 				# diff goes to stderr so the operator sees what changed
 				# (and can revert if needed via git).
-				if shfmt -w "$FILE" 2>/dev/null; then
+				if "${LINT_TOOL[@]}" -w "$FILE" 2>/dev/null; then
 					echo "lint-dispatch: shfmt auto-fixed formatting in $FILE" >&2
 					echo "  pre-fix diff (for review):" >&2
 					printf '%s\n' "$DIFF" | sed 's/^/    /' >&2

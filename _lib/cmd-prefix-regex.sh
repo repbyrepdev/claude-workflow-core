@@ -1,12 +1,11 @@
 #!/bin/bash
 set -u
+# used-by: consumers' own hooks that look for a command in a Bash call
 # v4.27 (#634 round 3) — SSOT for command-prefix regexes used by hooks
 # that anchor on shell-separator + optional env-assignment prefix +
 # optional interpreter wrapper before matching a target script/binary.
 #
-# Why SSOT: same pattern lived in skill-bypass-guard.sh,
-# phase0.5-before-phase1.sh, phase1-launch-completeness-gate.sh,
-# pr-merge-board-cascade.sh, pr-trigger.sh, and others. CR review #634
+# Why SSOT: the same pattern lived in five hooks and more. CR review #634
 # round 2 found 3 of them still had uppercase-only env names; round 3
 # found the lowercase fix still missed empty-value assignments
 # (`FOO= cmd`) and assignments-after-env (`env FOO= cmd`). Fix-it-once.
@@ -42,7 +41,7 @@ CMD_PREFIX_REGEX="(^|[;&|][[:space:]]*)(${ENV_ASSIGN_FRAGMENT})*((/usr/bin/)?env
 
 # What may end the matched word: a blank, the end, or a shell operator glued
 # to it — `;`, `&`, `|`, and the `)` that closes a subshell (CR on #2702):
-# `(cd <dir> && .claude/hooks/phase1-launcher.sh)` runs the launcher, and a
+# `(cd <dir> && .claude/hooks/x.sh)` runs the hook, and a
 # blank-or-end boundary let it slip by. The same set as _lib/cmd-anchor.sh's
 # CMD_SEGMENT_END_GROUPED, minus `}`, which needs a `;` before it anyway.
 CMD_PREFIX_END='([[:space:];&|)]|$)'
@@ -53,6 +52,6 @@ cmd_prefix_gh() {
 }
 
 cmd_prefix_target() {
-	# $1 = target binary pattern (e.g. "phase1-launcher\\.sh")
+	# $1 = target binary pattern (e.g. "test-touched\\.sh")
 	printf '%s' "${CMD_PREFIX_REGEX}[^[:space:]]*${1}${CMD_PREFIX_END}"
 }

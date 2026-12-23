@@ -461,7 +461,7 @@ _drift_gate_covering_tests() {
 }
 
 # #2525 mirror-test drift gate. Given a consumer path + the list of refreshed
-# mirror shell files (consumer-relative, e.g. .claude/hooks/phase1-scaler.sh),
+# mirror shell files (consumer-relative, e.g. .claude/hooks/lint-dispatch.sh),
 # find the consumer's bats whose `# covers:` header names each one and run
 # them. A red covering test means the cascade updated the hook but its
 # consumer-local test still asserts the OLD contract — fail loud (return 1) so
@@ -657,7 +657,7 @@ _refresh_one_consumer() {
 			if [ "$_loc_rc" -eq 0 ] && [ -n "$pin_gone" ] &&
 				! _pin_rewrite_to "$cfg" "$pin_ln" "$pin_old" "$pin_new" "$_probe" "$pin_gone"; then
 				rm -f "$_probe"
-				echo "refresh-from-source: $cfg lists hooks that $pin_new does not have, and pre-commit would run none of the others: ${pin_gone//$'\n'/, }" >&2
+				echo "refresh-from-source: $cfg lists hooks that $pin_new does not have. While it lists one, pre-commit runs no hook at all: ${pin_gone//$'\n'/, }" >&2
 				echo "  They could not be taken out safely. Remove them by hand (and the plugin's entry, if none is left), then re-run." >&2
 				return 2
 			fi

@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, to make an issue a sub-issue of another
 # v4.21 (#520): link a child issue as a sub-issue of a parent via GraphQL
 # addSubIssue mutation. Verifies the link after creation so silent failures
 # (e.g., GraphQL returning 200 + .errors) surface loudly.
@@ -36,8 +37,8 @@ done
 CHILD="${ARGS[0]}"
 PARENT="${ARGS[1]}"
 
-[[ "$CHILD" =~ ^[0-9]+$ ]] || scm_fail "child must be numeric; got '$CHILD'"
-[[ "$PARENT" =~ ^[0-9]+$ ]] || scm_fail "parent must be numeric; got '$PARENT'"
+[[ $CHILD =~ ^[0-9]+$ ]] || scm_fail "child must be numeric; got '$CHILD'"
+[[ $PARENT =~ ^[0-9]+$ ]] || scm_fail "parent must be numeric; got '$PARENT'"
 [ "$CHILD" != "$PARENT" ] || scm_fail "child and parent must differ"
 
 if [ "$SCM_DRY_RUN" = "1" ]; then

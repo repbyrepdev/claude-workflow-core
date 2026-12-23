@@ -2,8 +2,7 @@
 # covers: _lib/resolve-plugin-pin.sh
 #
 # resolve_plugin_pin reads the claude-workflow-core `rev:` from a consumer's
-# .pre-commit-config.yaml; the ship-pr-cycle wrapper and resolve-orchestrator
-# use it to pick the pinned cache driver. These tests lock the parser
+# .pre-commit-config.yaml. These tests lock the parser
 # invariants its header lists, the rc contract (1 = no pin, 2 = bad input),
 # and the sourcing contract its `# set-u: opt-out` marker claims (#2666):
 # sourcing it leaves the caller's shell options alone.

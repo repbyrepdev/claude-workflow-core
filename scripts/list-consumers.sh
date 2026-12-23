@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: a maintainer, by hand, to see the version each consumer is on
 # event: none
 # auto-register: false
 # v0.18.2 (#141) — operator-facing inventory of plugin consumers.

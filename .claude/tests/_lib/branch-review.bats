@@ -287,6 +287,14 @@ lines() {
 	[ "$status" -ne 0 ]
 }
 
+@test "a list of files that no environment could hold is read all the same (#2720)" {
+	local many
+	many=$(awk 'BEGIN { for (i = 0; i < 20000; i++) printf "a/folder/with/a/rather/long/name/for/a/file/number-%d.sh\n", i }')
+	run branch_review_patch . origin/main HEAD "$many"$'\n'"b.sh"
+	[ "$status" -eq 0 ]
+	[ "$(grep -c '^b\.sh	+echo ' <<<"$output")" -eq 40 ]
+}
+
 @test "a binary file earns no room, since nobody read it" {
 	LC_ALL=C awk 'BEGIN { for (i = 0; i < 2000; i++) printf "\001\002 %d\n", i }' >data.bin
 	branch_review_commit

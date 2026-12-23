@@ -1,5 +1,4 @@
 #!/bin/bash
-# bats-required: 0  # Iteration-loop wrapper for bats — calls scripts/test.sh.
 set -euo pipefail
 # v4.24-O (#601) — scoped bats runner for the iteration loop.
 #
@@ -36,15 +35,16 @@ set -euo pipefail
 # teardown — cross-test coupling is minimal. A theoretical regression via
 # shared fixture gets caught at pre-push full-suite anyway.
 
-REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# TEST_REPO_ROOT names another repository to do this for, as in scripts/test.sh.
+# Its own scripts/test.sh runs the suites.
+REPO_ROOT=${TEST_REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 cd "$REPO_ROOT" || exit 2
 
 BASE="${BASE:-}"
 # Initialised here, NOT read as `${LIST_ONLY:-0}` at the use site: an exported
 # LIST_ONLY=1 anywhere upstream would otherwise turn this runner into a lister
 # that prints paths and exits 0 having run nothing, while callers that treat
-# exit 0 as "scoped tests passed" (scripts/cr/autofix-cycle.sh's post-pull
-# re-test gate, hooks/phase1-launcher.sh) stayed satisfied. A flag is not
+# exit 0 as "scoped tests passed" stayed satisfied. A flag is not
 # ambient state. The suite covering this had to `env -u LIST_ONLY` around every
 # invocation, which was the smell.
 LIST_ONLY=0
@@ -244,7 +244,8 @@ while IFS= read -r target; do
 	[ -z "$target" ] && continue
 	echo "" >&2
 	echo "--- bats: $target ---" >&2
-	if ! scripts/test.sh ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "$target"; then
+	# What reads stdin there must not take the rest of this list.
+	if ! scripts/test.sh ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "$target" </dev/null; then
 		fails=$((fails + 1))
 	fi
 done <<<"$TEST_TARGETS"

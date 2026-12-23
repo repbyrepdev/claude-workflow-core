@@ -1,8 +1,8 @@
 #!/bin/bash
 # set-u: opt-out — sourced library; inherits the caller's set -u/-e options.
-# v0.6.5 (#39) — plugin-cache fallback resolver for phase hooks.
+# v0.6.5 (#39) — plugin-cache fallback resolver for hooks.
 #
-# WHY: Phase hooks (phase0.5-*, phase1-launcher.sh, etc.) reference shared
+# WHY: Hooks reference shared
 # helper scripts via "$REPO_ROOT/.claude/scripts/..." paths. When a consumer
 # repo doesn't ship its own copies of those helpers (e.g. FCP toolkit, which
 # pulls everything from the plugin), the hooks fail-loud with "helper missing"
@@ -65,7 +65,7 @@ resolve_plugin_helper() {
 		# .claude/.source-hashes.json, so a drifting local copy silently
 		# shadows the canonical SSOT and goes uncaught (a stale
 		# .claude/scripts/copilot/try-free.sh once shadowed the fixed canonical
-		# undetected, breaking the copilot prefilter). If a canonical ALSO
+		# undetected). If a canonical ALSO
 		# exists and DIFFERS, warn loudly — but STILL return the local copy to
 		# preserve the intentional-override capability + legacy behavior.
 		# When no canonical exists (e.g. a producer's legitimately-local-only

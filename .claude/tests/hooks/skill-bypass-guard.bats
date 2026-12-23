@@ -240,6 +240,29 @@ _assert_allowed() {
 	_assert_allowed "git push --no-verify"
 }
 
+@test "a marker lets through the command it stands in front of, and no other (#2720)" {
+	local c
+	# In a comment, in quotes or behind the command, nobody is asked about it.
+	for c in "gh pr merge 5 # GH_SKILL_BYPASS_SKIP=1" "gh pr merge 5 # SKILL_WRAPPER=1" \
+		"gh pr merge 5 --subject 'x GH_SKILL_BYPASS_SKIP=1 y'" "gh pr merge 5 --subject 'GH_SKILL_BYPASS_SKIP=1'" \
+		"SKILL_WRAPPER=1 gh issue create --title x && gh pr merge 5" "SKILL_WRAPPER=1 true; git commit -m x" \
+		"SKILL_WRAPPER=1 gh pr view 5 && bash -c 'gh pr merge 5'" "echo SKILL_WRAPPER=1 && bats x.bats" \
+		$'# SKILL_WRAPPER=1\ngit -C "/a b" -c user.name="O\'Neil" commit -m x' \
+		"git push --no-verify origin 'GH_SKILL_BYPASS_SKIP=1'" \
+		"/usr/bin/git push --no-verify origin 'GH_SKILL_BYPASS_SKIP=1'"; do
+		_assert_denied "$c" || return 1
+	done
+	for c in "cd /tmp && SKILL_WRAPPER=1 gh pr create --title 'a; gh pr merge 5'" \
+		"env GH_SKILL_BYPASS_SKIP=1 /usr/bin/git commit -m x" "(SKILL_WRAPPER=1 FOO= bats x.bats)" \
+		"SKILL_WRAPPER=1 gh pr create --title x && gh pr view --json number" \
+		"SKILL_WRAPPER=1 git commit -m x && git log --grep '; git commit'" \
+		$'cat >notes.md <<\'EOF\'\ngh pr merge 5\nSKILL_WRAPPER=1 goes in front.\nEOF'; do
+		_assert_allowed "$c" || return 1
+	done
+	# Text that cannot be read to its end does not say where the marker stands.
+	_assert_denied "SKILL_WRAPPER=1 gh pr merge 5 --body 'open"
+}
+
 @test "a push the lexer cannot read, or no lexer, is refused when it names the option (#2717)" {
 	_assert_denied "git push --no-verify 'origin" || return 1
 	_assert_allowed "git push 'origin" || return 1

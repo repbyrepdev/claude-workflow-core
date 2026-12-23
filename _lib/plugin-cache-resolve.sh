@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -u
 # NB: sourced lib → `set -u` (nounset) ONLY, intentionally NOT `set -euo
-# pipefail`. -e/-o pipefail would mutate the CALLERS' errexit. Matches the
-# sourced-lib convention of _lib/cr-phase2-coverage.sh.
+# pipefail`. -e/-o pipefail would mutate the CALLERS' errexit.
 #
 # v0.34.122 (#2536): SSOT for resolving the plugin cache, and for the
 # VERSION-AGNOSTIC hook-launcher layout that replaces version-pinned absolute

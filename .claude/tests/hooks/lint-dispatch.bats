@@ -306,3 +306,47 @@ _expect_context_shape() { # $1 = payload file, $2 = text the report must hold
 	printf 'on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          nope: ${{ github.event.bogus\n' >"$ROOT/.github/workflows/bad.yml"
 	_expect_context_shape "$ROOT/.github/workflows/bad.yml" "bad.yml:"
 }
+
+# ---- the linters that the commit hooks run (#2720) ------------------------
+
+# The linters that $ROOT pins, as pre-commit would have installed them: each
+# notes how it was called, and shfmt sees a formatting diff until it writes.
+_pinned_linters() {
+	local name
+	export PRE_COMMIT_HOME="$TEST_TMP/store"
+	mkdir -p "$PRE_COMMIT_HOME/pinned/py_env-python3/bin" || return 1
+	sqlite3 "$PRE_COMMIT_HOME/db.db" 'CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)' \
+		"INSERT INTO repos VALUES ('https://example.com/linters', 'v1', '$PRE_COMMIT_HOME/pinned')" || return 1
+	printf '%s\n' 'repos:' '  - repo: https://example.com/linters' '    rev: v1' '    hooks:' \
+		'      - id: shellcheck' '        args: [-S, info]' '      - id: shfmt' '        args: [-w, -s]' \
+		'      - id: yamllint' '        args: []' '      - id: actionlint' '        args: []' >"$ROOT/.pre-commit-config.yaml"
+	for name in shellcheck shfmt yamllint actionlint; do
+		printf '%s\n' '#!/bin/sh' "echo \"$name \$*\" >>'$TEST_TMP/called'" 'case "$*" in *-d*) echo a-diff ;; esac' \
+			>"$PRE_COMMIT_HOME/pinned/py_env-python3/bin/$name"
+	done
+	chmod +x "$PRE_COMMIT_HOME"/pinned/py_env-python3/bin/*
+}
+
+@test "#2720 it lints with the version and the options that the commit hooks use" {
+	_pinned_linters
+	# The ones on PATH would find something in each of these files.
+	printf '#!/bin/bash\nset -u\nif true; then\n        cd nowhere\nfi\n' >"$ROOT/a.sh"
+	printf 'key: [unclosed\n' >"$ROOT/a.yml"
+	mkdir -p "$ROOT/.github/workflows"
+	printf 'on: push\nnope: 1\n' >"$ROOT/.github/workflows/a.yml"
+	local file
+	for file in a.sh a.yml .github/workflows/a.yml; do
+		run bash "$HOOK" <<<"$(_payload "$ROOT/$file")"
+		[ "$status" -eq 0 ] || {
+			echo "$file: exit $status: $output"
+			return 1
+		}
+	done
+	diff "$TEST_TMP/called" - <<-EOF
+		shellcheck -S info $ROOT/a.sh
+		shfmt -s -d $ROOT/a.sh
+		shfmt -s -w $ROOT/a.sh
+		yamllint $ROOT/a.yml
+		actionlint $ROOT/.github/workflows/a.yml
+	EOF
+}

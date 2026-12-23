@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: pre-commit-hooks/event-frontmatter-check.sh
+# covers: pre-commit-hooks/event-frontmatter-check.sh _lib/hook-limits.sh
 #
 # Tests for the event-frontmatter parity gate (#70). Verifies the gate
 # fires on BOTH consumer-layout (`.claude/hooks/*.sh`) AND plugin-source-
@@ -356,4 +356,48 @@ _write_ptu_hook() {
 		echo "a classified PostToolUseFailure hook was refused (rc=$status). output: $output"
 		return 1
 	}
+}
+
+# --- the limits a header asks for (#2720) --------------------------------------
+
+# assert_output_contains / assert_output_lacks: .claude/tests/assert.bash
+load ../assert
+
+_hook_with() { # NAME LINE...
+	local name="$1"
+	shift
+	mkdir -p "$TEST_TMP/hooks"
+	{
+		printf '#!/bin/bash\nset -u\n# event: PreToolUse\n# matcher: Bash\n'
+		printf '%s\n' "$@" 'exit 0'
+	} >"$TEST_TMP/hooks/$name.sh"
+	chmod +x "$TEST_TMP/hooks/$name.sh"
+}
+
+@test "limits an installer can set are let through" {
+	_hook_with fine '# timeout: 120' '# on-failure: block'
+	run _run_from_tmp hooks/fine.sh
+	[ "$status" -eq 0 ] || return 1
+	[ -z "$output" ]
+}
+
+@test "a limit no installer can read is refused, and every one of them is named" {
+	_hook_with slow '# timeout: ten'
+	_hook_with odd '# on-failure: warn'
+	_hook_with fine '# timeout: 60'
+	run _run_from_tmp hooks/slow.sh hooks/odd.sh hooks/fine.sh
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "2 staged hook(s) ask for limits that cannot be read" || return 1
+	assert_output_contains "hooks/slow.sh: '# timeout: ten'" || return 1
+	assert_output_contains "hooks/odd.sh: '# on-failure: warn'" || return 1
+	assert_output_lacks "fine.sh"
+}
+
+# The installer reads the header of every hook with an event, so one that is not
+# registered by itself stops it just the same.
+@test "a hook that is not registered by itself has its limits read too" {
+	_hook_with opted '# auto-register: false' '# timeout: ten'
+	run _run_from_tmp hooks/opted.sh
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "hooks/opted.sh: '# timeout: ten'"
 }

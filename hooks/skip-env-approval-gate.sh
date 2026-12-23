@@ -1,19 +1,20 @@
 #!/bin/bash
 set -euo pipefail
-# Fail CLOSED on anything unexpected (#2686): Claude Code blocks a tool call
-# only on exit 2 and runs it after any other failure. An error that set -e
-# turns into an exit, such as a pipe writer killed by SIGPIPE (rc 141) on a
-# command larger than the pipe buffer, would otherwise let the command run.
+# Fail CLOSED on anything unexpected (#2686): without the on-failure header
+# below, Claude Code blocks a tool call only on exit 2 and runs it after any
+# other failure. An error that set -e turns into an exit, such as a pipe writer
+# killed by SIGPIPE (rc 141) on a command larger than the pipe buffer, would
+# then let the command run. The header also covers a hook that is cut off.
 trap 'exit 2' ERR
 # event: PreToolUse
 # matcher: Bash
+# on-failure: block
 # auto-register: true
 # v0.28.0 (#178) — mechanical per-call user-approval gate for ALL
 # `*_SKIP=1`-style workflow bypass env vars.
 #
 # WHY: workflow gates (LINT_GATE_SKIP, TEST_GATE_SKIP, PIPELINE_GATE_SKIP,
-# PHASE1_DIRECTIVE_GUARD_SKIP, MEMORY_DRIFT_GATE_SKIP, HOOK_ACK_CLEAR,
-# SHIP_PR_CYCLE_BYPASS, etc.) exist because they paper over enforcement
+# MEMORY_DRIFT_GATE_SKIP, HOOK_ACK_CLEAR, etc.) exist because they paper over enforcement
 # gaps when the underlying fix is too invasive in-the-moment. The intent
 # is "operator-authorized escape hatch with audit log". In practice
 # Claude-driven sessions slip skips through without the operator

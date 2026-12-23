@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, to see which area labels a change gets
 # v4.21 (#520): compute which area:* labels *would* apply to a file set
 # based on .github/labeler.yml globs. READ-ONLY — prints matching label
 # names to stdout. No PR mutation.
@@ -47,7 +48,7 @@ while [ $# -gt 0 ]; do
 		exit 0
 		;;
 	*)
-		if [ -z "$MODE" ] && [[ "$1" =~ ^[0-9]+$ ]]; then
+		if [ -z "$MODE" ] && [[ $1 =~ ^[0-9]+$ ]]; then
 			MODE="pr"
 			PR="$1"
 			shift

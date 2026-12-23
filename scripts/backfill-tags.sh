@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: a maintainer, by hand, when a merge was left without its tag
 # event: none
 # auto-register: false
 # v0.18.0 (#139) — one-shot tag-backfill for plugin.json versions that

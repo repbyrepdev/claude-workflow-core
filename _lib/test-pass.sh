@@ -1,0 +1,85 @@
+#!/bin/bash
+# set-u: opt-out — sourced library; inherits the caller's set -u/-e options.
+# (#2720) When the tests of a script have passed. The commit gate
+# (pre-commit-hooks/bats-gate.sh) and the push gate
+# (hooks/pre-push-pipeline-gate.sh) both ask here, so that the one does not
+# refuse, or test again, what the other accepts.
+#
+# scripts/test.sh logs a row for each suite it runs. A pass counts when
+#   - the script and the suite have the same content as in that run. A row
+#     without the suite's (an old one, or another runner's) counts without it;
+#   - it is less than a day old: the content says nothing of how far everything
+#     around the script has moved. Or it is from the weekly baseline and less
+#     than a week old, and the suite passed there under bash 3.2 and under a
+#     modern bash. Neither run implies the other (#2645);
+#   - no suite failed in its last run at this content, under any bash. An
+#     earlier pass, or another suite's, does not outweigh that.
+# A suite that is not in the commit counts for nothing.
+#
+# test_pass_check <log> <rev> <path>
+#   Whether the tests of the script <path> have passed at its content in <rev>:
+#   a commit of the current repository, or "" for the index. rc 0 when they
+#   have. rc 1 when not, with a line "<suite><tab><major version of bash>" for
+#   every suite whose last run failed. rc 2 when that cannot be told, with the
+#   reason on stderr.
+# test_pass_command <suite> [<major version of bash>]
+#   The command that runs the suite, for a message.
+# test_pass_not_needed <rev> <path> [<base>]
+#   rc 0 when the script says that it needs no tests: "# bats-required: 0". Or
+#   when its code is the same in the commit <base>, so that only comments or the
+#   layout have changed.
+
+# shellcheck source=semantic-hash.sh
+[ ! -r "${BASH_SOURCE[0]%/*}/semantic-hash.sh" ] || . "${BASH_SOURCE[0]%/*}/semantic-hash.sh"
+
+test_pass_check() {
+	local log="$1" rev="$2" path="$3" hash="" suites="" suite="" own="" current="{}" answer=""
+	# The log holds semantic hashes. Another kind would match none of its rows.
+	if [ "$(type -t compute_semantic_hash_blob)" != "function" ]; then
+		echo "_lib/semantic-hash.sh did not load, so no test pass can be looked up. Fix the plugin install." >&2
+		return 2
+	fi
+	hash=$(compute_semantic_hash_blob "$rev:$path") || return 2
+	[ -e "$log" ] || return 1
+	suites=$(jq -nRr --arg path "$path" --arg hash "$hash" '
+		[inputs | fromjson? | select(type == "object")
+			| select(try (.tested_files | any(.path == $path and .hash == $hash)) catch false)
+			| .file | strings] | unique[]
+	' "$log") || return 2
+	while IFS= read -r suite; do
+		own=$(compute_semantic_hash_blob "$rev:$suite" 2>/dev/null) || continue
+		current=$(jq -c --arg suite "$suite" --arg own "$own" '. + {($suite): $own}' <<<"$current") || return 2
+	done <<<"$suites"
+	answer=$(jq -nRr --arg path "$path" --arg hash "$hash" --argjson current "$current" '
+		[inputs | fromjson? | select(type == "object")
+			| select(try (.tested_files | any(.path == $path and .hash == $hash)) catch false)
+			| select(.file | strings | $current[.])
+			| select(.file_hash == null or .file_hash == $current[.file])
+			| {suite: .file, bash: .shell_major, pass: (.status == "pass"), baseline: (.baseline == true),
+				at: ((.ts | fromdateiso8601?) // 0)}] as $runs
+		# A row that names no version of bash ran under the current one.
+		| [$runs | group_by([.suite, .bash // 5])[] | max_by(.at) | select(.pass | not)] as $failed
+		| [$runs[] | select(.pass)] as $passed
+		| if $failed != [] then $failed[] | "\(.suite)\t\(.bash // 5)"
+		  elif any($passed[]; .at > now - 86400)
+			or any($passed | map(select(.baseline and .at > now - 604800 and (.bash | type) == "number"))
+				| group_by(.suite)[]; any(.[]; .bash < 4) and any(.[]; .bash >= 4))
+		  then "passed" else empty end
+	' "$log") || return 2
+	[ "$answer" != "passed" ] || return 0
+	[ -z "$answer" ] || printf '%s\n' "$answer"
+	return 1
+}
+
+test_pass_command() {
+	echo "scripts/test.sh $([ "${2:-}" != 3 ] || echo "--shell /bin/bash ")$1"
+}
+
+test_pass_not_needed() {
+	local now="" before=""
+	if grep -qE '^#[[:space:]]*bats-required:[[:space:]]*0\b' < <(git show "$1:$2" 2>/dev/null); then
+		return 0
+	fi
+	[ -n "${3:-}" ] && now=$(compute_semantic_hash_blob "$1:$2" 2>/dev/null) &&
+		before=$(compute_semantic_hash_blob "$3:$2" 2>/dev/null) && [ "$now" = "$before" ]
+}

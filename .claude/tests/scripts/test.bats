@@ -11,6 +11,8 @@
 #   - grep rc=1 on empty TAP match → set -o pipefail abort in FAIL summary
 #     (exercised by "FAIL summary path runs end-to-end")
 
+load ../assert
+
 setup() {
 	SCRIPT="${BATS_TEST_DIRNAME}/../../../scripts/test.sh"
 	# TEST_TMP (NOT $TMPDIR — that's the POSIX scratch-dir var consulted
@@ -28,6 +30,7 @@ setup() {
 		echo "FATAL: TEST_TMP='$TEST_TMP' not a directory after mktemp" >&2
 		return 1
 	}
+	export LEFT="$TEST_TMP/left" # what a hanging test leaves its process id in
 	# Unset env that test.sh reads, so parent-shell leakage can't bleed
 	# into fixture runs (a developer or CI runner with BATS_LOG=/some/path
 	# exported would silently redirect our isolated logging).
@@ -107,6 +110,15 @@ teardown() {
 	[[ $output == *"is not a directory"* ]]
 }
 
+@test "TEST_REPO_ROOT is where the suites run and the log goes, and they do not inherit it (#2720)" {
+	mkdir -p "$TEST_TMP/.claude/tests"
+	printf '@test "x" { [ "${TEST_REPO_ROOT-none}" = none ] && [ -d .claude/tests ]; }\n' >"$TEST_TMP/.claude/tests/x.bats"
+	run "$SCRIPT" .claude/tests/x.bats
+	[ "$status" -eq 0 ]
+	assert_output_contains "1 passed"
+	[ "$(jq -r .status "$TEST_TMP/.claude/logs/bats-run.jsonl")" = "pass" ]
+}
+
 @test "--coverage exits 0 with all roots missing (find rc=1 case)" {
 	# #53: find rc=1 on missing starting paths + set -o pipefail aborted
 	# the script. With ALL roots missing, --coverage must still emit
@@ -120,9 +132,7 @@ teardown() {
 
 @test "--coverage exits 0 when only some roots exist (plugin-shape)" {
 	# Plugin repo ships scripts/ + .claude/tests/ but NOT .claude/scripts/
-	# or .claude/hooks/ — exactly the case CR-CLI flagged. Also asserts
-	# the success-branch NOTE so a future bug in the REPO_ROOT swap line
-	# (e.g. typo'd self-assign) is caught.
+	# or .claude/hooks/ — exactly the case CR-CLI flagged.
 	mkdir -p "$TEST_TMP/scripts" "$TEST_TMP/.claude/tests"
 	cat >"$TEST_TMP/scripts/foo.sh" <<-'EOF'
 		#!/bin/bash
@@ -138,7 +148,6 @@ teardown() {
 	_track
 	run "$SCRIPT" --coverage
 	[ "$status" -eq 0 ]
-	[[ $output == *"TEST_REPO_ROOT override active"* ]] || return 1
 	[[ $output == *"Shell scripts in scope: 1"* ]] || return 1
 	[[ $output == *"Bats test files:"*"1"* ]] || return 1
 	[[ $output == *"Coverage: 100%"* ]]
@@ -433,6 +442,126 @@ teardown() {
 		echo "it printed a percentage despite refusing: $output"
 		return 1
 	}
+}
+
+# --- #2720: a test that hangs ----------------------------------------------
+#
+# The limit is 5 seconds here: a busy machine needs a few to start bats.
+
+# $1 = name of a suite under the fixture; its text on stdin.
+_suite() {
+	mkdir -p "$TEST_TMP/.claude/tests"
+	cat >"$TEST_TMP/.claude/tests/$1.bats"
+}
+
+# Has the process whose id is in the file $1 gone? It may take a moment.
+_gone() {
+	local pid
+	pid=$(cat "$1") && [ -n "$pid" ] || return 1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		kill -0 "$pid" 2>/dev/null || return 0
+		sleep 0.5
+	done
+	echo "still running: $(ps -o pid,command -p "$pid")"
+	return 1
+}
+
+@test "#2720: a test that hangs fails at the limit, and the next ones still run" {
+	_suite hangs <<-'EOF'
+		#!/usr/bin/env bats
+		teardown() { [ "$BATS_TEST_NUMBER" != 3 ] || sleep 600; }
+		@test "before" { true; }
+		@test "hangs" { bash -c 'echo "$$" >"$LEFT"; sleep 600; true'; }
+		@test "its teardown hangs" { true; }
+		@test "after" { true; }
+	EOF
+	BATS_LOG="$TEST_TMP/rows.jsonl" TEST_TIME_LIMIT=5 run "$SCRIPT" "$TEST_TMP/.claude/tests/hangs.bats"
+	[ "$status" -eq 1 ]
+	[ "$(grep -A1 'was ended' <<<"${output%%=== Summary*}" | sed 's/^ *//')" = "# the next test was ended after 5s
+not ok 2 hangs
+--
+# the next test was ended after 5s
+not ok 3 its teardown hangs" ]
+	assert_output_contains "Tests:  2 passed, 2 failed"
+	[ "$(jq -r .status "$TEST_TMP/rows.jsonl")" = "fail" ]
+	_gone "$LEFT"
+}
+
+@test "#2720: a suite that hangs outside its tests is ended, and the next one still runs" {
+	_suite a_setup_file <<-'EOF'
+		#!/usr/bin/env bats
+		setup_file() { sleep 600; }
+		@test "never starts" { true; }
+	EOF
+	_suite b_leaves_a_process <<-'EOF'
+		#!/usr/bin/env bats
+		@test "passes" { bash -c 'trap "" TERM; sleep 600' & echo "$!" >"$LEFT"; }
+	EOF
+	_suite c_fine <<-'EOF'
+		#!/usr/bin/env bats
+		@test "fine" { true; }
+	EOF
+	BATS_LOG="$TEST_TMP/rows.jsonl" TEST_TIME_LIMIT=5 run "$SCRIPT" "$TEST_TMP/.claude/tests"
+	[ "$status" -eq 1 ]
+	[ "$(grep -c 'the suite was ended after 5s without output' <<<"${output%%=== Summary*}")" -eq 2 ]
+	assert_output_contains "Files:  3 total, 2 with failures"
+	[ "$(jq -r .status "$TEST_TMP/rows.jsonl" | tr '\n' ' ')" = "error error pass " ]
+	_gone "$LEFT"
+}
+
+@test "#2720: a run that is stopped, or killed, fails and ends its tests too" {
+	_suite hangs <<-'EOF'
+		#!/usr/bin/env bats
+		@test "hangs" { bash -c 'echo "$$" >"$LEFT"; sleep 600; true'; }
+	EOF
+	local sig pid rc
+	for sig in INT TERM KILL; do
+		rm -f "$LEFT"
+		# Its own process group, or it would not get INT.
+		set -m
+		"$SCRIPT" --no-log "$TEST_TMP/.claude/tests/hangs.bats" >/dev/null 2>&1 3>&- &
+		pid=$!
+		set +m
+		for _ in $(seq 60); do
+			[ ! -s "$LEFT" ] || break
+			sleep 0.5
+		done
+		kill "-$sig" "$pid"
+		rc=0
+		wait "$pid" || rc=$?
+		[ "$rc" -gt 128 ]
+		_gone "$LEFT"
+	done
+}
+
+@test "#2720: a limit that is no number of seconds is refused" {
+	_suite fine <<<'@test "fine" { true; }'
+	local limit
+	for limit in 5m 0 -1 1.5 08; do
+		TEST_TIME_LIMIT=$limit run "$SCRIPT" --no-log "$TEST_TMP/.claude/tests/fine.bats"
+		[ "$status" -eq 2 ]
+		assert_output_contains "TEST_TIME_LIMIT is a number of seconds, not '$limit'"
+	done
+}
+
+@test "#2720: a row has the name and the hash of the suite that the gates look for" {
+	local suite=".claude/tests/é.bats" file
+	_suite é <<<'@test "fine" { true; }'
+	cd "$TEST_TMP"
+	export BATS_LOG="$TEST_TMP/rows.jsonl"
+	# Not in git yet: by the name it was given.
+	run "$SCRIPT" "./$suite"
+	[ "$status" -eq 0 ]
+	[ "$(jq -r .file rows.jsonl)" = "./$suite" ]
+	_track
+	. "$BATS_TEST_DIRNAME/../../../_lib/semantic-hash.sh"
+	for file in "$suite" "$TEST_TMP/$suite" "$(pwd -P)/$suite"; do
+		rm rows.jsonl
+		run "$SCRIPT" "$file"
+		[ "$status" -eq 0 ]
+		[ "$(jq -r .file rows.jsonl)" = "$suite" ]
+		[ "$(jq -r .file_hash rows.jsonl)" = "$(compute_semantic_hash_blob ":$suite")" ]
+	done
 }
 
 @test "#2645: each logged row records the bash its tests ran under" {

@@ -102,6 +102,16 @@ contributes no coverage, which is accurate.
 
 First user: `.claude/tests/_lib/event-frontmatter-audit.bats`.
 
+### A script that nothing calls has to go (#2720)
+
+`pre-commit-hooks/unused-scripts.sh` refuses a commit that leaves a shell script
+without a caller. A script that a person runs by hand, or that another
+repository calls, says so in its header:
+
+```bash
+# used-by: a maintainer, by hand, when a merge was left without its tag
+```
+
 ### Assertions must fail on every bash (#2631)
 
 bats reports a failed test through an `ERR` trap. On **bash 3.2** — the 2007
@@ -224,9 +234,9 @@ The weekly baseline proves it by running (#2645 item 4). The scheduler that
 `scripts/install-bats-baseline-scheduler.sh --install` writes runs the whole
 suite twice, through `scripts/test.sh --baseline --shell`: under `/bin/bash`
 (3.2) and under Homebrew's bash. Every row of `.claude/logs/bats-run.jsonl`
-records the bash it ran under (`shell`, `shell_major`), and the push gate's
-7-day baseline arm (`_lib/bats-baseline.sh`) counts a file only when the
-latest bash-3.2 row AND the latest modern-bash row at its content both
-passed: one shell's pass can never mask the other's failure. Bats does not
-run in GitHub Actions (owner decision, #2642), so this local run is the
-backstop.
+records the bash it ran under (`shell`, `shell_major`). The commit gate and
+the push gate accept such a pass for a week, any other for a day
+(`_lib/test-pass.sh`), but only when the suite passed under both at the file's
+content and no later run failed: one shell's pass can never mask the other's
+failure. Bats does not run in GitHub Actions (owner decision, #2642), so this
+local run is the backstop.

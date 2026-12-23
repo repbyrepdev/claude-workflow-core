@@ -2,6 +2,7 @@
 set -u
 # event: PreToolUse
 # matcher: Bash
+# timeout: 120
 # v4.24-O (#601) — PreToolUse Bash gate that refuses git commit / git push /
 # scripts/test.sh / bats invocations while any branch-tracked .sh/.yml/.yaml
 # still has unresolved lint issues at its current content hash.

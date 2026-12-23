@@ -23,7 +23,7 @@ setup() {
 	mkdir -p "$TREE/hooks" "$TREE/_lib" "$TEST_TMP/rb" || return 1
 	local f
 	cp "$REPO_ROOT/hooks/lint-gate-bash.sh" "$TREE/hooks/" || return 1
-	for f in review-base.sh resolve-plugin-helper.sh hook-deny.sh hook-inline-sentinel.sh lint-gate-core.sh lint-log.sh; do
+	for f in review-base.sh resolve-plugin-helper.sh hook-deny.sh hook-inline-sentinel.sh lint-gate-core.sh lint-log.sh lint-tool.sh; do
 		cp "$REPO_ROOT/_lib/$f" "$TREE/_lib/" || return 1
 	done
 }

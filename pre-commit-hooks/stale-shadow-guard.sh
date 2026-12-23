@@ -8,7 +8,7 @@ set -euo pipefail
 # STALE local copy of a helper SILENTLY shadows the SSOT — and these helper
 # paths are NOT tracked in .claude/.source-hashes.json, so hash-drift never
 # catches them. A stale .claude/scripts/copilot/try-free.sh once shadowed the
-# fixed canonical undetected and broke the copilot prefilter.
+# fixed canonical undetected.
 #
 # This gate fires when a repo ships a `.claude/scripts/**` or `.claude/_lib/**`
 # file that DUPLICATES a plugin-canonical helper AND DIFFERS from it (a
@@ -18,7 +18,7 @@ set -euo pipefail
 # `$plugin_root/<rel>` ↔ `$REPO_ROOT/.claude/<rel>` mapping.
 #
 # It does NOT fire when no canonical exists at the repo-root path. That is the
-# producer's legitimately-local case (e.g. `.claude/review-config.yml`, whose
+# producer's legitimately-local case (e.g. `.claude/log-retention.yml`, whose
 # only copy lives under .claude/ with no top-level sibling) — though such files
 # also sit directly under .claude/ and are out of the scripts/**|_lib/** scope
 # anyway. The "canonical must exist" guard is the load-bearing exemption.
@@ -131,7 +131,7 @@ while IFS= read -r -d '' shadow; do
 	canonical="${shadow#.claude/}"
 
 	# No canonical in the INDEX ⇒ legitimately-local file, NOT a shadow (the
-	# producer-local exemption, e.g. .claude/review-config.yml). CR-CLI r3: gate
+	# producer-local exemption, e.g. .claude/log-retention.yml). CR-CLI r3: gate
 	# on the index (git cat-file -e :canonical), NOT the worktree [ -f ] — keeps
 	# it consistent with the staged-blob comparison below, so a canonical staged
 	# but absent from the worktree (add-then-rm) is still compared.

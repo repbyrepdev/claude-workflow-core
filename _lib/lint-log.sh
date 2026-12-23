@@ -10,17 +10,13 @@ set -u
 #    issues: <int>, status: "pass|fail", detail: "<short summary>"}
 #
 # v0.30.G (#194): the hash field is `content_hash`, NOT `sha`. It is a
-# sha256 of FILE CONTENT, not a git commit sha — naming it `sha` conflated
-# it with the commit-sha keys in review-log/*.jsonl + auto-triage.jsonl and
-# invited a meaningless cross-log join. Renaming makes the distinction
-# explicit. (One-time effect: pre-rename entries keyed on `sha` read as
-# `unknown` → those files re-lint once on next commit. Harmless; rotation
-# ages the old entries out.)
+# sha256 of FILE CONTENT, not a git commit sha, which other logs keep
+# under `sha`.
 #
 # Consumers:
-#   - .claude/hooks/lint-shell.sh + lint-yaml.sh + lint-actions.sh (writers)
-#   - .claude/pre-commit-hooks/lint-gate.sh (reader — blocks commit)
-#   - .claude/hooks/lint-gate-bash.sh (reader — PreToolUse Bash gate)
+#   - hooks/lint-dispatch.sh (writer, after each edit)
+#   - _lib/lint-gate-core.sh (reader, and writer for a file without an entry):
+#     pre-commit-hooks/lint-gate.sh and hooks/lint-gate-bash.sh
 #
 # Nothing here is lint-specific beyond the `linter` field; adding new
 # linters is just another write-site + another matcher in the gate.

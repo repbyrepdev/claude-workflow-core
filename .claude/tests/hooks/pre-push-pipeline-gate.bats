@@ -125,9 +125,9 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 }
 
 @test "a pass is found in the log that scripts/test.sh writes" {
-	script_change
-	mkdir -p _lib
+	mkdir -p _lib .claude/tests
 	cp "$BATS_TEST_DIRNAME/../../../_lib/semantic-hash.sh" _lib/
+	echo _lib/ >>.git/info/exclude
 	cat >.claude/tests/x.bats <<-'EOF'
 		#!/usr/bin/env bats
 		# covers: hooks/x.sh
@@ -135,9 +135,16 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 			bash hooks/x.sh
 		}
 	EOF
-	TEST_REPO_ROOT="$PWD" bash "$BATS_TEST_DIRNAME/../../../scripts/test.sh" .claude/tests/x.bats
+	script_change
+	TEST_REPO_ROOT="$PWD" bash "$BATS_TEST_DIRNAME/../../../scripts/test.sh" "$PWD/.claude/tests/x.bats"
 	gate
 	[ "$status" -eq 0 ]
+	# That was a pass of the suite as it was then.
+	echo '@test "it does more" { false; }' >>.claude/tests/x.bats
+	branch_review_commit
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  hooks/x.sh"
 }
 
 @test "a pass at the pushed content counts for a day" {
@@ -169,7 +176,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	tested hooks/x.sh 300 fail
 	gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "  hooks/x.sh; failed last: scripts/test.sh --shell bash .claude/tests/x.bats"
+	assert_output_contains "  hooks/x.sh; failed last: scripts/test.sh .claude/tests/x.bats (bash 5)"
 	# Another suite's pass does not make up for it.
 	tested hooks/x.sh 200 pass y
 	gate
@@ -200,7 +207,7 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	tested hooks/x.sh 80 pass x 5
 	gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "failed last: scripts/test.sh --shell bash .claude/tests/x.bats (bash 4)"
+	assert_output_contains "failed last: scripts/test.sh .claude/tests/x.bats (bash 4)"
 }
 
 @test "the failure of a suite that is gone does not count, and is no pass" {
@@ -242,14 +249,15 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	[ "$status" -eq 0 ]
 }
 
-@test "a deleted script, and one that says it needs no tests, are not asked for" {
+@test "a deleted script, one whose code is the same, and one that says it needs no tests, are not asked for" {
 	mkdir -p hooks
 	echo 'echo old' >hooks/old.sh
+	echo 'echo same' >hooks/same.sh
 	branch_review_commit
 	git push -q origin HEAD:main
 	git fetch -q origin
 	git rm -q hooks/old.sh
-	mkdir -p hooks # git rm took the empty directory along
+	printf '# a comment\necho same\n' >hooks/same.sh
 	printf '#!/bin/bash\n# bats-required: 0  # a wrapper\necho hi\n' >hooks/x.sh
 	branch_review_commit
 	branch_review_reviewed
@@ -337,7 +345,7 @@ install_copy() {
 	REAL="$BATS_TEST_TMPDIR/real"
 	mkdir -p "$REAL/hooks" "$REAL/_lib" "$BATS_TEST_TMPDIR/link/deeper"
 	cp "$HOOK" "$REAL/hooks/"
-	cp "$BATS_TEST_DIRNAME"/../../../_lib/{branch-review,review-base,bats-scope,bats-baseline,semantic-hash,pipeline-skip}.sh "$REAL/_lib/"
+	cp "$BATS_TEST_DIRNAME"/../../../_lib/{branch-review,review-base,bats-scope,test-pass,semantic-hash,pipeline-skip}.sh "$REAL/_lib/"
 	GATE="$BATS_TEST_TMPDIR/link/deeper/pre-push"
 }
 
@@ -363,12 +371,13 @@ install_copy() {
 
 @test "a library that is not there refuses the push (#2252)" {
 	install_copy
-	branch_review_reviewed
+	script_change
+	tested hooks/x.sh
 	GATE="$REAL/hooks/pre-push-pipeline-gate.sh"
 	gate
 	[ "$status" -eq 0 ]
 	local lib
-	for lib in bats-scope semantic-hash; do
+	for lib in bats-scope test-pass semantic-hash; do
 		mv "$REAL/_lib/$lib.sh" "$REAL/"
 		gate
 		[ "$status" -eq 1 ]

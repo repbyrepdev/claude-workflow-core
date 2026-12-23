@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# used-by: anyone, by hand, to find board items that lack a field
 # v4.21 (#520): audit all not-Done board items. Reports any that are missing
 # Type, Area, or Priority fields — the triage gaps that silently pile up
 # when ai-triage.yml is disabled or the issue template was bypassed.
@@ -12,6 +13,7 @@ set -euo pipefail
 # Exits 0 always (advisory). The caller decides whether to escalate.
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC2034 # _common.sh reads it
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$SCRIPT_DIR/../../.." && pwd; })
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"

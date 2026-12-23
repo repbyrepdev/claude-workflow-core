@@ -188,7 +188,10 @@ it is what un-deadlocks the converged-but-unrecorded shape by nudging.
 
 ### 5. User confirmation GATE
 
-Present a one-line summary:
+Skip this where the repository's own rules (its CLAUDE.md, or the
+`domain-extension.md` of its `ship-pr-cycle` skill) let you merge by yourself
+once the review and the checks are in. Everywhere else, present a one-line
+summary:
 
 ```
 ✓ all required checks green (per `.github/required-checks-list.yml`) · ✓ no unresolved threads · Ready to merge?

@@ -216,14 +216,12 @@ openwiki_installed_version() {
 }
 
 # EXECUTED directly (not sourced): a one-shot CLI over BOTH probes, so each
-# can be exercised as itself — by an operator debugging a machine, and by
-# prove-yourself retest evidence, which requires a cycle-critical file in
-# COMMAND position rather than only inside a bats fixture. The version probe
-# is the one whose bug got past the whole suite and was caught only by running
-# the real thing, so it needs this surface most.
+# can be exercised as itself, by an operator debugging a machine. The version
+# probe is the one whose bug got past the whole suite and was caught only by
+# running the real thing, so it needs this surface most.
 #
 # A bare first argument still means mcp-state, so the existing lockstep test
-# and the stored retest command keep working. Sourcing callers never get here.
+# keeps working. Sourcing callers never get here.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
 	installed-version) openwiki_installed_version ;;

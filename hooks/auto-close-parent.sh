@@ -53,7 +53,7 @@ REPO=$(gh repo view --json name -q .name) || {
 PARENT_RESP=$(gh api graphql -f query='
 query($owner:String!,$repo:String!,$num:Int!){
   repository(owner:$owner,name:$repo){
-    issue(number:$num){ parent{ number state } }
+    issue(number:$num){ parent{ number state repository{ nameWithOwner } } }
   }
 }' -f owner="$OWNER" -f repo="$REPO" -F num="$NUMBER") || {
 	echo "ERROR: graphql parent lookup for #$NUMBER failed (auth? network?)" >&2
@@ -77,6 +77,18 @@ fi
 if ! [[ $PARENT_NUM =~ ^[0-9]+$ ]]; then
 	echo "ERROR: parent number for #$NUMBER is not numeric: '$PARENT_NUM'" >&2
 	exit 2
+fi
+
+# (#2720) The parent can be an issue of another repository. Its number says
+# nothing here: asking for it would fail, or close whatever has that number.
+PARENT_REPO=$(echo "$PARENT_RESP" | jq -r '.data.repository.issue.parent.repository.nameWithOwner // empty')
+if [ -z "$PARENT_REPO" ]; then
+	echo "ERROR: could not tell which repository parent #$PARENT_NUM is in" >&2
+	exit 2
+fi
+if [ "$PARENT_REPO" != "$OWNER/$REPO" ]; then
+	echo "auto-close-parent: the parent of #$NUMBER is in another repository ($PARENT_REPO#$PARENT_NUM): left alone"
+	exit 0
 fi
 
 # v4.5 Phase 2 round 2 (CR): extract state from the already-fetched
@@ -143,7 +155,7 @@ echo "auto-close-parent: all sub-issues of #$PARENT_NUM are closed — closing p
 # if gh reports it already closed, treat as success (the end-state
 # matches what we wanted). Any other error still exits 2.
 CLOSE_OUT=$(gh issue close "$PARENT_NUM" --comment "All sub-issues closed — auto-closing via .claude/hooks/auto-close-parent.sh (local equivalent of auto-close-parent.yml during Actions cap per #366)." 2>&1) || {
-	if echo "$CLOSE_OUT" | grep -qiE "already closed|is closed"; then
+	if grep -qiE "already closed|is closed" <<<"$CLOSE_OUT"; then
 		echo "auto-close-parent: parent #$PARENT_NUM already closed by concurrent actor — treating as success"
 	else
 		echo "ERROR: gh issue close #$PARENT_NUM failed — NOT running board-sync" >&2

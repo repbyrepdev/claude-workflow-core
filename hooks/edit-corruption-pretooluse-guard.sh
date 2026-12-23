@@ -6,9 +6,8 @@ set -euo pipefail
 # written contains Edit-tool corruption signatures (literal `>>""`).
 #
 # WHY first-line guard, not just pre-commit: PR #660 (2026-04-25) hit
-# this corruption mid-PR. The corrupted bytes landed in
-# `.claude/hooks/phase0.5-copilot-prefilter.sh` via a compound MultiEdit
-# on a heavily-quoted heredoc. Subsequent agent invocations sent the
+# this corruption mid-PR. The corrupted bytes landed in a hook via a
+# compound MultiEdit on a heavily-quoted heredoc. Subsequent agent invocations sent the
 # corrupted file content to the Anthropic API and triggered content
 # filter aborts ("Usage Policy violation"), interrupting the session.
 #
@@ -152,7 +151,7 @@ case "$FILE" in
 esac
 
 # Pattern detection — `>>""` literal.
-if printf '%s' "$CONTENT" | grep -q '>>""'; then
+if grep -q '>>""' <<<"$CONTENT"; then
 	hook_deny "edit-corruption-guard" "content contains '>>\"\"' literal (Edit-tool corruption signature). Refused before bytes reach disk. Pattern triggers Anthropic API content filter on subsequent calls. If intentional (test fixture), set COMMIT_CORRUPT_GUARD_SKIP=1."
 fi
 

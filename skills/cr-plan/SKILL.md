@@ -11,7 +11,7 @@ Drives the issue → plan → epic+subs flow programmatically using CodeRabbit's
 
 ### `trigger <issue-num>`
 
-Apply `plan-me` label + post `@coderabbitai plan` comment on the issue. CR posts a structured plan comment within 5-10 min. Label add is idempotent; comment is skipped when `plan-me` already present (retry-safe — prevents duplicate planner runs). Only `no-plan` exits entirely.
+Apply `plan-me` label + post `@coderabbitai plan` comment on the issue. CR posts a structured plan comment within 5-10 min. Label add is idempotent; comment is skipped when `plan-me` already present (retry-safe — prevents duplicate planner runs). An issue with `no-plan`, and one that has a parent, is refused: a sub-issue's epic is its plan.
 
 ```bash
 .claude/skills/cr-plan/run.sh trigger 712

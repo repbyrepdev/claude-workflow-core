@@ -2,6 +2,7 @@
 set -euo pipefail
 # event: PreToolUse
 # matcher: Bash
+# on-failure: block
 # v4.17.A/B/I #501/#502/#509 — PreToolUse/Bash guard that catches raw
 # gh-CLI invocations for PR/issue/release create + PR merge, redirects
 # Claude to the correct skill instead of letting Claude bypass template
@@ -140,6 +141,22 @@ if [ -f "$_SBG_LIB_LEXER" ]; then
 	# shellcheck source=../_lib/shell-write-targets.sh
 	source "$_SBG_LIB_LEXER"
 fi
+# _sbg_marked <program> <words> <marker>...: does a marker stand in front of the
+# program, in the words of one command as shell_runs prints them? Behind it, a
+# marker is an argument, and nobody was asked about that.
+_sbg_marked() {
+	local prog=$1 rest=$2 word="" marker="" sep=$'\035'
+	shift 2
+	while [ -n "$rest" ]; do
+		word=${rest%%"$sep"*}
+		rest=${rest#*"$sep"}
+		case "$word" in "$prog" | */"$prog") return 1 ;; esac
+		for marker in "$@"; do
+			[ "$word" != "$marker" ] || return 0
+		done
+	done
+	return 1
+}
 _sbg_unseen_push() {
 	local plain="" runs="" run="" sep=$'\035'
 	# Nearly every command ends here, before the lexer. Quotes and backslashes
@@ -159,8 +176,8 @@ _sbg_unseen_push() {
 		return 0
 	fi
 	while IFS= read -r run; do
+		! _sbg_marked git "$run" GH_SKILL_BYPASS_SKIP=1 || continue
 		run=$sep$run
-		case "$run" in *"${sep}GH_SKILL_BYPASS_SKIP=1$sep"*) continue ;; esac
 		case "$run" in *"${sep}push$sep"*) ;; *) continue ;; esac
 		case "$run" in *"${sep}--no-veri$sep"* | *"${sep}--no-verif$sep"* | *"${sep}--no-verify$sep"*) return 0 ;; esac
 		case "$run" in *[Cc][Oo][Rr][Ee].[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh]*) return 0 ;; esac
@@ -184,15 +201,44 @@ fi
 # wrappers so the guard is ready when they ship. Distinct from the
 # emergency GH_SKILL_BYPASS_SKIP path because the intent is "this IS
 # the sanctioned skill flow" rather than "override for a meta-PR".
+#
+# (#2720) In the command's text, a marker counts for the command it stands in
+# front of and for no other. It used to count anywhere, so one in a comment let
+# the command before it through; and the gate that asks the owner about
+# GH_SKILL_BYPASS_SKIP reads no comments, so nobody was asked. The commands
+# without a marker are judged below, a line each. When the text cannot be read,
+# no marker counts.
+_sbg_unmarked() {
+	local prog="" runs="" run="" sep=$'\035'
+	declare -F shell_runs >/dev/null 2>&1 || return 1
+	for prog in gh git bats; do
+		runs=$(printf '%s' "$CMD" | shell_runs "$prog") || return 1
+		while IFS= read -r run; do
+			[ -n "$run" ] || continue
+			! _sbg_marked "$prog" "$run" SKILL_WRAPPER=1 GH_SKILL_BYPASS_SKIP=1 || continue
+			# The quotes are gone: what they held must not split a word or a line.
+			run=${run//[!-A-Za-z0-9_=,.:\/@%+$sep]/.}
+			printf '%s\n' "${run//$sep/ }"
+		done <<<"$runs"
+	done
+}
 bypass_var=""
 if [ "${SKILL_WRAPPER:-0}" = "1" ]; then
 	bypass_var="SKILL_WRAPPER(env)"
 elif [ "${GH_SKILL_BYPASS_SKIP:-0}" = "1" ]; then
 	bypass_var="GH_SKILL_BYPASS_SKIP(env)"
-elif grep -qE '(^|[[:space:]])SKILL_WRAPPER=1([[:space:]]|;|&|$)' <<<"$CMD"; then
-	bypass_var="SKILL_WRAPPER(prefix)"
-elif grep -qE '(^|[[:space:]])GH_SKILL_BYPASS_SKIP=1([[:space:]]|;|&|$)' <<<"$CMD"; then
-	bypass_var="GH_SKILL_BYPASS_SKIP(prefix)"
+else
+	case "$CMD" in
+	*SKILL_WRAPPER=1* | *GH_SKILL_BYPASS_SKIP=1*)
+		if ! unmarked=$(_sbg_unmarked); then
+			echo "skill-bypass-guard: cannot tell which command the marker stands in front of, so it counts for none" >&2
+		elif [ -n "$unmarked" ]; then
+			CMD=$unmarked
+		else
+			bypass_var="a marker in front of each command"
+		fi
+		;;
+	esac
 fi
 if [ -n "$bypass_var" ]; then
 	echo "skill-bypass-guard: ${bypass_var} — bypassing skill guard for: $(printf '%s' "$CMD" | head -c 80)" >&2
@@ -355,7 +401,7 @@ if [ "$bats_matched" = "1" ]; then
 	CMD_PREVIEW=$(printf '%s' "$CMD" | head -c 120)
 	BATS_DIRECTIVE="BLOCKED: raw bats invocation — bypasses bats-run.jsonl content-hash log.
 Command: ${CMD_PREVIEW}...
-Why blocked: bats-gate.sh (pre-commit) reads .claude/logs/bats-run.jsonl to verify touched .sh files have a recent (<1h) hash-verified pass. Raw \`bats <file>\` skips the log entirely → next git commit fails bats-gate.
+Why blocked: bats-gate.sh (pre-commit) reads .claude/logs/bats-run.jsonl to verify that the tests of touched .sh files passed at their content. Raw \`bats <file>\` skips the log entirely → next git commit fails bats-gate.
 
 To proceed (in order of preference):
   1. scripts/test-touched.sh

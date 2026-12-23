@@ -1,10 +1,8 @@
 #!/bin/bash
 # set-u: opt-out — sourced library; inherits the caller's set -u/-e options.
 # v0.7.1 (#23): shared library to resolve the claude-workflow-core plugin pin
-# from a consumer's .pre-commit-config.yaml. Replaces byte-identical awk
-# parsers previously duplicated across:
-#   - .claude/hooks/review-log.sh (FCP shim)
-#   - .claude/skills/ship-pr-cycle/run.sh (FCP wrapper)
+# from a consumer's .pre-commit-config.yaml. It replaced byte-identical awk
+# parsers in two scripts of a consumer.
 #
 # (#2664) It is the ONE reader of that pin. scripts/refresh-from-source.sh
 # (which rewrites it), scripts/hash-drift.sh, hooks/session-start-consumer-
