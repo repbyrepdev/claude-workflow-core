@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: pre-commit-hooks/compose-coderabbit-regen.sh
+# covers: pre-commit-hooks/compose-coderabbit-regen.sh scripts/compose-coderabbit.sh
 #
 # #2402: the composed .coderabbit.yaml is per-repo (NOT hashed, NOT in
 # bootstrap-manifest.yml) and had NO gate — a base/overlay edit committed
@@ -273,7 +273,7 @@ teardown() {
 		--overlay .coderabbit.overlay.yaml --out .coderabbit.yaml >/dev/null 2>&1
 	[ "$(yq -r '.reviews.path_filters[]' .coderabbit.yaml)" = "!.claude/_lib/review-base.sh" ]
 	git add .claude .coderabbit.overlay.yaml .coderabbit.yaml
-	run git -c user.email=t@t -c user.name=t commit -qm "bring x"
+	run git -c core.hooksPath="$TEST_TMP/.git/hooks" -c user.email=t@t -c user.name=t commit -qm "bring x"
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 }
