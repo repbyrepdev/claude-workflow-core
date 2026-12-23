@@ -11,9 +11,10 @@ Run ALL checks and report results. Flag anything needing attention.
 ## 1. Memory Check
 Read the memory index for context from previous sessions:
 ```bash
-MEMORY_INDEX="$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir)/MEMORY.md"
-if [ -f "$MEMORY_INDEX" ]; then
-  cat "$MEMORY_INDEX"
+if ! MEMORY=$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir); then
+  echo "No main checkout here, so no memory folder to look in"
+elif [ -f "$MEMORY/MEMORY.md" ]; then
+  cat "$MEMORY/MEMORY.md"
 else
   echo "No MEMORY.md found for this project"
 fi

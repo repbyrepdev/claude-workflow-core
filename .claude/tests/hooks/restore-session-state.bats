@@ -19,12 +19,14 @@ SH
 }
 
 reminds() {
-	[ "$(bash "$HOOK" </dev/null | jq -r .hookSpecificOutput.additionalContext)" = \
+	run bash "$HOOK" </dev/null
+	[ "$status" -eq 0 ] && [ "$(jq -r .hookSpecificOutput.additionalContext <<<"$output")" = \
 		"📌 The pull request of this branch is #42. Last command of the workflow: git push origin feat/b" ]
 }
 
 silent() {
-	[ -z "$(bash "$HOOK" </dev/null 2>&1)" ]
+	run bash "$HOOK" </dev/null
+	[ "$status" -eq 0 ] && [ -z "$output" ]
 }
 
 @test "the open pull request of this branch, and the last command" {

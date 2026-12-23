@@ -374,7 +374,7 @@ _compose_in_consumer() {
 	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh " ]
 }
 
-@test "#2725: a first config excludes every copy: there is no target to agree with" {
+@test "#2725: a first config leaves what the branch brings readable: the target excludes nothing" {
 	_consumer_repo
 	git checkout -q main
 	git rm -q --cached .coderabbit.yaml
@@ -384,7 +384,16 @@ _compose_in_consumer() {
 	printf 'echo alpha 2\n' >"$TMP/hooks/alpha.sh"
 	cp "$TMP/hooks/alpha.sh" .claude/hooks/
 	_compose_in_consumer
-	[ "$EXCLUDED" = "!.claude/hooks/alpha.sh !.claude/hooks/beta.sh " ]
+	[ "$EXCLUDED" = "!.claude/hooks/beta.sh " ]
+}
+
+@test "#2725: without its library it stops, and writes no config" {
+	mkdir "$TMP/scripts"
+	cp "$SCRIPT" "$TMP/scripts/"
+	run "$TMP/scripts/compose-coderabbit.sh" --base "$BASE" --out "$TMP/out.yaml"
+	[ "$status" -eq 2 ]
+	[[ $output == *"_lib/review-base.sh is missing"* ]] || return 1
+	[ ! -e "$TMP/out.yaml" ]
 }
 
 @test "#2427: canonical _lib → per-file !.claude/_lib exclusions; consumer-overridden _lib stays reviewed" {

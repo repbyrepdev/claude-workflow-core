@@ -201,7 +201,8 @@ if [ "$1 $2" = "pr merge" ]; then
 	exit 0
 fi
 case "$*" in
-*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
+*mergeStateStatus*) printf '%s\n' "$FAKE_STATE" ;;
+"pr checks"*) jq -c .checks <<<"$FAKE_STATE" ;;
 *nameWithOwner*) emit '{"nameWithOwner":"testowner/testrepo"}' ;;
 *"/pulls/"*"/reviews"*) cat "$FAKE_REVIEWS_FILE" ;;
 *"/issues/"*"/comments"*) cat "${FAKE_COMMENTS_FILE:-/dev/null}" ;;

@@ -40,7 +40,8 @@
 # or of the suite itself.
 _TEST_PASS_ROWS='[inputs | fromjson? | select(type == "object")
 	| select((.file == $path and .file_hash == $hash)
-		or (try (.tested_files | any(.path == $path and .hash == $hash)) catch false))]'
+		or ($path | endswith(".bats") | not)
+			and (try (.tested_files | any(.path == $path and .hash == $hash)) catch false))]'
 
 test_pass_check() {
 	local log="$1" rev="$2" path="$3" hash="" names="" name="" own="" current="{}" answer=""

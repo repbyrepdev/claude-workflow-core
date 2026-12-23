@@ -17,9 +17,11 @@ Companion to `claude-md-management` (CLAUDE.md audits) and `validate-meta-freshn
 ## Step 1: Inventory
 
 ```bash
-MEM=$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir)    # this repository's
-ls "$MEM"/*.md | wc -l    # count
+MEM=$(. "${CLAUDE_SKILL_DIR}/../../_lib/main-checkout.sh" && memory_dir) &&    # this repository's
+  ls "$MEM"/*.md | wc -l    # count
 ```
+
+Nothing printed means that there is no main checkout here (no git repository, or a bare one), so nothing tells whose memory is meant: stop and say so.
 
 For each file, extract:
 - Frontmatter `name:` and `description:`

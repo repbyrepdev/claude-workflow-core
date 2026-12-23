@@ -67,10 +67,11 @@ case "\$1 \$2" in
 	case "\$*" in
 	*closingIssuesReferences*) printf '%s' "\${FAKE_CLOSING:-}" ;;
 	*mergeCommit*) printf '%s\n' "$MERGE_SHA" ;;
-	*statusCheckRollup*) printf '%s\n' '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","head":"$MERGE_SHA","checks":[]}' ;;
+	*mergeStateStatus*) printf '%s\n' '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","head":"$MERGE_SHA"}' ;;
 	*) echo "{}" ;;
 	esac
 	;;
+"pr checks") echo '[]' ;;
 "pr merge")
 	git --git-dir="$ORIGIN" update-ref -d "refs/heads/$MERGED"
 	exit 0

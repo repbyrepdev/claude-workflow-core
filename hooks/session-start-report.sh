@@ -171,12 +171,13 @@ fi
 # A scheduled workflow that is off on GitHub runs here instead, through
 # .claude/local-backups/run-workflow.sh, which notes each good run.
 if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
-	late=""
+	late="" unread=""
 	off=$(gh workflow list --all --limit 100 --json path,state \
 		--jq '.[] | select(.state == "disabled_manually").path' 2>/dev/null) ||
 		alert "⚠ GitHub did not answer: the scheduled jobs of this machine are unchecked"
 	while IFS= read -r workflow; do
-		cron=$(yq -r '.on.schedule[0].cron // ""' "$workflow" 2>/dev/null) || cron=""
+		[ -f "$workflow" ] || continue
+		cron=$(yq -r '.on.schedule[0].cron // ""' "$workflow" 2>/dev/null) || unread="$unread, $workflow"
 		[ -n "$cron" ] || continue
 		read -r _ _ day month weekday <<<"$cron"
 		months=${month//[^,]/}
@@ -184,6 +185,7 @@ if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
 		"* * *") days=1 ;;
 		"* * "*) days=7 ;;
 		*" * "*) days=31 ;;
+		*" */"*) days=$((31 * ${month#*/})) ;;
 		*) days=$((372 / (${#months} + 1))) ;; # some months of the year, as in "1,4,7,10"
 		esac
 		name=${workflow##*/}
@@ -195,6 +197,7 @@ if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
 			late="$late, $name ($(date -r "$run" +%F))"
 		fi
 	done <<<"$off"
+	[ -z "$unread" ] || alert "⚠ yq could not read the schedule in: ${unread#, }"
 	[ -z "$late" ] || note "overdue jobs${late//, /: }" \
 		"Scheduled jobs of this machine without a good run in time: ${late#, }. Run one: .claude/local-backups/run-workflow.sh NAME"
 fi
@@ -244,6 +247,8 @@ if [ -d .git ]; then
 		tags=$(comm -3 <(git tag --list 'v*' | sort) <(sed -n 's#.*refs/tags/##p' <<<"$remote" | sort) |
 			tr -d '\t' | paste -sd, -) || tags=""
 		[ -z "$tags" ] || note "tags: $tags" "Tags that only this checkout or only GitHub has: $tags"
+	elif git remote get-url origin >/dev/null 2>&1; then
+		alert "⚠ git got no answer from origin: the tags there are unchecked"
 	fi
 fi
 

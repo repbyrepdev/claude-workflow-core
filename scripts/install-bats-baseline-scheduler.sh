@@ -254,9 +254,10 @@ _install_state() {
 	cron)
 		local out crc=0
 		out=$(crontab -l 2>/dev/null) || crc=$?
+		out=$(_cron_entry <<<"$out")
 		if [ "$crc" -gt 1 ]; then
 			printf 'unknown\n'
-		elif ! grep -qF "$CRON_TAG" <<<"$out"; then
+		elif [ -z "$out" ]; then
 			printf 'absent\n'
 		elif grep -qF -- "$SCHED_CMD" <<<"$out"; then
 			printf 'loaded\n'

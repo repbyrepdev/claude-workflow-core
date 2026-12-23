@@ -71,6 +71,7 @@ SH
 
 @test "resolve-stranded finds and closes the thread" {
 	run bash "$PLUGIN/scripts/cr/resolve-stranded.sh" 7 --count
+	[ "$status" -eq 0 ]
 	[ "$output" = 1 ]
 	run bash "$PLUGIN/scripts/cr/resolve-stranded.sh" 7
 	[ "$status" -eq 0 ]

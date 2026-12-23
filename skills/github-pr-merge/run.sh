@@ -109,16 +109,20 @@ if [ "$AUTO" = "1" ] && [ -n "$TAG" ]; then
 	exit 2
 fi
 
-# Pre-merge state check. GitHub lists two kinds of check: a run (Actions and
-# CodeRabbit) has a name, a status and, once it is done, a conclusion, a commit
-# status has a context and a state. Reading only the second kind made every
-# failed run invisible here (#2725). A check that ran more than once counts by
-# its newest run, and one that has no start time yet is the newest.
-STATE=$(gh pr view "$PR" --json state,mergeable,mergeStateStatus,statusCheckRollup,headRefOid \
-	--jq '{state: .state, mergeable: .mergeable, mergeStateStatus: .mergeStateStatus, head: .headRefOid,
-		checks: [(.statusCheckRollup // []) | group_by([.workflowName, .name, .context])[]
-			| max_by(.startedAt | if . == null or startswith("0001") then "9999" else . end)
-			| {context: (.name // .context), state: (.state // if .status == "COMPLETED" then .conclusion else .status end)}]}')
+# Pre-merge state check. gh's list of the checks has runs (Actions and
+# CodeRabbit) as well as commit statuses, and a check that ran more than once
+# with its newest run for each event. Reading only commit statuses made every
+# failed run invisible here (#2725).
+STATE=$(gh pr view "$PR" --json state,mergeable,mergeStateStatus,headRefOid \
+	--jq '{state, mergeable, mergeStateStatus, head: .headRefOid}')
+checks=$(gh_read pr checks "$PR" --json name,state --jq '[.[] | {context: .name, state}]' 2>&1) || case "$checks" in
+*"no checks reported"*) checks='[]' ;;
+*)
+	echo "error: could not read the checks of PR #$PR: $checks" >&2
+	exit 2
+	;;
+esac
+STATE=$(jq -c --argjson checks "$checks" '. + {$checks}' <<<"$STATE")
 echo "=== Pre-merge state for PR #$PR ==="
 printf '%s\n' "$STATE" | jq .
 

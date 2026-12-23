@@ -16,11 +16,11 @@ setup() {
 
 @test "the main checkout is the same from its folders and from a worktree" {
 	mkdir "my repo.v2/sub" wt/sub
-	[ "$(main_checkout "my repo.v2")" = "$TOP/my repo.v2" ]
-	[ "$(main_checkout "my repo.v2/sub")" = "$TOP/my repo.v2" ]
-	[ "$(main_checkout wt/sub)" = "$TOP/my repo.v2" ]
+	[ "$(main_checkout "my repo.v2" || echo failed)" = "$TOP/my repo.v2" ]
+	[ "$(main_checkout "my repo.v2/sub" || echo failed)" = "$TOP/my repo.v2" ]
+	[ "$(main_checkout wt/sub || echo failed)" = "$TOP/my repo.v2" ]
 	cd wt
-	[ "$(main_checkout)" = "$TOP/my repo.v2" ]
+	[ "$(main_checkout || echo failed)" = "$TOP/my repo.v2" ]
 }
 
 @test "where there is no main checkout, that is said" {
@@ -38,6 +38,6 @@ setup() {
 }
 
 @test "the memory folder is named as Claude Code names it, after the main checkout" {
-	[ "$(HOME=/h memory_dir wt)" = "/h/.claude/projects/$(printf '%s' "$TOP" | tr -c 'A-Za-z0-9' -)-my-repo-v2/memory" ]
-	[ "$(MEMORY_DIR=/elsewhere memory_dir wt)" = /elsewhere ]
+	[ "$(HOME=/h memory_dir wt || echo failed)" = "/h/.claude/projects/$(printf '%s' "$TOP" | tr -c 'A-Za-z0-9' -)-my-repo-v2/memory" ]
+	[ "$(MEMORY_DIR=/elsewhere memory_dir wt || echo failed)" = /elsewhere ]
 }

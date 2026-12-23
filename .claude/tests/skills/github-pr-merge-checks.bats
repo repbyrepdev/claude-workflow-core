@@ -15,8 +15,12 @@ setup() {
 	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
 HEAD=beadbead000011112222333344445555666bead0
 case "$*" in
-*statusCheckRollup*) say "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"mergeStateStatus\": \"CLEAN\",
-	\"headRefOid\": \"$HEAD\", \"statusCheckRollup\": $CHECKS}" ;;
+*mergeStateStatus*) say "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"mergeStateStatus\": \"CLEAN\",
+	\"headRefOid\": \"$HEAD\"}" ;;
+"pr checks"*)
+	[ -z "${NO_CHECKS:-}" ] || fail 1 "$NO_CHECKS"
+	say "$CHECKS"
+	;;
 "repo view"*) say '{"nameWithOwner": "o/r"}' ;;
 *reviewThreads*)
 	[ -z "${NO_THREADS:-}" ] || fail 1 "HTTP 502"
@@ -28,14 +32,8 @@ esac
 SH
 }
 
-# _run <name> <status> <conclusion> [<minute it started> [<workflow>]]
-_run() {
-	jq -nc --arg name "$1" --arg status "$2" --arg conclusion "$3" --arg at "${4:-10}" --arg workflow "${5-Lint}" \
-		'{__typename: "CheckRun", $name, $status, $conclusion, workflowName: $workflow,
-			startedAt: (if $at == "none" then "0001-01-01T00:00:00Z" else "2026-12-23T03:\($at):00Z" end)}'
-}
-_done() { _run "$1" COMPLETED "$2" "${@:3}"; }
-_status() { jq -nc --arg s "$1" '{__typename: "StatusContext", context: "ci/old", state: $s, startedAt: "2026-12-23T03:10:00Z"}'; }
+# _check <name> <state> [<event>]: one of gh's list. CodeRabbit's has no event.
+_check() { jq -nc --arg name "$1" --arg state "$2" --arg event "${3-pull_request}" '{$name, $state, $event}'; }
 
 # _merge <check>...: runs the wrapper against those checks, nobody to ask.
 _merge() {
@@ -53,73 +51,70 @@ _stopped_by() {
 }
 
 @test "a failed Actions run stops the merge" {
-	_merge "$(_done lint SUCCESS)" "$(_done verify FAILURE)"
+	_merge "$(_check lint SUCCESS)" "$(_check verify FAILURE)"
 	_stopped_by "verify (FAILURE)"
 }
 
 @test "it does under APPROVE=1 as well as under --yes" {
-	HOW=--squash APPROVE=1 _merge "$(_done verify FAILURE)"
+	HOW=--squash APPROVE=1 _merge "$(_check verify FAILURE)"
 	_stopped_by "verify (FAILURE)"
 }
 
 @test "a failed CodeRabbit check, which has no workflow, stops the merge" {
-	_merge "$(_done CodeRabbit FAILURE 10 "")"
+	_merge "$(_check CodeRabbit FAILURE "")"
 	_stopped_by "CodeRabbit (FAILURE)"
 }
 
 @test "so does every other way to end without passing" {
 	local how
 	for how in CANCELLED TIMED_OUT ACTION_REQUIRED STARTUP_FAILURE STALE; do
-		_merge "$(_done verify "$how")"
+		_merge "$(_check verify "$how")"
 		_stopped_by "verify ($how)" || return 1
 	done
 }
 
 @test "good, neutral and skipped checks let it through" {
-	_merge "$(_done a SUCCESS)" "$(_done b NEUTRAL)" "$(_done c SKIPPED)" "$(_status SUCCESS)"
+	_merge "$(_check a SUCCESS)" "$(_check b NEUTRAL)" "$(_check c SKIPPED)"
 	_tried
-	[[ $output != *"FAILED check"* ]]
+	[[ $output != *"FAILED check"* ]] || return 1
 }
 
-@test "of several runs of one check the newest counts" {
-	_merge "$(_done lint SUCCESS 20)" "$(_done lint FAILURE 10)"
+@test "a job that failed for one event stops it, although it passed for the other" {
+	_merge "$(_check verify FAILURE)" "$(_check verify SUCCESS push)"
+	_stopped_by "verify (FAILURE)"
+	_merge "$(_check verify SUCCESS)" "$(_check verify FAILURE push)"
+	_stopped_by "verify (FAILURE)"
+}
+
+@test "a pull request without checks is let through" {
+	NO_CHECKS="no checks reported on the 'feat/x' branch" _merge
 	_tried
-	rm "$BATS_TEST_TMPDIR/gh.log"
-	_merge "$(_done lint SUCCESS 10)" "$(_done lint FAILURE 20)"
-	_stopped_by "lint (FAILURE)"
+	[[ $output != *"FAILED check"* ]] || return 1
 }
 
-@test "the same job name in two workflows is two checks" {
-	_merge "$(_done build SUCCESS 20 A)" "$(_done build FAILURE 10 B)"
-	_stopped_by "build (FAILURE)"
-}
-
-@test "a run that waits for its start counts as newer than one that failed" {
-	_merge "$(_done lint FAILURE 10)" "$(_run lint QUEUED "" none)"
-	_tried
-	[[ $output == *"1 check(s) still running"* ]]
-}
-
-@test "a commit status counts too" {
-	_merge "$(_status FAILURE)"
-	_stopped_by "ci/old (FAILURE)"
+@test "no answer about the checks stops it" {
+	NO_CHECKS="HTTP 502" _merge
+	[ "$status" -eq 2 ]
+	[[ $output == *"could not read the checks of PR #7"*"HTTP 502"* ]] || return 1
+	run _tried
+	[ "$status" -ne 0 ]
 }
 
 @test "one that still runs is named and does not stop it" {
-	_merge "$(_run verify IN_PROGRESS "")" "$(_status PENDING)"
+	_merge "$(_check verify IN_PROGRESS)" "$(_check ci/old PENDING)"
 	_tried
 	[[ $output == *"2 check(s) still running"* ]] || return 1
-	[[ $output == *"    - verify"* ]]
+	[[ $output == *"    - verify"* ]] || return 1
 }
 
 @test "--auto is stopped by a failed run too: GitHub waits only for the required ones" {
-	CHECKS=$(jq -sc . <<<"$(_done verify FAILURE)")
+	CHECKS=$(jq -sc . <<<"$(_check verify FAILURE)")
 	run bash "$SCRIPT" --pr 7 --auto --yes </dev/null
 	_stopped_by "verify (FAILURE)"
 }
 
 @test "no answer about the review threads stops it when nobody is asked" {
-	NO_THREADS=1 _merge "$(_done lint SUCCESS)"
+	NO_THREADS=1 _merge "$(_check lint SUCCESS)"
 	[ "$status" -eq 2 ]
 	[[ $output == *"HTTP 502"* ]] || return 1
 	[[ $output == *"Refusing to merge when the stranded-thread check couldn't run"* ]] || return 1

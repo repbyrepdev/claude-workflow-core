@@ -127,6 +127,9 @@ tests/b.bats	3" ]
 
 @test "a suite passes by its own runs, with its scripts as they are now (#2726)" {
 	_ran b 1 pass 5
+	# It covers this suite as well, which is not a run of it.
+	jq -c --arg hash "$(compute_semantic_hash_blob :tests/a.bats)" \
+		'.tested_files += [{path: "tests/a.bats", $hash}]' "$LOG" >both && mv both "$LOG"
 	_check "" tests/a.bats
 	_not_tested
 	_ran a 1 pass 5

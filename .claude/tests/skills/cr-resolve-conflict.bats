@@ -51,6 +51,7 @@ _outcome() { jq -r .outcome .claude/logs/cr-resolve-conflict.jsonl | tail -1; }
 @test "CodeRabbit's commit ends it as resolved" {
 	POLLS=1 run bash "$SCRIPT" --pr 7 --timeout 20
 	[ "$status" -eq 0 ]
+	[ "${lines[2]}" = "cr-resolve-conflict: CR pushed resolution (old -> new) — success (rc=0)" ]
 	[ "$(_outcome)" = resolved ]
 }
 
@@ -58,13 +59,15 @@ _outcome() { jq -r .outcome .claude/logs/cr-resolve-conflict.jsonl | tail -1; }
 	COMMENTS=$(_comment 2999-01-01T00:00:00Z "I was Unable to resolve this conflict.") \
 		run bash "$SCRIPT" --pr 7 --timeout 20
 	[ "$status" -eq 2 ]
+	[ "${lines[2]}" = "cr-resolve-conflict: CR declined (reason='unable to resolve') — falling back to manual (rc=2)" ]
 	[ "$(_outcome)" = declined ]
 	[ "$(jq -r .decline_reason .claude/logs/cr-resolve-conflict.jsonl)" = "unable to resolve" ]
 }
 
 @test "a refusal from before the question is no answer to it" {
-	COMMENTS=$(_comment 2020-01-01T00:00:00Z "Unable to resolve that one.") POLLS=2 \
+	COMMENTS=$(_comment 2020-01-01T00:00:00Z "Unable to resolve that one.") POLLS=1 \
 		run bash "$SCRIPT" --pr 7 --timeout 20
 	[ "$status" -eq 0 ]
+	[ "${lines[2]}" = "cr-resolve-conflict: CR pushed resolution (old -> new) — success (rc=0)" ]
 	[ "$(_outcome)" = resolved ]
 }

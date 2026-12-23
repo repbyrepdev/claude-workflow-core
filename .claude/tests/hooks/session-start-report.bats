@@ -52,7 +52,8 @@ all_well() {
 }
 
 silent() {
-	[ -z "$(bash "$HOOK" </dev/null 2>&1)" ]
+	run bash "$HOOK" </dev/null
+	[ "$status" -eq 0 ] && [ -z "$output" ]
 }
 
 # Makes the file so many minutes old.
@@ -149,6 +150,7 @@ aged() {
 	[ ! -e "$SEEN" ]
 	report
 	run bash "$HOOK" --all
+	[ "$status" -eq 0 ]
 	assert_output_contains "unfollowed"
 }
 
@@ -242,23 +244,28 @@ aged() {
 	local job last=.claude/local-backups/.last-run
 	mkdir -p .github/workflows "$last"
 	for job in 'daily:0 5 * * *' 'weekly:0 5 * * 0' 'monthly:0 5 1 * *' 'quarterly:0 5 1 1,4,7,10 *' \
-		'on-github:0 5 * * *'; do
+		'steps:0 5 1 */3 *' 'on-github:0 5 * * *'; do
 		printf 'on:\n  schedule:\n    - cron: "%s"\n' "${job#*:}" >".github/workflows/${job%%:*}.yml"
 	done
 	echo 'on: push' >.github/workflows/push.yml
 	printf '{"path": ".github/workflows/%s.yml", "state": "%s"}\n' daily disabled_manually weekly disabled_manually \
-		monthly disabled_manually quarterly disabled_manually push disabled_manually on-github active |
+		monthly disabled_manually quarterly disabled_manually steps disabled_manually push disabled_manually \
+		gone disabled_manually on-github active |
 		jq -s . >"$WORKFLOWS"
-	touch "$last/daily.ts" "$last/weekly.ts" "$last/monthly.ts" "$last/quarterly.ts"
+	touch "$last/daily.ts" "$last/weekly.ts" "$last/monthly.ts" "$last/quarterly.ts" "$last/steps.ts"
 	aged "$last/daily.ts" 1500
 	aged "$last/weekly.ts" $((7 * 1440))
 	aged "$last/monthly.ts" $((31 * 1440))
 	aged "$last/quarterly.ts" $((92 * 1440))
+	aged "$last/steps.ts" $((92 * 1440))
 	silent
+	aged "$last/steps.ts" $((94 * 1440))
 	aged "$last/weekly.ts" $((8 * 1440))
 	rm "$last/daily.ts"
 	report
-	assert_output_contains "without a good run in time: daily (never), weekly ($(date -r "$last/weekly.ts" +%F)). Run one:"
+	assert_output_contains "without a good run in time: daily (never), weekly ($(date -r "$last/weekly.ts" +%F)), steps ("
+	echo 'on: [' >.github/workflows/push.yml
+	assert_at_every_start "yq could not read the schedule in: .github/workflows/push.yml"
 	# None is off, or nobody can tell.
 	echo '[]' >"$WORKFLOWS"
 	silent
@@ -296,6 +303,8 @@ aged() {
 	touch left.txt
 	report
 	assert_output_contains "• Uncommitted changes on main: left.txt"
+	git remote set-url origin "$BATS_TEST_TMPDIR/gone"
+	assert_at_every_start "git got no answer from origin"
 }
 
 @test "a weekly test run that stopped coming is shown, and counted from the main checkout (#2726)" {

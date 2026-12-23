@@ -746,6 +746,8 @@ STUB
 	local entry
 	_stub_scheduler
 	export SCHED_NEW_BASH=/opt/example/bin/bash
+	# With a fresh baseline only the job can make --verify fail.
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
 	for SCHED_PLATFORM in launchd cron; do
 		entry=$CRONTAB_FILE
 		[ "$SCHED_PLATFORM" = cron ] ||
@@ -762,8 +764,18 @@ STUB
 		_sched --install
 		[ "$status" -eq 0 ] || return 1
 		_sched --verify
+		[ "$status" -eq 0 ] || return 1
 		[[ $output == *"scheduler:  installed and loaded"* ]] || return 1
 	done
+	# Another repository's current entry says nothing about this one's.
+	sed -i.own 's|cd [^ ]*|cd /other/repo|' "$CRONTAB_FILE"
+	_sched --verify
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"scheduler:  NOT INSTALLED"* ]] || return 1
+	sed 's/ old=[^;]*;//; s/ exit [^;]*;//' "$CRONTAB_FILE.own" >>"$CRONTAB_FILE"
+	_sched --verify
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == *"scheduler:  OUTDATED"* ]] || return 1
 }
 
 @test "#2645: --install refuses when no bash 4+ can be found" {

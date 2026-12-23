@@ -46,7 +46,7 @@ _install_gh_shim() {
 case "$1 $2" in
 "pr view")
 	case "$*" in
-	*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
+	*mergeStateStatus*) printf '%s\n' "$FAKE_STATE" ;;
 	# The #2687 recovery query; FAKE_PR_HEAD defaults to the verified head.
 	*"--json state,headRefOid"*) printf '%s %s\n' "${FAKE_PR_STATE:-OPEN}" "${FAKE_PR_HEAD-beadbead000011112222333344445555666bead0}" ;;
 	*autoMergeRequest*)
@@ -60,6 +60,7 @@ case "$1 $2" in
 	*) echo "{}" ;;
 	esac
 	;;
+"pr checks") jq -c .checks <<<"$FAKE_STATE" ;;
 "pr merge")
 	printf '%s\n' "$*" >>"$GH_ARGS_LOG"
 	# FAKE_MERGE_RC: gh merged (or not, per FAKE_PR_STATE) and then failed,

@@ -25,8 +25,10 @@ SH
 	[ "$status" -eq 0 ]
 	[ "$output" = '{"a": [1, 2]}' ]
 	run gh_read lines
+	[ "$status" -eq 0 ]
 	[ "$output" = $'x\ny' ]
 	run gh_read ok --jq '.a[1]'
+	[ "$status" -eq 0 ]
 	[ "$output" = 2 ]
 }
 
@@ -36,6 +38,7 @@ SH
 	case "$output" in *"HTTP 401: Bad credentials"*) ;; *) return 1 ;; esac
 	# On the error stream: what the caller captures is only what gh answered.
 	run bash -c '. "$1"; x=$(gh_read broken 2>/dev/null) || echo "[$x]"' _ "$REPO/_lib/gh-read.sh"
+	[ "$status" -eq 0 ]
 	[ "$output" = "[part]" ]
 }
 
@@ -118,5 +121,6 @@ echo 'a quote that no line closes
 x=$(gh issue view 1 2>&1)
 SH
 	run _merged_reads "$BATS_TEST_TMPDIR/x.sh"
+	[ "$status" -eq 0 ]
 	[ "$output" = "$(printf "$BATS_TEST_TMPDIR/x.sh:%s\n" 2 3 8 23)" ]
 }

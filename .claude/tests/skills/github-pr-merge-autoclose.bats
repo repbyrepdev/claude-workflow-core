@@ -110,10 +110,11 @@ case "$1 $2" in
 	# The #2687 recovery query: state and head. FAKE_PR_HEAD defaults to the
 	# gate-verified head (FAKE_STATE's); set it empty for an unreported head.
 	*"--json state,headRefOid"*) printf '%s %s\n' "${FAKE_PR_STATE:-OPEN}" "${FAKE_PR_HEAD-$FAKE_MERGE_SHA}" ;;
-	*statusCheckRollup*) printf '%s\n' "$FAKE_STATE" ;;
+	*mergeStateStatus*) printf '%s\n' "$FAKE_STATE" ;;
 	*) echo "{}" ;;
 	esac
 	;;
+"pr checks") jq -c .checks <<<"$FAKE_STATE" ;;
 "pr merge")
 	# FAKE_MERGE_RC: gh merged on GitHub (or not, per FAKE_PR_STATE) and then
 	# failed, as when a worktree holds the branch it tries to delete (#2687).
