@@ -18,7 +18,10 @@ case "$*" in
 *statusCheckRollup*) say "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"mergeStateStatus\": \"CLEAN\",
 	\"headRefOid\": \"$HEAD\", \"statusCheckRollup\": $CHECKS}" ;;
 "repo view"*) say '{"nameWithOwner": "o/r"}' ;;
-*reviewThreads*) say '{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}' ;;
+*reviewThreads*)
+	[ -z "${NO_THREADS:-}" ] || fail 1 "HTTP 502"
+	say '{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}'
+	;;
 "pr merge"*) fail 1 "merge refused by the stub" ;;
 *"--json state,headRefOid"*) say "{\"state\": \"OPEN\", \"headRefOid\": \"$HEAD\"}" ;;
 esac
@@ -109,8 +112,17 @@ _stopped_by() {
 	[[ $output == *"    - verify"* ]]
 }
 
-@test "--auto counts a failed run in its warning" {
+@test "--auto is stopped by a failed run too: GitHub waits only for the required ones" {
 	CHECKS=$(jq -sc . <<<"$(_done verify FAILURE)")
 	run bash "$SCRIPT" --pr 7 --auto --yes </dev/null
-	[[ $output == *"1 check(s) currently FAILED"* ]]
+	_stopped_by "verify (FAILURE)"
+}
+
+@test "no answer about the review threads stops it when nobody is asked" {
+	NO_THREADS=1 _merge "$(_done lint SUCCESS)"
+	[ "$status" -eq 2 ]
+	[[ $output == *"HTTP 502"* ]] || return 1
+	[[ $output == *"Refusing to merge when the stranded-thread check couldn't run"* ]] || return 1
+	run _tried
+	[ "$status" -ne 0 ]
 }

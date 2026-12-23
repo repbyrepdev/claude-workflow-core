@@ -34,6 +34,16 @@ report() {
 	assert_output_contains "Meta-learning status"
 }
 
+# Wants each text at two starts in a row. A note is left out of the second one,
+# so this holds only for an alert.
+assert_at_every_start() {
+	local text
+	for _ in 1 2; do
+		report
+		for text in "$@"; do assert_output_contains "$text"; done
+	done
+}
+
 # A branch that may be pushed, and a GitHub without issues: nothing to say.
 all_well() {
 	branch_review_reviewed
@@ -51,9 +61,8 @@ aged() {
 }
 
 @test "an unreviewed branch is named, with the command that comes next" {
-	report
-	assert_output_contains "Before the next push: feat/b has not been reviewed. Run: bash "
-	assert_output_contains "/skills/ship-pr-cycle/run.sh start"
+	assert_at_every_start "Before the next push: feat/b has not been reviewed. Run: bash " \
+		"/skills/ship-pr-cycle/run.sh start"
 }
 
 @test "open blockers are listed" {
@@ -95,9 +104,8 @@ aged() {
 	for i in pre-push pre-push approval pre-push; do
 		printf '{"ts":"%s","gate":"%s"}\n' "$ts" "$i" >>.claude/logs/pipeline-skip.jsonl
 	done
-	report
-	assert_output_contains "PIPELINE_GATE_SKIP used 4 time(s) today (approval=1, pre-push=3)"
-	assert_output_contains "Find out why the gate keeps refusing"
+	assert_at_every_start "PIPELINE_GATE_SKIP used 4 time(s) today (approval=1, pre-push=3)" \
+		"Find out why the gate keeps refusing"
 }
 
 @test "a note is shown once, and again when it changes or after a week (#2726)" {
@@ -169,17 +177,11 @@ aged() {
 	chmod +x .claude/hooks/check-deploy-drift.sh
 	rm "$ISSUES"
 	export DRIFT=1
-	for i in 1 2; do
-		report
-		assert_output_contains "of their last runs: bad.sh 10/10"
-		assert_output_lacks "guard.sh"
-		assert_output_contains "• 2 containers drifted"
-		assert_output_contains "GitHub did not answer"
-	done
-	DRIFT=2 report
-	assert_output_contains "Deploy drift is unchecked"
-	DRIFT=137 report
-	assert_output_contains "crashed (rc=137): • 2 containers drifted"
+	assert_at_every_start "of their last runs: bad.sh 10/10" "• 2 containers drifted" \
+		"GitHub did not answer: open issues"
+	assert_output_lacks "guard.sh"
+	DRIFT=2 assert_at_every_start "Deploy drift is unchecked"
+	DRIFT=137 assert_at_every_start "crashed (rc=137): • 2 containers drifted"
 	rm .claude/hook-runs.jsonl
 	echo '[]' >"$ISSUES"
 	DRIFT=0
@@ -192,8 +194,7 @@ aged() {
 	# Of another job, and newer than all below.
 	echo 'nothing to do' >maintain-logs/other.log
 	touch -t 209901010000 maintain-logs/other.log
-	report
-	assert_output_contains "no log of a nightly run"
+	assert_at_every_start "no log of a nightly run"
 	cat >maintain-logs/launchd.out.log <<-'EOF'
 		=== PHASE 1: BACKUP ===
 		[Tue] Maintenance complete with 3 ERRORS
@@ -202,17 +203,14 @@ aged() {
 	EOF
 	silent
 	printf '=== PHASE 1: BACKUP ===\n[Thu] Maintenance complete with 2 ERRORS\n===\n' >>maintain-logs/launchd.out.log
-	report
-	assert_output_contains "The last nightly run: Maintenance complete with 2 ERRORS ("
+	assert_at_every_start "The last nightly run: Maintenance complete with 2 ERRORS ("
 	# At work, and then stopped half way.
 	echo '=== PHASE 1: BACKUP ===' >>maintain-logs/launchd.out.log
 	silent
 	aged maintain-logs/launchd.out.log 90
-	report
-	assert_output_contains "The last nightly run stopped before its end"
+	assert_at_every_start "The last nightly run stopped before its end"
 	aged maintain-logs/launchd.out.log 3000
-	report
-	assert_output_contains "wrote nothing for more than 48 hours"
+	assert_at_every_start "wrote nothing for more than 48 hours"
 	# The newest log is the one that counts.
 	echo '[Fri] Maintenance complete — no changes' >maintain-logs/2026-01-02.log
 	silent
@@ -261,6 +259,11 @@ aged() {
 	rm "$last/daily.ts"
 	report
 	assert_output_contains "without a good run in time: daily (never), weekly ($(date -r "$last/weekly.ts" +%F)). Run one:"
+	# None is off, or nobody can tell.
+	echo '[]' >"$WORKFLOWS"
+	silent
+	rm "$WORKFLOWS"
+	assert_at_every_start "GitHub did not answer: the scheduled jobs of this machine are unchecked"
 }
 
 @test "the memory files of this repository are counted (#2726)" {
@@ -303,9 +306,43 @@ aged() {
 	git worktree add -q --detach "$BATS_TEST_TMPDIR/wt"
 	mkdir "$BATS_TEST_TMPDIR/wt/.claude"
 	cd "$BATS_TEST_TMPDIR/wt"
-	report
-	assert_output_contains "• The weekly run of all tests is 15 days old"
+	assert_at_every_start "• The weekly run of all tests is 15 days old"
 	jq -nc '{ts: (now - 13 * 86400 | todateiso8601), baseline: true}' >>"$RB_REPO/.claude/logs/bats-run.jsonl"
+	silent
+}
+
+@test "a check of the consumers that failed is shown at every start, and what it found once (#2726)" {
+	all_well
+	mkdir scripts
+	printf '#!/bin/sh\necho "one consumer could not be read: unreliable"\nexit "$ENDS"\n' >scripts/cascade-status.sh
+	chmod +x scripts/cascade-status.sh
+	export ENDS=2
+	assert_at_every_start "• The check of the consumers failed (rc=2): one consumer could not be read"
+	ENDS=1
+	report
+	assert_output_contains "• one consumer could not be read: unreliable"
+	report
+	assert_output_contains "nothing new. As before: consumers."
+}
+
+@test "the git hook that releases the plugin after a merge is checked by the main checkout's script (#2725)" {
+	all_well
+	mkdir scripts
+	printf '#!/bin/sh\n[ "$*" = --check ] || exit 9\nexit "$GIT_HOOK"\n' >scripts/install-plugin-git-hooks.sh
+	chmod +x scripts/install-plugin-git-hooks.sh
+	export GIT_HOOK
+	for GIT_HOOK in 1 2; do
+		assert_at_every_start "• The git hook that releases this plugin after a merge is missing or out of date" \
+			"Run $(pwd -P)/scripts/install-plugin-git-hooks.sh"
+	done
+	GIT_HOOK=0
+	silent
+	# A worktree can have another version of the script. It is not asked.
+	git worktree add -q --detach "$BATS_TEST_TMPDIR/wt"
+	mkdir "$BATS_TEST_TMPDIR/wt/.claude" "$BATS_TEST_TMPDIR/wt/scripts"
+	cd "$BATS_TEST_TMPDIR/wt"
+	printf '#!/bin/sh\nexit 1\n' >scripts/install-plugin-git-hooks.sh
+	chmod +x scripts/install-plugin-git-hooks.sh
 	silent
 }
 

@@ -12,7 +12,11 @@ setup() {
 	export PR_STATE="$BATS_TEST_TMPDIR/pr-state"
 	echo OPEN >"$PR_STATE"
 	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
-[ "$1 $2" != "pr view" ] || say "{\"number\": 42, \"state\": \"$(cat "$PR_STATE")\"}"
+case "$1 $2 $(cat "$PR_STATE")" in
+"pr view NONE") fail 1 'no pull requests found for branch "feat/b"' ;;
+"pr view AWAY") fail 1 'error connecting to api.github.com' ;;
+"pr view "*) say "{\"number\": 42, \"state\": \"$(cat "$PR_STATE")\"}" ;;
+esac
 SH
 	cd "$BATS_TEST_TMPDIR/repo" || return 1
 	git init -q -b feat/b
@@ -21,6 +25,17 @@ SH
 
 ran() {
 	jq -nc --arg c "$1" --arg t "${2:-Bash}" '{tool_name: $t, tool_input: {command: $c}}' | bash "$HOOK"
+}
+
+# Puts on record, long ago, the pull request $1 of the branch $2.
+was() {
+	mkdir -p "$STATE"
+	printf 'pr=%s\nbranch=%s\nts=1\n' "$1" "$2" >"$STATE/current-pr.txt"
+}
+
+# What is on record, but for the time.
+record() {
+	head -2 "$STATE/current-pr.txt" | paste -sd ' ' -
 }
 
 @test "the commands that move the work are recorded, with the pull request" {
@@ -51,6 +66,37 @@ ran() {
 	echo OPEN >"$PR_STATE"
 	ran 'bash skills/github-pr-creation/run.sh --yes --title x'
 	[ "$(grep -c '^pr=42$' "$STATE/current-pr.txt")" -eq 1 ]
+}
+
+@test "without an answer the number on record stays, and GitHub is not asked at every command (#2726)" {
+	was 42 feat/b
+	echo AWAY >"$PR_STATE"
+	ran 'git push origin feat/b'
+	ran 'git push origin feat/b'
+	[ "$(record)" = "pr=42 branch=feat/b" ]
+	[ "$(jq -r .pr "$STATE/cr-round-state.jsonl" | sort -u)" = 42 ]
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/gh.log")" -eq 1 ]
+	# After the command that opens a pull request it is asked, and the number
+	# stays all the same.
+	ran 'bash skills/github-pr-creation/run.sh --yes --title x'
+	[ "$(record)" = "pr=42 branch=feat/b" ]
+	[ "$(wc -l <"$BATS_TEST_TMPDIR/gh.log")" -eq 2 ]
+}
+
+@test "a branch that has no pull request, as GitHub says, has none on record (#2726)" {
+	was 42 feat/b
+	echo NONE >"$PR_STATE"
+	ran 'git push origin feat/b'
+	[ "$(record)" = "pr= branch=feat/b" ]
+}
+
+@test "without an answer, a branch that is not on record gets no number (#2726)" {
+	echo AWAY >"$PR_STATE"
+	ran 'git push origin feat/b'
+	[ "$(record)" = "pr= branch=feat/b" ]
+	was 41 feat/a
+	ran 'git push origin feat/b'
+	[ "$(record)" = "pr= branch=feat/b" ]
 }
 
 @test "reading, other tools and a payload that is not JSON leave no trace" {

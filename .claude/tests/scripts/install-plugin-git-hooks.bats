@@ -210,7 +210,8 @@ FAIL
 	rm scripts/post-merge-release-fire.sh
 	run .git/hooks/post-merge
 	[ "$status" -eq 0 ]
-	[[ $output == *"this merge releases nothing"* ]]
+	[[ $output == *"this merge releases nothing"* ]] || return 1
+	grep -q '"rc":127' .claude/logs/post-merge-wrapper-failures.jsonl
 }
 
 @test "hooks/ holds no script that git runs: every consumer gets a copy of what is there (#2725)" {

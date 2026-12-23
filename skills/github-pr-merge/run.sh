@@ -19,9 +19,9 @@ set -euo pipefail
 # an approving review (GitHub blocks author self-approval; CodeRabbit
 # satisfies it via request_changes_workflow). On a repo without a
 # review-required rule, --auto merges on green required checks alone.
-# The immediate path's gates (mergeable bail, FAILED-check
-# refusal-under-APPROVE=1, stranded-thread check) do not run; FAILED
-# checks are surfaced as a warning before the approval prompt. CAVEAT:
+# Of the immediate path's gates, the one for failed checks runs here too:
+# GitHub holds the merge only for REQUIRED checks (#2725). The mergeable
+# bail and the stranded-thread check do not run. CAVEAT:
 # gh's clean-status fallback merges an already-green PR IMMEDIATELY
 # instead of arming — the wrapper verifies the outcome post-call and
 # reports which happened (post-merge steps run in neither case).
@@ -184,11 +184,23 @@ checks_that() {
 # because there is no terminal.
 unattended() { [ "${SKC_ASSUME_YES:-0}" = "1" ] || [ ! -t 0 ]; }
 
-# --auto (#2487): ARM platform auto-merge and exit. The immediate path's
-# gates below (the mergeable bail, the FAILED-check warn that refuses when
-# nobody is asked, the stranded-thread check) do not run — GitHub
-# holds the merge until the branch ruleset is satisfied, WHATEVER it
-# requires; FAILED checks are surfaced as a warning here instead. NOTE
+# stop_on_failed_checks: names the checks that failed, and refuses when nobody
+# is asked: the whole point of the wrapper is to be a safer merge gate.
+stop_on_failed_checks() {
+	local failed count
+	failed=$(checks_that failed)
+	count=$(jq 'length' <<<"$failed")
+	[ "$count" != "0" ] || return 0
+	echo "⚠ $count FAILED check(s):" >&2
+	jq -r '.[] | "    - \(.context) (\(.state))"' <<<"$failed" >&2
+	unattended || return 0
+	echo "Refusing to merge over FAILED checks with nobody to ask (--yes, or no terminal)." >&2
+	exit 2
+}
+
+# --auto (#2487): ARM platform auto-merge and exit. The mergeable bail and
+# the stranded-thread check below do not run — GitHub holds the merge until
+# the branch ruleset is satisfied, WHATEVER it requires. NOTE
 # (Phase 1 r1): gh's clean-status fallback means a PR that ALREADY
 # satisfies the ruleset is merged IMMEDIATELY by this call rather than
 # armed — the post-call verification below detects which outcome happened
@@ -202,13 +214,9 @@ if [ "$AUTO" = "1" ]; then
 		echo "PR #$PR is $pr_state — cannot arm auto-merge; refusing" >&2
 		exit 2
 	fi
-	# Warn (not refuse) on currently-FAILED checks: the ruleset holds the
-	# merge only on REQUIRED checks, so a red non-required check would ride
-	# through — make it visible before the approval.
-	failed_now=$(checks_that failed | jq 'length')
-	if [ "$failed_now" -gt 0 ]; then
-		echo "⚠ $failed_now check(s) currently FAILED. The ruleset blocks the merge only on REQUIRED checks — a red non-required check will NOT stop the platform merge." >&2
-	fi
+	# The ruleset holds the merge only for REQUIRED checks, so any other that
+	# failed would ride through (#2725).
+	stop_on_failed_checks
 	# #2567: approving-review gate — runs in the arm path too. Until the
 	# native ruleset requires an approving review, an armed PR would merge
 	# on green checks alone; the wrapper is the only place the policy holds.
@@ -336,21 +344,10 @@ if [ "$mergeable" != "MERGEABLE" ]; then
 	exit 2
 fi
 
-# Warn on failing checks. Distinguish one still running from a failed one.
-FAILED_JSON=$(checks_that failed)
+stop_on_failed_checks
+# One still running did not fail, and does not stop the merge.
 PENDING_JSON=$(checks_that running)
-failed_count=$(printf '%s' "$FAILED_JSON" | jq 'length')
 pending_count=$(printf '%s' "$PENDING_JSON" | jq 'length')
-if [ "$failed_count" != "0" ]; then
-	echo "⚠ $failed_count FAILED check(s):" >&2
-	printf '%s' "$FAILED_JSON" | jq -r '.[] | "    - \(.context) (\(.state))"' >&2
-	# Refuse to merge over failures when nobody is asked — the whole point of
-	# the wrapper is to be a safer merge gate.
-	if unattended; then
-		echo "Refusing to merge over FAILED checks with nobody to ask (--yes, or no terminal)." >&2
-		exit 2
-	fi
-fi
 if [ "$pending_count" != "0" ]; then
 	echo "ℹ $pending_count check(s) still running:" >&2
 	printf '%s' "$PENDING_JSON" | jq -r '.[] | "    - " + .context' >&2
@@ -429,11 +426,14 @@ if ! git_out=$(git checkout main 2>&1); then
 	echo "  Merge succeeded remotely; fix local worktree before deploy." >&2
 	exit 2
 fi
-if ! git_out=$(git pull --ff-only 2>&1); then
+if ! git_out=$(git pull --ff-only --quiet 2>&1); then
 	echo "⚠ git pull --ff-only failed: $git_out" >&2
 	echo "  Local main behind or diverged — resolve before deploy." >&2
 	exit 2
 fi
+# What a git hook said about the pull: the one that starts a release says here
+# why it did not (#2725).
+[ -z "$git_out" ] || printf '%s\n' "$git_out"
 # (#2699) Drop the remote-tracking refs of branches GitHub deleted, this PR's
 # head among them, so `git branch -r` lists only live branches. The hook that
 # was meant to do this never ran, and this wrapper is how every merge happens.

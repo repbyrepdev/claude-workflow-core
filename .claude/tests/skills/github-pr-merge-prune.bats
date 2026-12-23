@@ -131,6 +131,21 @@ _remote_branches() { git -C "$WORK" branch -r --format='%(refname:short)'; }
 	assert_branch_live
 }
 
+@test "what a git hook says about the pull is shown, and nothing else of it (#2725)" {
+	local new
+	# The pull has to bring something, or git runs no post-merge hook.
+	new=$(git --git-dir="$ORIGIN" -c user.email=t@t.t -c user.name=t \
+		commit-tree -p main -m merged 'main^{tree}') || return 1
+	git --git-dir="$ORIGIN" update-ref refs/heads/main "$new" || return 1
+	printf '#!/bin/bash\necho "post-merge: this merge releases nothing" >&2\n' >"$WORK/.git/hooks/post-merge"
+	chmod +x "$WORK/.git/hooks/post-merge"
+	_run_merge
+	[ "$status" -eq 0 ]
+	[ "$(git -C "$WORK" rev-parse HEAD)" = "$new" ]
+	printf '%s\n' "$output" | grep -qx "post-merge: this merge releases nothing" || return 1
+	[[ $output != *Fast-forward* ]]
+}
+
 @test "a failed prune warns and the post-merge steps still run (#2699)" {
 	# The merge has landed by now, so a prune failure must not strand the
 	# rollup, deploy, tag and release steps after it. A git wrapper fails

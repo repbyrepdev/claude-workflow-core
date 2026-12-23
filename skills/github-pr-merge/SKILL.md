@@ -18,8 +18,8 @@ so skill-bypass-guard honors the internal `gh pr merge` call.
   [--tag vX.Y.Z] [--auto]
 ```
 
-Without `--auto`, a check that failed, required or not, stops the merge when
-nobody is asked (`--yes`, or no terminal), and is a question otherwise (#2725).
+A check that failed, required or not, stops the merge when nobody is asked
+(`--yes`, or no terminal), and is a question otherwise, with `--auto` too (#2725).
 
 **`--auto` is the required flag for agent-driven merges (#2487)** — note
 it is OPT-IN: omitting it takes the immediate-merge path. It ARMS GitHub
@@ -39,9 +39,9 @@ your own PR), and the harness auto-mode classifier will typically refuse
 it too. Arm `--auto` and let the platform merge.
 
 `--auto` behavior details: incompatible with `--tag` (tag after the
-platform merges). The immediate path's pre-gates do not run; currently-
-FAILED checks are surfaced as a warning (the ruleset blocks only REQUIRED
-checks — a red non-required check will not stop the merge). gh's
+platform merges). Of the immediate path's pre-gates only the one for failed
+checks runs (the ruleset blocks only REQUIRED checks, so any other red one
+would ride through). gh's
 clean-status fallback merges an already-green PR IMMEDIATELY instead of
 arming; the wrapper verifies the outcome post-call and reports which
 happened. Post-merge steps (checkout main, tag, the consumer's post-merge

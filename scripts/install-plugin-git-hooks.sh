@@ -139,22 +139,21 @@ REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
 	exit 0
 }
 TARGET="$REPO_ROOT/scripts/post-merge-release-fire.sh"
-if [ ! -x "$TARGET" ]; then
-	echo "post-merge-wrapper: $TARGET is missing, so this merge releases nothing. Run scripts/install-plugin-git-hooks.sh, then scripts/release.sh if the version changed." >&2
-	exit 0
-fi
-# Capture rc BEFORE the conditional — `if ! cmd; then $?` resets to
-# the `!` operator's exit (which is 0 when it successfully inverts),
-# masking cmd's real rc.
 _rc=0
-"$TARGET" || _rc=$?
+if [ -x "$TARGET" ]; then
+	"$TARGET" || _rc=$?
+	_why="release-fire exited rc=$_rc — see .claude/logs/post-merge-wrapper-failures.jsonl"
+else
+	_rc=127
+	_why="$TARGET is missing, so this merge releases nothing. Run scripts/install-plugin-git-hooks.sh, then scripts/release.sh if the version changed."
+fi
 if [ "$_rc" -ne 0 ]; then
 	_ts=$(date -u +%FT%TZ)
 	_log="$REPO_ROOT/.claude/logs/post-merge-wrapper-failures.jsonl"
 	mkdir -p "$(dirname "$_log")" 2>/dev/null || true
 	printf '{"ts":"%s","hook":"post-merge-release-fire","rc":%d}\n' \
 		"$_ts" "$_rc" >>"$_log" 2>/dev/null || true
-	echo "post-merge-wrapper: release-fire exited rc=$_rc — see .claude/logs/post-merge-wrapper-failures.jsonl" >&2
+	echo "post-merge-wrapper: $_why" >&2
 fi
 exit 0
 WRAPPER

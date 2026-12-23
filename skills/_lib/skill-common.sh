@@ -75,7 +75,7 @@ skc_match_milestone() {
 	escaped=$(skc_escape_version_prefix "$prefix")
 	local jq_escaped="${escaped//\\/\\\\}"
 	local matches
-	matches=$(gh api "repos/:owner/:repo/milestones?state=open&per_page=100" \
+	matches=$(gh_read api "repos/:owner/:repo/milestones?state=open&per_page=100" \
 		--jq "[.[] | select(.title | test(\"(^| )${jq_escaped}(\\\\.|$| )\")) | .title]") || return 2
 	# Defensive: ensure jq returned a JSON array before calling length.
 	if ! printf '%s' "$matches" | jq -e 'type == "array"' >/dev/null 2>&1; then

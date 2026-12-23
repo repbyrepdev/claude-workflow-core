@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/_common.sh scripts/board/_board-lib.sh scripts/board/assign-self.sh scripts/board/audit.sh scripts/board/set-field.sh scripts/cr/resolve-stranded.sh scripts/labels/apply-area.sh scripts/labels/validate.sh skills/_lib/skill-common.sh
+# covers: _lib/board-paginate.sh scripts/_common.sh scripts/board/_board-lib.sh scripts/board/assign-self.sh scripts/board/audit.sh scripts/board/list-non-done.sh scripts/board/set-field.sh scripts/cr/resolve-stranded.sh scripts/labels/apply-area.sh scripts/labels/validate.sh skills/_lib/skill-common.sh
 #
 # (#2725) Every script that uses an answer of gh, against a gh that prints a
 # hint beside each one (../gh-stub.bash). Each used to read the hint as data.
@@ -29,7 +29,9 @@ case "$*" in
 *projectItems*) say '{"data": {"repository": {"issue": {"projectItems": {"nodes": [{"id": "I1", "project": {"number": 2}}]}}}}}' ;;
 *"issue(number: "*) say '{"data": {"repository": {"issue": {"id": "N1"}}}}' ;;
 *items\(first*) say '{"data": {"viewer": {"projectV2": {"items": {"pageInfo": {"hasNextPage": false},
-	"nodes": [{"id": "I1", "content": {"number": 7, "title": "t"}, "status": {"name": "Ready"}}]}}}}}' ;;
+	"nodes": [{"id": "I1", "content": {"number": 7, "title": "t"}, "status": {"name": "Ready"},
+		"fieldValues": {"nodes": [{"field": {"name": "Status"}, "name": "Ready"}]}}]}}}}}' ;;
+*milestones*) say '[{"title": "v0.35"}, {"title": "v0.36"}]' ;;
 *fields\(first*) say "{\"data\": {\"viewer\": {\"projectV2\": {\"id\": \"P1\", \"fields\": {\"nodes\": $FIELDS}}}}}" ;;
 esac
 SH
@@ -53,6 +55,18 @@ SH
 	run bash "$PLUGIN/scripts/board/audit.sh" --count
 	[ "$status" -eq 0 ]
 	[ "$output" = 1 ]
+}
+
+@test "the board list shows the item that is not done" {
+	run bash "$PLUGIN/scripts/board/list-non-done.sh"
+	[ "$status" -eq 0 ]
+	[ "$output" = "  [Ready       ] [—     ] #7 t" ]
+}
+
+@test "a milestone is its title alone, for a caller that reads both streams too" {
+	run bash -c 'source "$1/skills/_lib/skill-common.sh" && skc_match_milestone v0.36' _ "$PLUGIN"
+	[ "$status" -eq 0 ]
+	[ "$output" = "v0.36" ]
 }
 
 @test "resolve-stranded finds and closes the thread" {

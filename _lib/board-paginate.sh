@@ -21,6 +21,9 @@ set -u
 #
 # shellcheck shell=bash
 
+# shellcheck source=gh-read.sh
+. "${BASH_SOURCE[0]%/*}/gh-read.sh"
+
 # Fetch every item from a ProjectV2 board, transparently looping pages.
 #
 # IMPORTANT — function name vs contract:
@@ -96,7 +99,7 @@ board_paginate_open_items() {
 		root_key='viewer'
 		query_signature='($number: Int!)'
 	else
-		query_root="user(login: \$owner)"
+		query_root='user(login: $owner)'
 		root_key='user'
 		query_signature='($owner: String!, $number: Int!)'
 		owner_arg=(-F "owner=$owner")
@@ -118,7 +121,7 @@ board_paginate_open_items() {
 		local attempt=0 max_attempts="${BOARD_PAGINATE_MAX_RETRIES:-3}" got_data="false"
 		while [ "$attempt" -lt "$max_attempts" ]; do
 			attempt=$((attempt + 1))
-			resp=$(gh api graphql -f query="
+			resp=$(gh_read api graphql -f query="
 				query $query_signature {
 					$query_root {
 						projectV2(number: \$number) {
@@ -139,12 +142,9 @@ board_paginate_open_items() {
 							}
 						}
 					}
-				}" ${owner_arg[@]+"${owner_arg[@]}"} -F number="$number" 2>&1) || {
-				# Phase 1 r1 silent-failure-hunter (#653): when gh api errors,
-				# stderr was captured into $resp via 2>&1 and the function
-				# returned 1 silently. The error message is buried in $resp
-				# and never surfaced unless a downstream jq parse also fails.
-				# Surface it explicitly before returning.
+				}" ${owner_arg[@]+"${owner_arg[@]}"} -F number="$number") || {
+				# gh_read has passed on what gh said about it. The answer can
+				# say more (#653).
 				echo "board-paginate: gh api graphql failed. Response (first 500 chars):" >&2
 				printf '%s\n' "${resp:0:500}" >&2
 				return 1

@@ -742,6 +742,30 @@ STUB
 	[ "$status" -eq 0 ]
 }
 
+@test "#2726: --verify tells a job that an older version installed from its own" {
+	local entry
+	_stub_scheduler
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	for SCHED_PLATFORM in launchd cron; do
+		entry=$CRONTAB_FILE
+		[ "$SCHED_PLATFORM" = cron ] ||
+			entry="$FAKEHOME/Library/LaunchAgents/com.repbyrep.claude-workflow-core.bats-baseline.plist"
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		# As 0.35.2 wrote it: the job ends like the second of its two runs.
+		sed -i.old 's/ old=[^;]*;//; s/ exit [^;]*;//' "$entry"
+		_sched --verify
+		[ "$status" -eq 1 ] || return 1
+		[[ $output == *"scheduler:  OUTDATED"*"--install"* ]] || return 1
+		_sched --dry-run
+		[[ $output == *"installed now: yes"* ]] || return 1
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		_sched --verify
+		[[ $output == *"scheduler:  installed and loaded"* ]] || return 1
+	done
+}
+
 @test "#2645: --install refuses when no bash 4+ can be found" {
 	SCHED_PLATFORM=cron
 	_stub_scheduler

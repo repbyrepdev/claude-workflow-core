@@ -7,8 +7,9 @@ set -euo pipefail
 #   session-start-report.sh --all    every note, as text
 #
 # (#2726) Notes that say the same at every start are soon read by nobody, so
-#   alert TEXT       is shown every time: what failed, a deploy that is due,
-#                    what the next push will be refused for;
+#   alert TEXT       is shown every time: what failed, a check that could not be
+#                    made, a deploy that is due, what the next push will be
+#                    refused for;
 #   note KEY TEXT    is shown once a week, or when KEY changes. KEY is a name
 #                    and, after ": ", what makes the note news. Something that
 #                    changes by itself, like an age, is not part of it.
@@ -142,6 +143,14 @@ if [ -f "$MAIN/.claude/logs/bats-run.jsonl" ]; then
 	fi
 fi
 
+# In the plugin: without its git hook, a merge releases nothing and says nothing
+# (#2725). All worktrees share that hook, and merges are pulled into the main
+# checkout, so the script there knows what it has to be.
+installer="$MAIN/scripts/install-plugin-git-hooks.sh"
+if [ -x "$installer" ] && ! "$installer" --check >/dev/null 2>&1; then
+	alert "The git hook that releases this plugin after a merge is missing or out of date, or could not be checked. Run $installer"
+fi
+
 # --- GitHub -----------------------------------------------------------------
 
 # Renovate lists what waits for a yes under "Pending Approval", and leaves that
@@ -163,6 +172,9 @@ fi
 # .claude/local-backups/run-workflow.sh, which notes each good run.
 if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
 	late=""
+	off=$(gh workflow list --all --limit 100 --json path,state \
+		--jq '.[] | select(.state == "disabled_manually").path' 2>/dev/null) ||
+		alert "⚠ GitHub did not answer: the scheduled jobs of this machine are unchecked"
 	while IFS= read -r workflow; do
 		cron=$(yq -r '.on.schedule[0].cron // ""' "$workflow" 2>/dev/null) || cron=""
 		[ -n "$cron" ] || continue
@@ -182,8 +194,7 @@ if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
 		elif _older "$run" $((days * 1440 + 720)); then
 			late="$late, $name ($(date -r "$run" +%F))"
 		fi
-	done < <(gh workflow list --all --limit 100 --json path,state \
-		--jq '.[] | select(.state == "disabled_manually").path' 2>/dev/null)
+	done <<<"$off"
 	[ -z "$late" ] || note "overdue jobs${late//, /: }" \
 		"Scheduled jobs of this machine without a good run in time: ${late#, }. Run one: .claude/local-backups/run-workflow.sh NAME"
 fi
@@ -236,11 +247,17 @@ if [ -d .git ]; then
 	fi
 fi
 
-# (#152) In the plugin: the consumers that are behind its version.
+# (#152) In the plugin: the consumers that are behind its version. rc 1 also
+# means that one of them could not be read. That can stay so for good, with the
+# same words at every start, so it is a note too.
 if [ -x scripts/cascade-status.sh ]; then
 	rc=0
 	behind=$(scripts/cascade-status.sh --quiet 2>&1) || rc=$?
-	[ "$rc" -eq 0 ] || note "consumers: $behind" "${behind:-cascade-status failed (rc=$rc)}"
+	case "$rc" in
+	0) ;;
+	1) note "consumers: $behind" "$behind" ;;
+	*) alert "The check of the consumers failed (rc=$rc): ${behind:-no output}" ;;
+	esac
 fi
 
 # --- the answer -------------------------------------------------------------

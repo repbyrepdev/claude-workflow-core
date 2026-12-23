@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # covers: _lib/gh-read.sh
+# audits: *.sh
 #
 # (#2725) gh writes hints to its error stream beside a good answer. gh_read
 # keeps them apart, and no script may read the two streams as one answer.
@@ -49,22 +50,32 @@ SH
 	done
 }
 
-# One call can go over several lines, after a backslash or inside a quoted
-# query. This joins them, and prints a call that asks gh something and takes the
-# error stream with the answer. Silencing both streams, or keeping only the
-# error stream, is not that.
+# One call can go over several lines, after a backslash or inside a query in
+# quotes of either kind. This joins them, and prints a call that asks gh
+# something and takes the error stream with the answer. Silencing both streams,
+# or keeping only the error stream, is not that. Nor is a deletion, which has no
+# answer. What is still open at the end of a file is searched too.
 _merged_reads() {
 	awk '
-		FNR == 1 { call = "" }
-		call == "" { at = FNR; if (/^[[:space:]]*#/) next }
-		{ call = call " " $0; left = call }
-		/\\$/ || gsub(/\047/, "", left) % 2 { next }
-		{
+		function check() {
 			gsub(/>[^&|;]*\/dev\/null[}"]* 2>&1|2>&1 >[^&][^ ]*/, "", call)
-			if (call ~ /(^|[^[:alnum:]_.\/-])gh (api|[a-z]+ (view|list|diff|checks|status)) / && call ~ /2>&1/)
-				print FILENAME ":" at
+			if (call ~ /(^|[^[:alnum:]_.\/-])gh (api|[a-z]+ (view|list|diff|checks|status)) .*2>&1/ && call !~ /gh api -X DELETE /)
+				print file ":" at
 			call = ""
-		}' "$@"
+		}
+		FNR == 1 { check(); file = FILENAME }
+		call == "" { at = FNR; if (/^[[:space:]]*#/) next }
+		{
+			# A quote that stays after taking out escaped characters,
+			# apostrophes, closed quotes and a comment is an open one.
+			call = left = call " " $0
+			gsub(/\\.|[[:alpha:]]\047[[:alpha:]]/, "", left)
+			gsub(/"[^"]*"|\047[^\047]*\047/, "", left)
+			sub(/ #.*/, "", left)
+		}
+		/\\$/ || left ~ /["\047]/ { next }
+		{ check() }
+		END { check() }' "$@"
 }
 
 @test "no script takes gh's error stream for a part of its answer" {
@@ -79,7 +90,7 @@ _merged_reads() {
 	}
 }
 
-@test "that search finds such a call on one line, on several, and in a query" {
+@test "that search finds such a call on one line, on several, in a query and after an open quote" {
 	cat >"$BATS_TEST_TMPDIR/x.sh" <<'SH'
 # x=$(gh issue view 1 2>&1)
 x=$(gh issue view 1 --json body 2>&1)
@@ -88,12 +99,24 @@ x=$(gh api graphql \
 query($n: Int!) {
   viewer { id }
 }' -F n=1 2>&1)
+x=$(gh api graphql -f query="
+query(\$n: Int!) {
+  viewer { id }
+}" -F n=1 2>&1)
 gh pr view 1 >/dev/null 2>&1
 x=$(gh release view v1 2>&1 >/dev/null)
 gh issue view 1 --json state >"${err:-/dev/null}" 2>&1
 x=$(gh issue close 1 2>&1)
-x=$(gh_read issue view 1)
+gh api -X DELETE "repos/$(gh repo view --json nameWithOwner)/git/refs/heads/x" 2>&1
+x=$(gh_read issue view 1 2>&1) || echo "gh issue view failed: $x"
+echo "the jobs' runs"
+x=$(gh issue view 1)
+y=$(date 2>&1) # it isn't gh, nor the jobs' day
+x=$(gh issue view 1)
+y=$(date 2>&1)
+echo 'a quote that no line closes
+x=$(gh issue view 1 2>&1)
 SH
 	run _merged_reads "$BATS_TEST_TMPDIR/x.sh"
-	[ "$output" = "$BATS_TEST_TMPDIR/x.sh:2"$'\n'"$BATS_TEST_TMPDIR/x.sh:3" ]
+	[ "$output" = "$(printf "$BATS_TEST_TMPDIR/x.sh:%s\n" 2 3 8 23)" ]
 }

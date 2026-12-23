@@ -218,7 +218,10 @@ PLIST
 # for a job launchd has never heard of — the unfalsifiable "cron may be
 # broken" state this script exists to end.
 #
-# Echoes: loaded | written-not-loaded | absent | unknown
+# A job that runs another command than this version writes is outdated: an
+# older version installed it, and its runs can prove less (#2726).
+#
+# Echoes: loaded | outdated | written-not-loaded | absent | unknown
 _install_state() {
 	case "$PLATFORM" in
 	launchd)
@@ -230,7 +233,11 @@ _install_state() {
 		local lrc=0
 		launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || lrc=$?
 		if [ "$lrc" -eq 0 ]; then
-			printf 'loaded\n'
+			if grep -qF -- "$SCHED_CMD" "$PLIST" 2>/dev/null; then
+				printf 'loaded\n'
+			else
+				printf 'outdated\n'
+			fi
 		elif [ "$lrc" -ne 113 ]; then
 			# ANY rc other than 0 or 113 means the QUERY failed, not that the
 			# job is absent — no gui domain over ssh, denied, broken launchd.
@@ -249,17 +256,19 @@ _install_state() {
 		out=$(crontab -l 2>/dev/null) || crc=$?
 		if [ "$crc" -gt 1 ]; then
 			printf 'unknown\n'
-		elif grep -qF "$CRON_TAG" <<<"$out"; then
+		elif ! grep -qF "$CRON_TAG" <<<"$out"; then
+			printf 'absent\n'
+		elif grep -qF -- "$SCHED_CMD" <<<"$out"; then
 			printf 'loaded\n'
 		else
-			printf 'absent\n'
+			printf 'outdated\n'
 		fi
 		;;
 	esac
 }
 
 _is_installed() {
-	[ "$(_install_state)" = "loaded" ]
+	case "$(_install_state)" in loaded | outdated) ;; *) return 1 ;; esac
 }
 
 # This repository's cron entry is the tag line and, right after it, a job
@@ -423,7 +432,7 @@ _verify() {
 	# Two independent questions, reported separately — "scheduled" and
 	# "actually ran recently" fail for different reasons and have different
 	# fixes, and collapsing them is how a broken cron reads as healthy.
-	# Report the STATE, not a boolean. _install_state distinguishes four
+	# Report the STATE, not a boolean. _install_state distinguishes five
 	# outcomes and collapsing them to installed/not-installed throws away
 	# exactly the one that matters: a plist written but never loaded is the
 	# unfalsifiable "cron may be broken" case this script exists to end,
@@ -434,6 +443,10 @@ _verify() {
 	case "$state" in
 	loaded)
 		echo "scheduler:  installed and loaded ($PLATFORM)"
+		;;
+	outdated)
+		echo "scheduler:  OUTDATED ($PLATFORM) — an older version of this script installed the job, and it runs another command. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
+		rc=1
 		;;
 	written-not-loaded)
 		echo "scheduler:  plist WRITTEN BUT NOT LOADED ($PLATFORM) — launchd does not know about $LABEL, so nothing will fire. Re-run --install, or: launchctl bootstrap gui/$(id -u) $PLIST" >&2
