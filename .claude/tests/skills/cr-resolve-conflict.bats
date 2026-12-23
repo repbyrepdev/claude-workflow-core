@@ -13,7 +13,7 @@ setup() {
 	mkdir -p "$BATS_TEST_TMPDIR/repo" || return 1
 	cd "$BATS_TEST_TMPDIR/repo" || return 1
 	git init -q
-	export MERGE=DIRTY MERGEABLE=CONFLICTING COMMENTS='[]' POLLS=99
+	export MERGE=DIRTY MERGEABLE=CONFLICTING SAID='[]' POLLS=99
 	# CodeRabbit's commit is there once the head was asked for more than POLLS times.
 	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
 case "$*" in
@@ -26,7 +26,7 @@ case "$*" in
 	say "{\"headRefOid\": \"$head\"}"
 	;;
 */commits/new*) say '{"author": {"login": "coderabbitai[bot]"}}' ;;
-*"--json comments"*) say "{\"comments\": $COMMENTS}" ;;
+*"--json comments"*) say "{\"comments\": $SAID}" ;;
 esac
 SH
 	# The wrapper waits 15 seconds between two polls.
@@ -56,7 +56,7 @@ _outcome() { jq -r .outcome .claude/logs/cr-resolve-conflict.jsonl | tail -1; }
 }
 
 @test "CodeRabbit's refusal ends it at once, with the reason" {
-	COMMENTS=$(_comment 2999-01-01T00:00:00Z "I was Unable to resolve this conflict.") \
+	SAID=$(_comment 2999-01-01T00:00:00Z "I was Unable to resolve this conflict.") \
 		run bash "$SCRIPT" --pr 7 --timeout 20
 	[ "$status" -eq 2 ]
 	[ "${lines[2]}" = "cr-resolve-conflict: CR declined (reason='unable to resolve') — falling back to manual (rc=2)" ]
@@ -65,7 +65,7 @@ _outcome() { jq -r .outcome .claude/logs/cr-resolve-conflict.jsonl | tail -1; }
 }
 
 @test "a refusal from before the question is no answer to it" {
-	COMMENTS=$(_comment 2020-01-01T00:00:00Z "Unable to resolve that one.") POLLS=1 \
+	SAID=$(_comment 2020-01-01T00:00:00Z "Unable to resolve that one.") POLLS=2 \
 		run bash "$SCRIPT" --pr 7 --timeout 20
 	[ "$status" -eq 0 ]
 	[ "${lines[2]}" = "cr-resolve-conflict: CR pushed resolution (old -> new) — success (rc=0)" ]

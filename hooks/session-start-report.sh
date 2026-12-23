@@ -181,11 +181,12 @@ if [ -d "$MAIN/.claude/local-backups/.last-run" ]; then
 		[ -n "$cron" ] || continue
 		read -r _ _ day month weekday <<<"$cron"
 		months=${month//[^,]/}
+		# Only digits of the file go into the sum: bash would run a $(...) there.
 		case "$day $month $weekday" in
 		"* * *") days=1 ;;
 		"* * "*) days=7 ;;
 		*" * "*) days=31 ;;
-		*" */"*) days=$((31 * ${month#*/})) ;;
+		*" */"*) days=$((31 * 10#0${month//[!0-9]/})) ;;
 		*) days=$((372 / (${#months} + 1))) ;; # some months of the year, as in "1,4,7,10"
 		esac
 		name=${workflow##*/}

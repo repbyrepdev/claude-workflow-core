@@ -89,7 +89,7 @@
     "hooks/restore-session-state.sh": "427b26f244cd175b640b9b1b39915174229320b2518080dfda66546c6f3dd593",
     "hooks/session-start-chmod-self-heal.sh": "7f7af91747ac4a1160ce471478045ca3b5ec34928f457393c8e7887e1825b260",
     "hooks/session-start-consumer-pin-staleness.sh": "a9de53a31e839f92ae783f9a55c092e5805dd91b9215056b8d51b58e38f88820",
-    "hooks/session-start-report.sh": "a50b20e41f51c2eb03416edd5c648de333546881221ec7cf91ffb0e46665954c",
+    "hooks/session-start-report.sh": "0c8a5546f257cd6b0186ba6a0341553db23321fca9369f79fef51ed712750329",
     "hooks/session-start-stale-pin.sh": "2d4a0fdd27b8f5cbf4b77aa881351729d3471767e4e41479939b75a34da2e9be",
     "hooks/skill-bypass-guard.sh": "a3c75c46e61cdb440ab4db9375804dbd892732d5188696642e9aafb50d9dc8af",
     "hooks/skip-env-approval-gate.sh": "f85bcbbe27b4c010d9d20163d6ae453952ce4e8d301cd3445b7d378354500568",

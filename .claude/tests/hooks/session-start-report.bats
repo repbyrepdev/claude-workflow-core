@@ -244,21 +244,22 @@ aged() {
 	local job last=.claude/local-backups/.last-run
 	mkdir -p .github/workflows "$last"
 	for job in 'daily:0 5 * * *' 'weekly:0 5 * * 0' 'monthly:0 5 1 * *' 'quarterly:0 5 1 1,4,7,10 *' \
-		'steps:0 5 1 */3 *' 'on-github:0 5 * * *'; do
+		'steps:0 5 1 */3 *' 'hostile:0 5 1 */x[$(touch${IFS}ran)] *' 'on-github:0 5 * * *'; do
 		printf 'on:\n  schedule:\n    - cron: "%s"\n' "${job#*:}" >".github/workflows/${job%%:*}.yml"
 	done
 	echo 'on: push' >.github/workflows/push.yml
 	printf '{"path": ".github/workflows/%s.yml", "state": "%s"}\n' daily disabled_manually weekly disabled_manually \
 		monthly disabled_manually quarterly disabled_manually steps disabled_manually push disabled_manually \
-		gone disabled_manually on-github active |
+		gone disabled_manually hostile disabled_manually on-github active |
 		jq -s . >"$WORKFLOWS"
-	touch "$last/daily.ts" "$last/weekly.ts" "$last/monthly.ts" "$last/quarterly.ts" "$last/steps.ts"
+	touch "$last/daily.ts" "$last/weekly.ts" "$last/monthly.ts" "$last/quarterly.ts" "$last/steps.ts" "$last/hostile.ts"
 	aged "$last/daily.ts" 1500
 	aged "$last/weekly.ts" $((7 * 1440))
 	aged "$last/monthly.ts" $((31 * 1440))
 	aged "$last/quarterly.ts" $((92 * 1440))
 	aged "$last/steps.ts" $((92 * 1440))
 	silent
+	[ ! -e ran ]
 	aged "$last/steps.ts" $((94 * 1440))
 	aged "$last/weekly.ts" $((8 * 1440))
 	rm "$last/daily.ts"
