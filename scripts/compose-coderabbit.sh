@@ -282,7 +282,8 @@ rm -f "$_mvq"
 # shellcheck source=../_lib/review-base.sh
 source "$SCRIPT_DIR/../_lib/review-base.sh"
 _brought() {
-	local top=${1%"/${2%/}"} base config path excluded changed
+	set -- "${1%/}" "${2%/}"
+	local top=${1%"/$2"} base config path excluded changed
 	[ "$1" -ef "$top/$2" ] || return 0
 	[ "$(git -C "$top" rev-parse --show-toplevel 2>/dev/null)" -ef "$top" ] || return 0
 	base=$(review_base_sha main "$top") || return 0
