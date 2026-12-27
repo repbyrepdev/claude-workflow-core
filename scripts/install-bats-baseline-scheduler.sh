@@ -521,8 +521,16 @@ _verify() {
 	# (#2730) A run that ends before its first test leaves no row below, so the
 	# baseline alone would read as "never run".
 	log=$(_job_log)
+	# The job's rows are beside its log, in the checkout that it runs in.
+	RUN_LOG=${log%/*}/${RUN_LOG##*/}
 	if [ -e "$log" ] && [ ! -r "$log" ]; then
 		echo "scheduler:  UNDETERMINABLE — the job's log exists but cannot be read, so how its last run went isn't known: $log" >&2
+		rc=1
+	fi
+	# launchd and cron open the log first and start nothing when they can't.
+	# Only launchd says so, and only until the next login.
+	if { [ -e "$log" ] && [ ! -w "$log" ]; } || { [ ! -e "$log" ] && [ -d "${log%/*}" ] && [ ! -w "${log%/*}" ]; }; then
+		echo "scheduler:  the job CANNOT START — its log can't be written: $log" >&2
 		rc=1
 	fi
 	failure=$(_last_failure "$log")

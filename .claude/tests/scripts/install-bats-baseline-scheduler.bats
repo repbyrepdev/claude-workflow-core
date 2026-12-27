@@ -913,7 +913,7 @@ STUB
 	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
 	mkdir "$WORK/scripts"
 	# A suite's output can hold anything, a NUL byte too.
-	printf '#!/bin/bash\nprintf "a\\0b\\n"\nexit "$(cat code)"\n' >"$WORK/scripts/test.sh"
+	printf '#!/bin/bash\nprintf "a\\0b\\n"\necho "the reason" >&2\nexit "$(cat code)"\n' >"$WORK/scripts/test.sh"
 	chmod +x "$WORK/scripts/test.sh"
 	for SCHED_PLATFORM in launchd cron; do
 		rm -f "$log"
@@ -928,6 +928,10 @@ STUB
 		[ "$status" -eq 1 ] || return 1
 		[[ $output == *"scheduler:  the job's last run FAILED (exit code 2, "*"). Its log: $log"* ]] || {
 			echo "$SCHED_PLATFORM: the failed run is not named: $output"
+			return 1
+		}
+		grep -aqx 'the reason' "$log" || {
+			echo "$SCHED_PLATFORM: what the run said on stderr isn't in that log"
 			return 1
 		}
 		echo 0 >"$WORK/code"
@@ -960,9 +964,9 @@ _minutes_ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ag
 	git -C "$WORK" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
 	git -C "$WORK" worktree add -q "$WORK/other"
 	root=$(git -C "$WORK" rev-parse --show-toplevel)
-	mkdir -p "$WORK/other/.claude/logs"
-	# With a fresh baseline there only the job can make --verify fail.
-	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$WORK/other/.claude/logs/bats-run.jsonl"
+	# The job writes its rows in the checkout that installed it, and the other
+	# one has none. With a fresh one only the job can make --verify fail.
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
 	_sched --install
 	[ "$status" -eq 0 ]
 	_sched --verify "$WORK/other"
@@ -973,7 +977,7 @@ _minutes_ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ag
 	[[ $output == *"last run FAILED (exit code 1, Sun Dec 27 03:50:00 EST 2026). Its log: $root/.claude/logs/bats-baseline.log"* ]]
 }
 
-@test "#2730: --verify also says when launchd couldn't start the job, or when the job's log can't be read" {
+@test "#2730: --verify also says when launchd couldn't start the job, or when the job's log can't be read or written" {
 	local log="$WORK/.claude/logs/bats-baseline.log"
 	[ "$(id -u)" != 0 ] || skip "root reads any file (#2730)"
 	_stub_scheduler
@@ -981,22 +985,41 @@ _minutes_ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ag
 	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
 	_sched --install
 	[ "$status" -eq 0 ]
-	echo 'baseline job: ended with exit code 0, Sun Dec 20 03:50:00 EST 2026' >"$log"
-	for says in '(never exited)' 0; do
-		printf '\tstate = not running\n\tlast exit code = %s\n' "$says" >"$LAUNCHCTL_STATE.says"
+	# No log, one that an older version of the job wrote, and a good run's.
+	for line in '' 'ERROR: bats not installed' 'baseline job: ended with exit code 0, Sun Dec 20 03:50:00 EST 2026'; do
+		rm -f "$log"
+		[ -z "$line" ] || echo "$line" >"$log"
+		for says in '(never exited)' 0; do
+			printf '\tstate = not running\n\tlast exit code = %s\n' "$says" >"$LAUNCHCTL_STATE.says"
+			_sched --verify
+			[ "$status" -eq 0 ] || return 1
+		done
+		# What launchd says when it can't write the log, which then holds nothing new.
+		printf '\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n' >"$LAUNCHCTL_STATE.says"
 		_sched --verify
-		[ "$status" -eq 0 ] || return 1
+		[ "$status" -eq 1 ] || return 1
+		[[ $output == *"the job's last run FAILED (exit code 78: EX_CONFIG, by launchd). Its log: "* ]] || return 1
 	done
-	# What launchd says when it can't write the log: the log then holds nothing new.
-	printf '\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n' >"$LAUNCHCTL_STATE.says"
-	_sched --verify
-	[ "$status" -eq 1 ]
-	[[ $output == *"the job's last run FAILED (exit code 78: EX_CONFIG, by launchd). Its log: "* ]] || return 1
 	rm "$LAUNCHCTL_STATE.says"
-	chmod 000 "$log"
+	# After the next login launchd has forgotten that, and cron never says it.
+	chmod 444 "$log"
 	_sched --verify
 	[ "$status" -eq 1 ]
-	[[ $output == *"the job's log exists but cannot be read"* ]]
+	[[ $output == *"the job CANNOT START — its log can't be written: "*"/bats-baseline.log"* ]] || return 1
+	chmod 200 "$log"
+	_sched --verify
+	[ "$status" -eq 1 ]
+	[[ $output == *"the job's log exists but cannot be read"* ]] || return 1
+	rm -f "$log"
+	chmod 555 "${log%/*}"
+	_sched --verify
+	chmod 755 "${log%/*}"
+	[ "$status" -eq 1 ]
+	[[ $output == *"the job CANNOT START"* ]] || return 1
+	# launchd makes a folder that isn't there.
+	rm -r "${log%/*}"
+	_sched --verify
+	[[ $output != *"CANNOT START"* ]]
 }
 
 @test "#2709: --install replaces an older cron entry, and --uninstall removes one by its tag" {
