@@ -132,11 +132,11 @@ if [ -z "${SCHED_NEW_BASH:-}" ]; then
 	done
 fi
 SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
-# Where the job looks for programs (#2730): in Homebrew's folders, or in the
-# ones that SCHED_PATH names in their place, then in the system's. Never this
-# shell's path: --verify compares the installed command with the one it would
-# write.
-SCHED_PATH=${SCHED_PATH:-/opt/homebrew/bin:/usr/local/bin}:/usr/bin:/bin:/usr/sbin:/sbin
+# Where the job looks for programs (#2730): in the folders that SCHED_PATH
+# names, then in Homebrew's (SCHED_BREW_PATH: testing) and the system's. Never
+# this shell's path: --verify compares the installed command with the one it
+# would write.
+SCHED_PATH=${SCHED_PATH:+$SCHED_PATH:}${SCHED_BREW_PATH:-/opt/homebrew/bin:/usr/local/bin}:/usr/bin:/bin:/usr/sbin:/sbin
 case "$SCHED_PATH" in
 *[!a-zA-Z0-9/._:-]*)
 	echo "install-bats-baseline-scheduler: REFUSING — SCHED_PATH contains a character that cannot be safely written into a launchd plist or a crontab line:" >&2
@@ -164,7 +164,8 @@ install-bats-baseline-scheduler.sh — weekly bats baseline scheduler
   --dry-run     print what would be scheduled, change nothing
 
 Env, the same in every call:
-  SCHED_PATH=DIR[:DIR...]       where bats is, if not in Homebrew's folders
+  SCHED_PATH=DIR[:DIR...]       where bats is, if not in Homebrew's folders,
+                                which the job looks in too
   SCHED_NEW_BASH=FILE           a bash 4+, if not Homebrew's
   SCHED_PLATFORM=launchd|cron   force a back-end (testing)
 
@@ -288,18 +289,33 @@ _install_state() {
 	esac
 }
 
+# The log that the job writes to. launchd has one job for this Mac, and its log
+# is in the checkout that installed it, which may be another one than this.
+_job_log() {
+	local log=""
+	[ "$PLATFORM" != launchd ] || log=$(sed -n 's|.*<key>StandardOutPath</key><string>\(.*\)</string>.*|\1|p' "$PLIST" 2>/dev/null) || true
+	printf '%s\n' "${log:-$BASELINE_LOG}"
+}
+
 # How the job's last run went wrong, by the two lines that it writes into its
-# log. Empty when it ended well, when it is running, or when no run has written
-# there yet.
+# log $1, or by launchd: when that can't write the log, it starts nothing, and
+# only its exit code says so. Empty when the run ended well, when it goes on,
+# or when there was none.
 _last_failure() {
-	local last
-	last=$(grep -a '^baseline job: ' "$BASELINE_LOG" 2>/dev/null | tail -1) || return 0
+	local last code=""
+	last=$(grep -a '^baseline job: ' "$1" 2>/dev/null | tail -1) || last=""
 	last=${last#baseline job: }
 	case "$last" in
-	'ended with exit code 0, '*) ;;
+	'' | 'ended with exit code 0, '*)
+		[ "$PLATFORM" != launchd ] || code=$(launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = //p') || true
+		case "$code" in
+		'' | 0 | '(never exited)') ;;
+		*) printf 'exit code %s, by launchd\n' "$code" ;;
+		esac
+		;;
 	'ended with '*) printf '%s\n' "${last#ended with }" ;;
 	# A suite writes a line when it ends, and none takes an hour.
-	*) [ -z "$(find "$BASELINE_LOG" -mmin +60)" ] || printf 'cut off, %s\n' "$last" ;;
+	*) [ -z "$(find "$1" -mmin +60)" ] || printf 'cut off, %s\n' "$last" ;;
 	esac
 }
 
@@ -479,7 +495,7 @@ _verify() {
 	# unfalsifiable "cron may be broken" case this script exists to end,
 	# and it is not the same as absent (different fix) or unknown (no
 	# answer at all).
-	local rc=0 state failure
+	local rc=0 state log failure
 	state=$(_install_state)
 	case "$state" in
 	loaded)
@@ -504,9 +520,14 @@ _verify() {
 	esac
 	# (#2730) A run that ends before its first test leaves no row below, so the
 	# baseline alone would read as "never run".
-	failure=$(_last_failure)
+	log=$(_job_log)
+	if [ -e "$log" ] && [ ! -r "$log" ]; then
+		echo "scheduler:  UNDETERMINABLE — the job's log exists but cannot be read, so how its last run went isn't known: $log" >&2
+		rc=1
+	fi
+	failure=$(_last_failure "$log")
 	if [ -n "$failure" ]; then
-		echo "scheduler:  the job's last run FAILED ($failure). Its log: $BASELINE_LOG" >&2
+		echo "scheduler:  the job's last run FAILED ($failure). Its log: $log" >&2
 		rc=1
 	fi
 
