@@ -45,6 +45,10 @@ set -euo pipefail
 # command passed `--full`, a flag scripts/test.sh does not have: it would have
 # failed at once, every week, had the job ever been installed.
 #
+# (#2730) Both get SCHED_PATH as their search path. launchd and cron start a
+# job without Homebrew's folders, where bats is: the first scheduled run ended
+# within a second, without a test, while every run by hand worked.
+#
 # `--baseline` stamps every JSONL row with `baseline: true`, which is what
 # the push gate's 7-day window reads. `TEST_SH_FULL_OK=1` is required
 # because a bare `scripts/test.sh` is refused by design (it defeats the
@@ -126,8 +130,19 @@ if [ -z "${SCHED_NEW_BASH:-}" ]; then
 	done
 fi
 SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
+# Where the job looks for programs (#2730). A constant, not this shell's path:
+# --verify compares the installed command with the one it would write. The
+# environment may name another one (testing, or bats elsewhere).
+SCHED_PATH=${SCHED_PATH:-/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}
+case "$SCHED_PATH" in
+*[!a-zA-Z0-9/._:-]*)
+	echo "install-bats-baseline-scheduler: REFUSING — SCHED_PATH contains a character that cannot be safely written into a launchd plist or a crontab line:" >&2
+	echo "  $SCHED_PATH" >&2
+	exit 2
+	;;
+esac
 # No "&", "<" or "%" in the command: it goes into the plist and the crontab as it is.
-SCHED_CMD="{ TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; old=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; exit \$((old | \$?)); }"
+SCHED_CMD="{ export PATH=$SCHED_PATH; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; old=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; exit \$((old | \$?)); }"
 CRON_LINE="$SCHED_MINUTE $SCHED_HOUR * * $SCHED_WEEKDAY cd $REPO_ROOT && $SCHED_CMD >>$BASELINE_LOG 2>&1"
 CRON_TAG="# claude-workflow-core bats baseline (#2642)"
 
@@ -268,6 +283,15 @@ _install_state() {
 	esac
 }
 
+# How the job's last run failed, in launchd's words. Empty when it ended well,
+# when none has run since the job was loaded, or when launchd can't say. cron
+# keeps no such record.
+_last_failure() {
+	[ "$PLATFORM" = launchd ] || return 0
+	launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null |
+		awk '/^\tlast (exit code = [1-9]|terminating signal = )/ { sub(/^\tlast /, ""); print }' || true
+}
+
 _is_installed() {
 	case "$(_install_state)" in loaded | outdated) ;; *) return 1 ;; esac
 }
@@ -299,6 +323,11 @@ _install() {
 	# install a job that would run weekly and vouch for nothing.
 	if [ -z "$SCHED_NEW_BASH" ]; then
 		echo "install-bats-baseline-scheduler: no bash 4+ found (tried ${SCHED_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}) — the baseline must run under bash 3.2 AND a modern bash to count. brew install bash, or set SCHED_NEW_BASH." >&2
+		exit 2
+	fi
+	# (#2730) What this shell finds says nothing about the job.
+	if ! (PATH=$SCHED_PATH && command -v bats) >/dev/null 2>&1; then
+		echo "install-bats-baseline-scheduler: no bats on the job's search path ($SCHED_PATH) — it would run no test. brew install bats-core, or set SCHED_PATH." >&2
 		exit 2
 	fi
 	mkdir -p "$LOG_DIR" || {
@@ -439,7 +468,7 @@ _verify() {
 	# unfalsifiable "cron may be broken" case this script exists to end,
 	# and it is not the same as absent (different fix) or unknown (no
 	# answer at all).
-	local rc=0 state
+	local rc=0 state failure
 	state=$(_install_state)
 	case "$state" in
 	loaded)
@@ -462,6 +491,13 @@ _verify() {
 		rc=1
 		;;
 	esac
+	# (#2730) A run that ends before its first test leaves no row below, so the
+	# baseline alone would read as "never run".
+	failure=$(_last_failure)
+	if [ -n "$failure" ]; then
+		echo "scheduler:  the job's last run FAILED ($failure). Its log: $BASELINE_LOG" >&2
+		rc=1
+	fi
 
 	# ABSENT and UNREADABLE are different facts with different fixes, and
 	# `[ ! -r ]` was true of both — so a permissions problem was reported as
