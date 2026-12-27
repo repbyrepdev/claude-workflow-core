@@ -45,6 +45,12 @@ set -euo pipefail
 # command passed `--full`, a flag scripts/test.sh does not have: it would have
 # failed at once, every week, had the job ever been installed.
 #
+# (#2730) Both get SCHED_PATH as their search path. launchd and cron start a
+# job without Homebrew's folders, where bats is: the first scheduled run ended
+# within a second, without a test, while every run by hand worked. The job also
+# writes its start and its end into its log, where --verify reads how the last
+# run went: launchd forgets that at the next login, and cron never knows it.
+#
 # `--baseline` stamps every JSONL row with `baseline: true`, which is what
 # the push gate's 7-day window reads. `TEST_SH_FULL_OK=1` is required
 # because a bare `scripts/test.sh` is refused by design (it defeats the
@@ -126,8 +132,20 @@ if [ -z "${SCHED_NEW_BASH:-}" ]; then
 	done
 fi
 SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
+# Where the job looks for programs (#2730): in the folders that SCHED_PATH
+# names, then in Homebrew's (SCHED_BREW_PATH: testing) and the system's. Never
+# this shell's path: --verify compares the installed command with the one it
+# would write.
+SCHED_PATH=${SCHED_PATH:+$SCHED_PATH:}${SCHED_BREW_PATH:-/opt/homebrew/bin:/usr/local/bin}:/usr/bin:/bin:/usr/sbin:/sbin
+case "$SCHED_PATH" in
+*[!a-zA-Z0-9/._:-]*)
+	echo "install-bats-baseline-scheduler: REFUSING — SCHED_PATH contains a character that cannot be safely written into a launchd plist or a crontab line:" >&2
+	echo "  $SCHED_PATH" >&2
+	exit 2
+	;;
+esac
 # No "&", "<" or "%" in the command: it goes into the plist and the crontab as it is.
-SCHED_CMD="{ TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; old=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; exit \$((old | \$?)); }"
+SCHED_CMD="{ export PATH=$SCHED_PATH; echo \"baseline job: started \$(date)\"; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; rc=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; rc=\$((rc | \$?)); echo \"baseline job: ended with exit code \$rc, \$(date)\"; exit \$rc; }"
 CRON_LINE="$SCHED_MINUTE $SCHED_HOUR * * $SCHED_WEEKDAY cd $REPO_ROOT && $SCHED_CMD >>$BASELINE_LOG 2>&1"
 CRON_TAG="# claude-workflow-core bats baseline (#2642)"
 
@@ -145,7 +163,10 @@ install-bats-baseline-scheduler.sh — weekly bats baseline scheduler
   --uninstall   remove it
   --dry-run     print what would be scheduled, change nothing
 
-Env:
+Env, the same in every call:
+  SCHED_PATH=DIR[:DIR...]       where bats is, if not in Homebrew's folders,
+                                which the job looks in too
+  SCHED_NEW_BASH=FILE           a bash 4+, if not Homebrew's
   SCHED_PLATFORM=launchd|cron   force a back-end (testing)
 
 Exit: 0 ok · 1 verify found a problem · 2 usage/precondition
@@ -268,6 +289,36 @@ _install_state() {
 	esac
 }
 
+# The log that the job writes to. launchd has one job for this Mac, and its log
+# is in the checkout that installed it, which may be another one than this.
+_job_log() {
+	local log=""
+	[ "$PLATFORM" != launchd ] || log=$(sed -n 's|.*<key>StandardOutPath</key><string>\(.*\)</string>.*|\1|p' "$PLIST" 2>/dev/null) || true
+	printf '%s\n' "${log:-$BASELINE_LOG}"
+}
+
+# How the job's last run went wrong, by the two lines that it writes into its
+# log $1, or by launchd: when that can't write the log, it starts nothing, and
+# only its exit code says so. Empty when the run ended well, when it goes on,
+# or when there was none.
+_last_failure() {
+	local last code=""
+	last=$(grep -a '^baseline job: ' "$1" 2>/dev/null | tail -1) || last=""
+	last=${last#baseline job: }
+	case "$last" in
+	'' | 'ended with exit code 0, '*)
+		[ "$PLATFORM" != launchd ] || code=$(launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = //p') || true
+		case "$code" in
+		'' | 0 | '(never exited)') ;;
+		*) printf 'exit code %s, by launchd\n' "$code" ;;
+		esac
+		;;
+	'ended with '*) printf '%s\n' "${last#ended with }" ;;
+	# A suite writes a line when it ends, and none takes an hour.
+	*) [ -z "$(find "$1" -mmin +60)" ] || printf 'cut off, %s\n' "$last" ;;
+	esac
+}
+
 _is_installed() {
 	case "$(_install_state)" in loaded | outdated) ;; *) return 1 ;; esac
 }
@@ -299,6 +350,11 @@ _install() {
 	# install a job that would run weekly and vouch for nothing.
 	if [ -z "$SCHED_NEW_BASH" ]; then
 		echo "install-bats-baseline-scheduler: no bash 4+ found (tried ${SCHED_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}) — the baseline must run under bash 3.2 AND a modern bash to count. brew install bash, or set SCHED_NEW_BASH." >&2
+		exit 2
+	fi
+	# (#2730) What this shell finds says nothing about the job.
+	if ! (PATH=$SCHED_PATH && command -v bats) >/dev/null 2>&1; then
+		echo "install-bats-baseline-scheduler: no bats on the job's search path ($SCHED_PATH) — it would run no test. brew install bats-core, or name its folder in SCHED_PATH, in every call of this script." >&2
 		exit 2
 	fi
 	mkdir -p "$LOG_DIR" || {
@@ -439,14 +495,14 @@ _verify() {
 	# unfalsifiable "cron may be broken" case this script exists to end,
 	# and it is not the same as absent (different fix) or unknown (no
 	# answer at all).
-	local rc=0 state
+	local rc=0 state log failure
 	state=$(_install_state)
 	case "$state" in
 	loaded)
 		echo "scheduler:  installed and loaded ($PLATFORM)"
 		;;
 	outdated)
-		echo "scheduler:  OUTDATED ($PLATFORM) — an older version of this script installed the job, and it runs another command. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
+		echo "scheduler:  OUTDATED ($PLATFORM) — the installed job runs another command than this call would write: an older version of this script installed it, or a call with another SCHED_PATH or SCHED_NEW_BASH. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
 		rc=1
 		;;
 	written-not-loaded)
@@ -462,6 +518,26 @@ _verify() {
 		rc=1
 		;;
 	esac
+	# (#2730) A run that ends before its first test leaves no row below, so the
+	# baseline alone would read as "never run".
+	log=$(_job_log)
+	# The job's rows are beside its log, in the checkout that it runs in.
+	RUN_LOG=${log%/*}/${RUN_LOG##*/}
+	if [ -e "$log" ] && [ ! -r "$log" ]; then
+		echo "scheduler:  UNDETERMINABLE — the job's log exists but cannot be read, so how its last run went isn't known: $log" >&2
+		rc=1
+	fi
+	# launchd and cron open the log first and start nothing when they can't.
+	# Only launchd says so, and only until the next login.
+	if { [ -e "$log" ] && [ ! -w "$log" ]; } || { [ ! -e "$log" ] && [ -d "${log%/*}" ] && [ ! -w "${log%/*}" ]; }; then
+		echo "scheduler:  the job CANNOT START — its log can't be written: $log" >&2
+		rc=1
+	fi
+	failure=$(_last_failure "$log")
+	if [ -n "$failure" ]; then
+		echo "scheduler:  the job's last run FAILED ($failure). Its log: $log" >&2
+		rc=1
+	fi
 
 	# ABSENT and UNREADABLE are different facts with different fixes, and
 	# `[ ! -r ]` was true of both — so a permissions problem was reported as

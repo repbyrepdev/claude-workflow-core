@@ -359,6 +359,7 @@ print)
 	[ -s "$FAKE" ] || exit 113
 	printf 'stub: loaded from %s
 ' "$(cat "$FAKE")"
+	[ ! -e "$FAKE.says" ] || cat "$FAKE.says"
 	;;
 *) exit 2 ;;
 esac
@@ -368,15 +369,19 @@ STUB
 }
 
 # Both back-ends stubbed, plus a redirected HOME. Used by every test that
-# invokes --install or --uninstall.
+# invokes --install or --uninstall. The job's search path leads to a stub too:
+# where this machine has bats decides no test.
 _stub_scheduler() {
 	_stub_crontab
 	_stub_launchctl
+	printf '#!/bin/sh\n' >"$WORK/bin/bats"
+	chmod +x "$WORK/bin/bats"
+	export SCHED_PATH="$WORK/bin"
 	FAKEHOME="$WORK/home"
 	mkdir -p "$FAKEHOME"
 }
 
-_sched() { # $1 = args; runs with every side effect contained
+_sched() { # $1 = args, $2 = the checkout, if not $WORK; runs with every side effect contained
 	# SELF-ARMING. bats runs each @test in its own process, so a test that
 	# forgot _stub_scheduler reaches here with FAKEHOME unset — and then
 	# passes HOME="" with no launchctl stub on PATH, so _install_state
@@ -395,7 +400,24 @@ _sched() { # $1 = args; runs with every side effect contained
 		CRONTAB_FILE="$CRONTAB_FILE" \
 		LAUNCHCTL_STATE="$LAUNCHCTL_STATE" \
 		SCHED_PLATFORM="${SCHED_PLATFORM:-}" \
-		bash -c "cd '$WORK' && '$SCRIPT' $1"
+		bash -c "cd '${2:-$WORK}' && '$SCRIPT' $1"
+}
+
+# Runs the installed job's command as launchd or cron would: with their search
+# path, which has no folder of Homebrew's, with nothing else of this shell, and
+# with the log that the job names.
+_run_job() {
+	local job plist out err
+	if [ "$SCHED_PLATFORM" = cron ]; then
+		job=$(grep -F 'scripts/test.sh' "$CRONTAB_FILE" | cut -d ' ' -f 6-)
+		env -i HOME="$FAKEHOME" PATH=/usr/bin:/bin /bin/sh -c "$job"
+	else
+		plist="$FAKEHOME/Library/LaunchAgents/com.repbyrep.claude-workflow-core.bats-baseline.plist"
+		job=$(sed -n 's|^ *<string>\(cd .*\)</string>$|\1|p' "$plist" | sed 's/&amp;/\&/g')
+		out=$(sed -n 's|^ *<key>StandardOutPath</key><string>\(.*\)</string>$|\1|p' "$plist")
+		err=$(sed -n 's|^ *<key>StandardErrorPath</key><string>\(.*\)</string>$|\1|p' "$plist")
+		env -i HOME="$FAKEHOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -lc "$job" >>"$out" 2>>"$err"
+	fi
 }
 
 _stub_crontab() {
@@ -704,7 +726,7 @@ STUB
 		return 1
 	}
 	# Both runs, and their output, sit inside the cd and the log redirect.
-	grep -qF -- "&& { TEST_SH_FULL_OK=1" "$CRONTAB_FILE" || {
+	grep -qE -- '&& \{ export PATH=[^ ;]+; .*; exit \$rc; \} >>' "$CRONTAB_FILE" || {
 		echo "the two runs are not grouped after the cd: $(cat "$CRONTAB_FILE")"
 		return 1
 	}
@@ -735,15 +757,15 @@ STUB
 			return 1
 		}
 		# The second run happens either way.
-		[ "$(cat "$log")" = $'/bin/bash\n/opt/example/bin/bash' ]
+		[ "$(grep -v '^baseline job: ' "$log")" = $'/bin/bash\n/opt/example/bin/bash' ]
 	done
 	echo none >"$WORK/failing"
 	run bash -c "$job"
 	[ "$status" -eq 0 ]
 }
 
-@test "#2726: --verify tells a job that an older version installed from its own" {
-	local entry
+@test "#2726, #2730: --verify tells a job that an older version installed from its own" {
+	local entry part
 	_stub_scheduler
 	export SCHED_NEW_BASH=/opt/example/bin/bash
 	# With a fresh baseline only the job can make --verify fail.
@@ -754,25 +776,29 @@ STUB
 			entry="$FAKEHOME/Library/LaunchAgents/com.repbyrep.claude-workflow-core.bats-baseline.plist"
 		_sched --install
 		[ "$status" -eq 0 ] || return 1
-		# As 0.35.2 wrote it: the job ends like the second of its two runs.
-		sed -i.old 's/ old=[^;]*;//; s/ exit [^;]*;//' "$entry"
-		_sched --verify
-		[ "$status" -eq 1 ] || return 1
-		[[ $output == *"scheduler:  OUTDATED"*"--install"* ]] || return 1
-		_sched --dry-run
-		[[ $output == *"installed now: yes"* ]] || return 1
-		_sched --install
-		[ "$status" -eq 0 ] || return 1
-		_sched --verify
-		[ "$status" -eq 0 ] || return 1
-		[[ $output == *"scheduler:  installed and loaded"* ]] || return 1
+		# Without what the older versions lacked: its own exit code (0.35.2), its
+		# search path and its lines in the log (0.36.1).
+		for part in 'exit \$rc' 'export PATH=[^;]*' 'echo "baseline job: started[^;]*'; do
+			sed -i.old "s| $part;||" "$entry"
+			! cmp -s "$entry" "$entry.old" || return 1
+			_sched --verify
+			[ "$status" -eq 1 ] || return 1
+			[[ $output == *"scheduler:  OUTDATED"*"--install"* ]] || return 1
+			_sched --dry-run
+			[[ $output == *"installed now: yes"* ]] || return 1
+			_sched --install
+			[ "$status" -eq 0 ] || return 1
+			_sched --verify
+			[ "$status" -eq 0 ] || return 1
+			[[ $output == *"scheduler:  installed and loaded"* ]] || return 1
+		done
 	done
 	# Another repository's current entry says nothing about this one's.
 	sed -i.own 's|cd [^ ]*|cd /other/repo|' "$CRONTAB_FILE"
 	_sched --verify
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"scheduler:  NOT INSTALLED"* ]] || return 1
-	sed 's/ old=[^;]*;//; s/ exit [^;]*;//' "$CRONTAB_FILE.own" >>"$CRONTAB_FILE"
+	sed 's/ exit [^;]*;//' "$CRONTAB_FILE.own" >>"$CRONTAB_FILE"
 	_sched --verify
 	[ "$status" -eq 1 ] || return 1
 	[[ $output == *"scheduler:  OUTDATED"* ]] || return 1
@@ -799,6 +825,201 @@ STUB
 		echo "a one-shell job was installed anyway: $(cat "$CRONTAB_FILE")"
 		return 1
 	}
+}
+
+@test "#2730: the job finds the test program in the bare environment of launchd and cron" {
+	_stub_scheduler
+	mkdir "$WORK/scripts" "$WORK/brew"
+	export SCHED_NEW_BASH=/opt/example/bin/bash SCHED_PATH="$WORK/brew"
+	printf '#!/bin/sh\n' >"$WORK/brew/bats"
+	printf '#!/bin/bash\ncommand -v bats >>found\n' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/brew/bats" "$WORK/scripts/test.sh"
+	for SCHED_PLATFORM in launchd cron; do
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		rm -f "$WORK/found"
+		_run_job
+		[ "$(cat "$WORK/found")" = "$WORK/brew/bats"$'\n'"$WORK/brew/bats" ] || {
+			echo "$SCHED_PLATFORM: the two runs found: $(cat "$WORK/found")"
+			return 1
+		}
+	done
+}
+
+@test "#2730: the job looks in Homebrew's folders, and before that in the ones it is told" {
+	_stub_scheduler
+	unset SCHED_PATH
+	_sched --dry-run
+	[ "$status" -eq 0 ]
+	case "$output" in
+	*"{ export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; "*) ;;
+	*)
+		echo "not the default search path: $output"
+		return 1
+		;;
+	esac
+	# Naming the folder of bats costs the job none of its other programs.
+	export SCHED_PATH=/opt/example/bin
+	_sched --dry-run
+	[[ $output == *"{ export PATH=/opt/example/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; "* ]]
+}
+
+@test "#2730: --install refuses when the job would not find the test program" {
+	! PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v bats >/dev/null || skip "this system keeps bats in its own folders (#2730)"
+	_stub_scheduler
+	mkdir "$WORK/empty"
+	unset SCHED_PATH
+	export SCHED_NEW_BASH=/opt/example/bin/bash SCHED_BREW_PATH="$WORK/empty"
+	for SCHED_PLATFORM in launchd cron; do
+		_sched --install
+		[ "$status" -eq 2 ] || return 1
+		case "$output" in
+		*"no bats on the job's search path ($WORK/empty:"*"in every call of this script"*) ;;
+		*)
+			echo "the refusal does not say why: $output"
+			return 1
+			;;
+		esac
+	done
+	[ ! -s "$CRONTAB_FILE" ]
+	[ ! -e "$FAKEHOME/Library/LaunchAgents" ]
+}
+
+@test "#2730: a search path that could break out of the plist or the crontab line is refused" {
+	_stub_scheduler
+	for SCHED_PATH in '/my tools/bin' '/bin;id' '/bin</string>' '/bin%x' '$(id)' $'/bin\n* * * * * id'; do
+		export SCHED_PATH
+		_sched --install
+		[ "$status" -eq 2 ] || return 1
+		case "$output" in
+		*"SCHED_PATH contains a character"*) ;;
+		*)
+			echo "not refused for what it holds: $SCHED_PATH: $output"
+			return 1
+			;;
+		esac
+	done
+	[ ! -s "$CRONTAB_FILE" ]
+	[ ! -e "$FAKEHOME/Library/LaunchAgents" ]
+}
+
+@test "#2730: --verify says when the job's last run failed, and where its log is" {
+	local root log
+	_stub_scheduler
+	root=$(git -C "$WORK" rev-parse --show-toplevel)
+	log="$root/.claude/logs/bats-baseline.log"
+	export SCHED_NEW_BASH=/opt/example/bin/bash
+	# With a fresh baseline only the job can make --verify fail.
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
+	mkdir "$WORK/scripts"
+	# A suite's output can hold anything, a NUL byte too.
+	printf '#!/bin/bash\nprintf "a\\0b\\n"\necho "the reason" >&2\nexit "$(cat code)"\n' >"$WORK/scripts/test.sh"
+	chmod +x "$WORK/scripts/test.sh"
+	for SCHED_PLATFORM in launchd cron; do
+		rm -f "$log"
+		_sched --install
+		[ "$status" -eq 0 ] || return 1
+		_sched --verify
+		[ "$status" -eq 0 ] || return 1
+		echo 2 >"$WORK/code"
+		run _run_job
+		[ "$status" -eq 2 ] || return 1
+		_sched --verify
+		[ "$status" -eq 1 ] || return 1
+		[[ $output == *"scheduler:  the job's last run FAILED (exit code 2, "*"). Its log: $log"* ]] || {
+			echo "$SCHED_PLATFORM: the failed run is not named: $output"
+			return 1
+		}
+		grep -aqx 'the reason' "$log" || {
+			echo "$SCHED_PLATFORM: what the run said on stderr isn't in that log"
+			return 1
+		}
+		echo 0 >"$WORK/code"
+		run _run_job
+		[ "$status" -eq 0 ] || return 1
+		_sched --verify
+		[ "$status" -eq 0 ] || {
+			echo "$SCHED_PLATFORM: a problem after a good run: $output"
+			return 1
+		}
+	done
+	# Started, and no end: a run that goes on, until its log stood still for an hour.
+	echo 'baseline job: started Sun Dec 27 03:00:00 EST 2026' >>"$log"
+	_sched --verify
+	[ "$status" -eq 0 ]
+	touch -t "$(_minutes_ago 55)" "$log"
+	_sched --verify
+	[ "$status" -eq 0 ]
+	touch -t "$(_minutes_ago 65)" "$log"
+	_sched --verify
+	[ "$status" -eq 1 ]
+	[[ $output == *"last run FAILED (cut off, started Sun Dec 27 03:00:00 EST 2026). Its log: $log"* ]]
+}
+_minutes_ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ago" +%Y%m%d%H%M; }
+
+@test "#2730: --verify in another checkout reads the log of the one job that launchd has" {
+	local root
+	_stub_scheduler
+	export SCHED_PLATFORM=launchd SCHED_NEW_BASH=/opt/example/bin/bash
+	git -C "$WORK" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+	git -C "$WORK" worktree add -q "$WORK/other"
+	root=$(git -C "$WORK" rev-parse --show-toplevel)
+	# The job writes its rows in the checkout that installed it, and the other
+	# one has none. With a fresh one only the job can make --verify fail.
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
+	_sched --install
+	[ "$status" -eq 0 ]
+	_sched --verify "$WORK/other"
+	[ "$status" -eq 0 ]
+	echo 'baseline job: ended with exit code 1, Sun Dec 27 03:50:00 EST 2026' >"$WORK/.claude/logs/bats-baseline.log"
+	_sched --verify "$WORK/other"
+	[ "$status" -eq 1 ]
+	[[ $output == *"last run FAILED (exit code 1, Sun Dec 27 03:50:00 EST 2026). Its log: $root/.claude/logs/bats-baseline.log"* ]]
+}
+
+@test "#2730: --verify also says when launchd couldn't start the job, or when the job's log can't be read or written" {
+	local log="$WORK/.claude/logs/bats-baseline.log"
+	[ "$(id -u)" != 0 ] || skip "root reads any file (#2730)"
+	_stub_scheduler
+	export SCHED_PLATFORM=launchd SCHED_NEW_BASH=/opt/example/bin/bash
+	printf '{"ts":"%s","baseline":true}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_LOG"
+	_sched --install
+	[ "$status" -eq 0 ]
+	# No log, one that an older version of the job wrote, and a good run's.
+	for line in '' 'ERROR: bats not installed' 'baseline job: ended with exit code 0, Sun Dec 20 03:50:00 EST 2026'; do
+		rm -f "$log"
+		[ -z "$line" ] || echo "$line" >"$log"
+		for says in '(never exited)' 0; do
+			printf '\tstate = not running\n\tlast exit code = %s\n' "$says" >"$LAUNCHCTL_STATE.says"
+			_sched --verify
+			[ "$status" -eq 0 ] || return 1
+		done
+		# What launchd says when it can't write the log, which then holds nothing new.
+		printf '\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n' >"$LAUNCHCTL_STATE.says"
+		_sched --verify
+		[ "$status" -eq 1 ] || return 1
+		[[ $output == *"the job's last run FAILED (exit code 78: EX_CONFIG, by launchd). Its log: "* ]] || return 1
+	done
+	rm "$LAUNCHCTL_STATE.says"
+	# After the next login launchd has forgotten that, and cron never says it.
+	chmod 444 "$log"
+	_sched --verify
+	[ "$status" -eq 1 ]
+	[[ $output == *"the job CANNOT START — its log can't be written: "*"/bats-baseline.log"* ]] || return 1
+	chmod 200 "$log"
+	_sched --verify
+	[ "$status" -eq 1 ]
+	[[ $output == *"the job's log exists but cannot be read"* ]] || return 1
+	rm -f "$log"
+	chmod 555 "${log%/*}"
+	_sched --verify
+	chmod 755 "${log%/*}"
+	[ "$status" -eq 1 ]
+	[[ $output == *"the job CANNOT START"* ]] || return 1
+	# launchd makes a folder that isn't there.
+	rm -r "${log%/*}"
+	_sched --verify
+	[[ $output != *"CANNOT START"* ]]
 }
 
 @test "#2709: --install replaces an older cron entry, and --uninstall removes one by its tag" {
@@ -880,7 +1101,7 @@ STUB
 	}
 	local root
 	root=$(git -C "$WORK" rev-parse --show-toplevel) || return 1
-	grep -qF -- "cd $root && { TEST_SH_FULL_OK=1" "$CRONTAB_FILE" || {
+	grep -qF -- "cd $root && { export PATH=" "$CRONTAB_FILE" || {
 		echo "--install did not add this repository's entry: $(cat "$CRONTAB_FILE")"
 		return 1
 	}
