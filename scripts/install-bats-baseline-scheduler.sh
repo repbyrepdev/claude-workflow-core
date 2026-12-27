@@ -47,7 +47,9 @@ set -euo pipefail
 #
 # (#2730) Both get SCHED_PATH as their search path. launchd and cron start a
 # job without Homebrew's folders, where bats is: the first scheduled run ended
-# within a second, without a test, while every run by hand worked.
+# within a second, without a test, while every run by hand worked. The job also
+# writes its start and its end into its log, where --verify reads how the last
+# run went: launchd forgets that at the next login, and cron never knows it.
 #
 # `--baseline` stamps every JSONL row with `baseline: true`, which is what
 # the push gate's 7-day window reads. `TEST_SH_FULL_OK=1` is required
@@ -130,10 +132,11 @@ if [ -z "${SCHED_NEW_BASH:-}" ]; then
 	done
 fi
 SCHED_NEW_BASH=${SCHED_NEW_BASH:-}
-# Where the job looks for programs (#2730). A constant, not this shell's path:
-# --verify compares the installed command with the one it would write. The
-# environment may name another one (testing, or bats elsewhere).
-SCHED_PATH=${SCHED_PATH:-/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}
+# Where the job looks for programs (#2730): in Homebrew's folders, or in the
+# ones that SCHED_PATH names in their place, then in the system's. Never this
+# shell's path: --verify compares the installed command with the one it would
+# write.
+SCHED_PATH=${SCHED_PATH:-/opt/homebrew/bin:/usr/local/bin}:/usr/bin:/bin:/usr/sbin:/sbin
 case "$SCHED_PATH" in
 *[!a-zA-Z0-9/._:-]*)
 	echo "install-bats-baseline-scheduler: REFUSING — SCHED_PATH contains a character that cannot be safely written into a launchd plist or a crontab line:" >&2
@@ -142,7 +145,7 @@ case "$SCHED_PATH" in
 	;;
 esac
 # No "&", "<" or "%" in the command: it goes into the plist and the crontab as it is.
-SCHED_CMD="{ export PATH=$SCHED_PATH; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; old=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; exit \$((old | \$?)); }"
+SCHED_CMD="{ export PATH=$SCHED_PATH; echo \"baseline job: started \$(date)\"; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell $SCHED_OLD_BASH; rc=\$?; TEST_SH_FULL_OK=1 scripts/test.sh --baseline --shell ${SCHED_NEW_BASH:-<no-bash-4+>}; rc=\$((rc | \$?)); echo \"baseline job: ended with exit code \$rc, \$(date)\"; exit \$rc; }"
 CRON_LINE="$SCHED_MINUTE $SCHED_HOUR * * $SCHED_WEEKDAY cd $REPO_ROOT && $SCHED_CMD >>$BASELINE_LOG 2>&1"
 CRON_TAG="# claude-workflow-core bats baseline (#2642)"
 
@@ -160,7 +163,9 @@ install-bats-baseline-scheduler.sh — weekly bats baseline scheduler
   --uninstall   remove it
   --dry-run     print what would be scheduled, change nothing
 
-Env:
+Env, the same in every call:
+  SCHED_PATH=DIR[:DIR...]       where bats is, if not in Homebrew's folders
+  SCHED_NEW_BASH=FILE           a bash 4+, if not Homebrew's
   SCHED_PLATFORM=launchd|cron   force a back-end (testing)
 
 Exit: 0 ok · 1 verify found a problem · 2 usage/precondition
@@ -283,13 +288,19 @@ _install_state() {
 	esac
 }
 
-# How the job's last run failed, in launchd's words. Empty when it ended well,
-# when none has run since the job was loaded, or when launchd can't say. cron
-# keeps no such record.
+# How the job's last run went wrong, by the two lines that it writes into its
+# log. Empty when it ended well, when it is running, or when no run has written
+# there yet.
 _last_failure() {
-	[ "$PLATFORM" = launchd ] || return 0
-	launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null |
-		awk '/^\tlast (exit code = [1-9]|terminating signal = )/ { sub(/^\tlast /, ""); print }' || true
+	local last
+	last=$(grep -a '^baseline job: ' "$BASELINE_LOG" 2>/dev/null | tail -1) || return 0
+	last=${last#baseline job: }
+	case "$last" in
+	'ended with exit code 0, '*) ;;
+	'ended with '*) printf '%s\n' "${last#ended with }" ;;
+	# A suite writes a line when it ends, and none takes an hour.
+	*) [ -z "$(find "$BASELINE_LOG" -mmin +60)" ] || printf 'cut off, %s\n' "$last" ;;
+	esac
 }
 
 _is_installed() {
@@ -327,7 +338,7 @@ _install() {
 	fi
 	# (#2730) What this shell finds says nothing about the job.
 	if ! (PATH=$SCHED_PATH && command -v bats) >/dev/null 2>&1; then
-		echo "install-bats-baseline-scheduler: no bats on the job's search path ($SCHED_PATH) — it would run no test. brew install bats-core, or set SCHED_PATH." >&2
+		echo "install-bats-baseline-scheduler: no bats on the job's search path ($SCHED_PATH) — it would run no test. brew install bats-core, or name its folder in SCHED_PATH, in every call of this script." >&2
 		exit 2
 	fi
 	mkdir -p "$LOG_DIR" || {
@@ -475,7 +486,7 @@ _verify() {
 		echo "scheduler:  installed and loaded ($PLATFORM)"
 		;;
 	outdated)
-		echo "scheduler:  OUTDATED ($PLATFORM) — an older version of this script installed the job, and it runs another command. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
+		echo "scheduler:  OUTDATED ($PLATFORM) — the installed job runs another command than this call would write: an older version of this script installed it, or a call with another SCHED_PATH or SCHED_NEW_BASH. Run: scripts/install-bats-baseline-scheduler.sh --install" >&2
 		rc=1
 		;;
 	written-not-loaded)
