@@ -329,8 +329,6 @@ fi
 # Each consumer needs its own tokens. Print which entries the workflow
 # expects; operator creates them via `security add-generic-password`.
 expected_keychain_items=(
-	"coalesce-access-token — Coalesce API token (FCP consumers only)"
-	"coalesce-catalog-token — Coalesce Catalog token (FCP consumers only)"
 	"firecrawl-api-key — Firecrawl API key (optional)"
 	"brave-api-key — Brave Search API key (optional)"
 )

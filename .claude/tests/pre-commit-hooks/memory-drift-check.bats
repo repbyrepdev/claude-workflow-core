@@ -232,3 +232,18 @@ _touch_only() {
 	assert_output_contains "scripts/own.sh (referenced in m.md)"
 	assert_output_lacks "scripts/other.sh"
 }
+
+@test "without the variable only the consumer on the list is a root, under the home folder (#2734)" {
+	unset MEMORY_DRIFT_EXTERNAL_ROOTS
+	export HOME="$TEST_TMP/home"
+	mkdir -p "$HOME/media-server/scripts" "$HOME/pricing-team-toolkit/scripts"
+	touch "$HOME/media-server/scripts/here.sh" "$HOME/pricing-team-toolkit/scripts/there.sh"
+	printf 'See `scripts/here.sh`.\n' >"$TEST_TMP/memory/m.md"
+	_run_hook
+	[ "$status" -eq 0 ]
+	[[ $output != *"stale path"* ]] || return 1
+	printf 'See `scripts/there.sh`.\n' >"$TEST_TMP/memory/m.md"
+	_run_hook
+	[ "$status" -eq 1 ]
+	[[ $output == *"1 stale path reference(s)"* && $output == *"scripts/there.sh"* ]]
+}

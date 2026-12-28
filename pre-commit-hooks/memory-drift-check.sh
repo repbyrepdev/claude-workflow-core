@@ -48,11 +48,12 @@ fi
 
 # Resolve the external-root list once (env override, else sensible peer-repo
 # defaults under $HOME). v0.27.0 (#173 sibling): defaults make the hook useful
-# out-of-box; memory files reference paths in consumer repos (media-server,
-# pricing-team-toolkit) + the plugin cache.
+# out-of-box; memory files reference paths in the consumer repo (media-server)
+# + the plugin cache. Only a repository on the list of consumers belongs in
+# the default (#2734): the hook looks into each root's folder.
 _resolved_roots="${MEMORY_DRIFT_EXTERNAL_ROOTS:-}"
 if [ -z "$_resolved_roots" ]; then
-	_resolved_roots="$HOME/media-server:$HOME/pricing-team-toolkit"
+	_resolved_roots="$HOME/media-server"
 fi
 
 # _path_resolves <repo-relative-path> → 0 if the path points at a live file.

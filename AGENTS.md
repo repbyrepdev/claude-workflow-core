@@ -10,7 +10,7 @@ commit, PR and epic texts. Claude Code itself is configured separately via
 `claude-workflow-core` is dual-purpose:
 
 - A **Claude Code plugin** — portable workflow skills + session-resilience
-  hooks shared across consumer repos (media-server, pricing-team-toolkit).
+  hooks shared across consumer repos (`.github/consumers.yml` lists them).
 - A **pre-commit hooks repo** (`pre-commit-hooks/`) those consumers install.
 
 It is its own first consumer — it dogfoods every skill, hook, and gate it

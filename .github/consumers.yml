@@ -54,14 +54,6 @@ consumers:
       Has 19 .github/workflows/ — most domain-specific (dr-test, encrypt-corpus, etc.)
       plus 4 duplicated with plugin (pr-lint, gitleaks, pr-labeler, label-sync).
 
-  - name: pricing-team-toolkit
-    repo: FCP-Euro-Pricing-Team/pricing-team-toolkit
-    local_path: ~/pricing-team-toolkit
-    overrides_file: .claude/local-overrides.yml
-    bootstrap_date: 2026-05-15
-    contact: "@damien"
-    notes: |
-      Domain: data engineering (Coalesce, Snowflake, Sigma, Hex).
-      Thin consumer — 3 unique .claude/hooks/ (coalesce-gracie-only-gate + deps).
-      10 .github/workflows/; 4 duplicated with plugin. Domain-specific labels:
-      area:coalesce, area:hex, area:sigma, upstream:coalesce/pricing-docs.
+# (#2734) A repository that is archived on GitHub is read-only and can take no
+# change, so it is no consumer: the one that was listed here is gone. Off the
+# list, no release's cascade and no refresh reaches for it or for its folder.

@@ -1,6 +1,6 @@
 # claude-workflow-core
 
-Damien Adams' Claude Code plugin — **portable workflow skills + session-resilience hooks** shared across multiple repos (media-server, pricing-team-toolkit, etc.).
+Damien Adams' Claude Code plugin — **portable workflow skills + session-resilience hooks** shared across the repositories that consume it (`.github/consumers.yml` lists them).
 
 **Marketplace + plugin in one repo** (per Claude Code's standard pattern, see `.claude-plugin/`).
 
@@ -10,7 +10,7 @@ The current canonical version is the `version` field in `.claude-plugin/plugin.j
 
 ### Skills (18 total)
 
-**Ship-PR workflow** — extracted from homelab and FCP toolkit where they were duplicated:
+**Ship-PR workflow** — extracted from the repositories where the same skills were duplicated:
 
 | Skill | Purpose |
 | --- | --- |
@@ -151,7 +151,7 @@ After install, skills are available under the `claude-workflow-core:` namespace.
 Skills carry homelab-flavored notes in some areas (e.g. `github-pr-merge` Step 8-10 about Docker recreate / Fusion e2e tests). These are illustrative — adapt or skip per your repo:
 
 - **homelab** (`repbyrepdev/plex_arr_media_stack`) — full chain including docker recreate, e2e, tag+release
-- **FCP toolkit** (`FCP-Euro-Pricing-Team/pricing-team-toolkit`) — skip Steps 8-10 (no docker; promotion to upstream is manual via Catalog UI)
+- **a repository without containers** — skip the container steps of Step 8, and fit Steps 9-10 to how it deploys and releases
 
 If divergence becomes problematic, future v0.x can split content into `recipes/<repo>.md` overlays.
 
@@ -163,8 +163,6 @@ If divergence becomes problematic, future v0.x can split content into `recipes/<
 | v0.5 | 18 `_lib/` helpers |
 | v0.6 | ~40 generic `.claude/hooks/` (lint-gate, memory-guard, etc.) |
 | v0.7 | Portable scripts (try-free.sh, board helpers); canonical version both consumers pin to |
-
-See FCP toolkit issue [#22](https://github.com/FCP-Euro-Pricing-Team/pricing-team-toolkit/issues/22) for the full unification roadmap.
 
 ## Versioning + rollback
 
@@ -299,5 +297,6 @@ There are 4 required status checks, declared with their names in `.github/requir
 
 | Repo | Status |
 | --- | --- |
-| `repbyrepdev/plex_arr_media_stack` | Migration to plugin v0.7.0 tracked in [#22-PR6](https://github.com/FCP-Euro-Pricing-Team/pricing-team-toolkit/issues/28) |
-| `FCP-Euro-Pricing-Team/pricing-team-toolkit` | Migration tracked in [#22-PR7](https://github.com/FCP-Euro-Pricing-Team/pricing-team-toolkit/issues/29) |
+| `repbyrepdev/plex_arr_media_stack` | Its pin is the `rev:` that its `.pre-commit-config.yaml` gives this plugin |
+
+`.github/consumers.yml` is the list. A repository that is archived is no consumer (#2734).

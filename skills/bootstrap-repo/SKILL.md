@@ -5,8 +5,8 @@ description: Scaffold a NEW repository with the full claude-workflow-core workfl
 
 # bootstrap-repo
 
-One call to scaffold a new repo so it consumes the SAME workflow as media-server
-and pricing-team-toolkit, pinned to the plugin's CURRENT version (SSOT =
+One call to scaffold a new repo so it consumes the SAME workflow as the plugin's
+other consumers, pinned to the plugin's CURRENT version (SSOT =
 `.claude-plugin/plugin.json` — no hardcoded stale tag).
 
 ## Invoke
@@ -43,8 +43,7 @@ The wrapper sets `SKILL_WRAPPER=1` and execs `scripts/bootstrap-repo.sh`.
 ## Conditional-SSOT hooks (repo-specific behavior, ONE SSOT file) — #223
 
 A hook that only makes sense in ONE repo (e.g. the homelab Fusion-e2e /
-Docker-deploy gates that belong to media-server, or the
-coalesce-gracie-only-gate that belongs to pricing-team-toolkit) must NOT be a
+Docker-deploy gates that belong to media-server) must NOT be a
 local-only file living in that repo. A local-only hook can't be hash-tracked
 (`scripts/hash-drift.sh`), rots silently, and isn't propagated by bootstrap —
 the exact anti-pattern this plugin exists to kill.

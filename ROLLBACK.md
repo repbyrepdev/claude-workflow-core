@@ -6,7 +6,7 @@ If a `claude-workflow-core` release breaks consumer repos, here's how to recover
 
 | Version | Tag | Consumer SHA references |
 | --- | --- | --- |
-| v0.1.0 | (tagged on first push) | media-server: TBD · pricing-team-toolkit: TBD |
+| v0.1.0 | (tagged on first push) | media-server: TBD |
 
 ## Roll back to a prior version (consumer side)
 
@@ -31,14 +31,6 @@ If a consumer repo's PR deleted the 7 local skill copies + later the plugin brea
 ```bash
 cd ~/media-server
 # Find the pre-deletion SHA from ROLLBACK.md in this repo (or git log --oneline | grep plugin-extraction)
-git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,cr-plan}
-git commit -m "revert: restore local copies of 7 skills after plugin regression"
-```
-
-### pricing-team-toolkit
-
-```bash
-cd ~/pricing-team-toolkit
 git checkout <pre-deletion-sha> -- .claude/skills/{ack,brainstorm,creating-skills,deep-audit,memory-consolidate,retro,cr-plan}
 git commit -m "revert: restore local copies of 7 skills after plugin regression"
 ```
