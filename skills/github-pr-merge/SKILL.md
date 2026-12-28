@@ -152,6 +152,25 @@ earlier commit, when it has read the last one and nothing is open: status names
 it and still exits 0, because the gate below asks CodeRabbit for the approval
 that takes it back.
 
+### 4a+. The repository's own checks (#2733) — `.claude/hooks/*-pre-merge.sh`
+
+Once the wrapper's own checks of the pull request have passed, and before the
+approval gate below, which can post a comment, `run.sh` runs the repository's
+own pre-merge hooks: every `.claude/hooks/*-pre-merge.sh`, in name order, on
+both the immediate and the `--auto` path. Each gets two arguments: the pull
+request's number and the head that the wrapper verified.
+
+A hook that fails refuses the merge. Nothing is merged or armed, what the hook
+printed is shown, and the wrapper exits 3 (its own refusals exit 2). A hook
+file that isn't executable refuses as well: a check that can't run hasn't
+passed. A repository without such a file merges as before.
+
+What a hook checks is the repository's own business, such as a generated wiki
+that has to cover the code of the pull request. It should say what is wrong
+and how to mend it, since its output is all that the person merging sees. The
+hooks of step 7, `*-post-merge.sh`, can only warn, because by then the merge
+has landed.
+
 ### 4b. Approving-review gate (#2567) — `_approval-gate.sh`
 
 `run.sh` refuses (both immediate and `--auto` paths) unless a bot listed
