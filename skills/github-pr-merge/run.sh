@@ -32,12 +32,15 @@ set -euo pipefail
 # once this wrapper's own checks of the pull request have passed, before the
 # approval gate and the merge (or the arming), with the pull request's number
 # and the verified head as its arguments. One that fails refuses the merge,
-# and so does one that isn't executable: nothing is merged, and the exit code
-# is 3. A repository's steps after the merge are its *-post-merge.sh hooks,
-# which can only warn.
+# and so does one that can't run: nothing is merged, and the exit code is 3.
+# The hooks are those of the checkout that this runs in, so run it from a
+# current checkout of the default branch. With --auto they judge the head at
+# the arming only: GitHub merges a later push unasked. A repository's steps
+# after the merge are its *-post-merge.sh hooks, which can only warn.
 #
-# Exit codes: 0 merged (or armed); 2 a gate of this wrapper refused, or it
-# couldn't tell; 3 a pre-merge hook of the repository refused.
+# Exit code 3 is for a pre-merge hook that refused, and for nothing else. Any
+# other code but 0 is this wrapper's own trouble, before or after the merge:
+# its last lines say which.
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # v0.6.7 (#15): REPO_ROOT via git rev-parse (works whether the wrapper
@@ -216,22 +219,28 @@ stop_on_failed_checks() {
 # run_pre_merge_hooks: the repository's own checks, before anything is merged
 # or armed (#2733). Every .claude/hooks/*-pre-merge.sh, in name order, gets the
 # pull request's number and the head that this wrapper verified. A hook that
-# fails stops here with exit 3, and its output says why. A hook file that isn't
-# executable stops here too: a check that can't run must not count as passed,
-# and a file that lost its executable bit in a commit is how that happens.
+# fails stops here with exit 3, and its output says why. A hook that can't run
+# stops here too (no executable bit, or a link to nowhere): a check that can't
+# run must not count as passed. And a pull request is never judged by its own
+# copy of a check, which is what a checkout on the pull request's head has.
 run_pre_merge_hooks() {
 	local hook rc
 	for hook in "$REPO_ROOT"/.claude/hooks/*-pre-merge.sh; do
-		[ -f "$hook" ] || continue
+		[ -e "$hook" ] || [ -L "$hook" ] || continue
 		echo "=== Pre-merge hook: ${hook##*/} ==="
-		if [ ! -x "$hook" ]; then
-			echo "✗ ${hook##*/} isn't executable, so the repository's check couldn't run: PR #$PR is not merged. chmod +x it, commit that, and merge again." >&2
+		if [ "$(git -C "$REPO_ROOT" rev-parse -q --verify HEAD 2>/dev/null)" = "$HEAD_OID" ]; then
+			echo "✗ This checkout stands on the head of PR #$PR, so its hooks are the pull request's own copies: PR #$PR is not merged. Merge from a checkout of the default branch." >&2
+			exit 3
+		fi
+		if [ ! -f "$hook" ] || [ ! -x "$hook" ]; then
+			echo "✗ ${hook##*/} can't run (no executable bit, or a link to nowhere), so the repository's check didn't: PR #$PR is not merged. Mend the file, commit that, and merge again." >&2
 			exit 3
 		fi
 		rc=0
 		"$hook" "$PR" "$HEAD_OID" 2>&1 || rc=$?
 		if [ "$rc" -ne 0 ]; then
 			echo "✗ ${hook##*/} refused (exit $rc): PR #$PR is not merged. What it printed is above." >&2
+			[ "$AUTO" != "1" ] || echo "  A pull request that was armed earlier stays armed: gh pr merge --disable-auto $PR" >&2
 			exit 3
 		fi
 	done

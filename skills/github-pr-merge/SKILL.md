@@ -162,14 +162,23 @@ request's number and the head that the wrapper verified.
 
 A hook that fails refuses the merge. Nothing is merged or armed, what the hook
 printed is shown, and the wrapper exits 3 (its own refusals exit 2). A hook
-file that isn't executable refuses as well: a check that can't run hasn't
-passed. A repository without such a file merges as before.
+file that can't run refuses as well (no executable bit, or a link to
+nowhere): a check that can't run hasn't passed. A repository without such a
+file merges as before.
+
+The hooks that run are those of the checkout that the wrapper runs in. Run it
+from a current checkout of the default branch: a checkout that is behind may
+lack a hook that main has, and one that stands on the pull request's head is
+refused, since the pull request would be judged by its own copy. With `--auto`
+the hooks judge the head at the arming only. GitHub merges a later push
+without them, and a pull request that was armed before stays armed when a
+hook refuses: disarm it with `gh pr merge --disable-auto`.
 
 What a hook checks is the repository's own business, such as a generated wiki
 that has to cover the code of the pull request. It should say what is wrong
 and how to mend it, since its output is all that the person merging sees. The
-hooks of step 7, `*-post-merge.sh`, can only warn, because by then the merge
-has landed.
+post-merge hooks of step 8, `*-post-merge.sh`, can only warn, because by then
+the merge has landed.
 
 ### 4b. Approving-review gate (#2567) — `_approval-gate.sh`
 

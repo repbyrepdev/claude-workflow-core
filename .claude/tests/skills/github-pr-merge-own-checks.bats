@@ -23,7 +23,7 @@ setup() {
 	SEEN="$BATS_TEST_TMPDIR/seen"
 	# The merge itself is refused, so nothing after it runs here.
 	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
-HEAD=beadbead000011112222333344445555666bead0
+HEAD=${PR_HEAD:-beadbead000011112222333344445555666bead0}
 case "$*" in
 *mergeStateStatus*) say "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"mergeStateStatus\": \"CLEAN\",
 	\"headRefOid\": \"$HEAD\"}" ;;
@@ -51,6 +51,12 @@ _merge() {
 }
 
 _tried() { grep -q '^pr merge' "$BATS_TEST_TMPDIR/gh.log"; }
+
+# _approvers: a policy under which the approval gate asks GitHub for the reviews.
+_approvers() {
+	printf '%s\n' 'require_approving_review: true' 'approvers:' '  - coderabbitai[bot]' \
+		'nudge_comment: "@coderabbitai approve"' 'nudge_timeout_seconds: 1' >"$APPROVAL_GATE_POLICY"
+}
 
 # _never_asked PATTERN: gh got no call that holds it.
 _never_asked() {
@@ -129,7 +135,7 @@ _refused() {
 	chmod -x "$REPO/.claude/hooks/wiki-pre-merge.sh"
 	_merge
 	_refused
-	has "wiki-pre-merge.sh isn't executable"
+	has "wiki-pre-merge.sh can't run"
 	[ ! -e "$SEEN" ]
 }
 
@@ -151,13 +157,47 @@ _refused() {
 	[ ! -e "$SEEN" ]
 }
 
-@test "the hooks come before the approval gate, which is never asked after a refusal" {
-	echo 'require_approving_review: true' >"$APPROVAL_GATE_POLICY"
+@test "the hooks come before the approval gate, which is asked only once they have passed" {
+	_approvers
 	_hook wiki-pre-merge.sh 'exit 1'
 	_merge
 	_refused
 	_never_asked 'pulls/7/reviews'
-	lacks "approval gate refused"
+	_hook wiki-pre-merge.sh 'exit 0'
+	_merge
+	grep -q 'pulls/7/reviews' "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "with --auto too they stand after the wrapper's own checks and before the approval gate" {
+	_approvers
+	_hook wiki-pre-merge.sh 'exit 1'
+	HOW=--auto APPROVE=1 _merge
+	_refused
+	_never_asked 'pulls/7/reviews'
+	has "stays armed: gh pr merge --disable-auto 7"
+	rm "$SEEN"
+	CHECKS='[{"name": "verify", "state": "FAILURE", "event": "pull_request"}]' HOW=--auto APPROVE=1 _merge
+	[ "$status" -eq 2 ]
+	[ ! -e "$SEEN" ]
+	_hook wiki-pre-merge.sh 'exit 0'
+	HOW=--auto APPROVE=1 _merge
+	grep -q 'pulls/7/reviews' "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "a hook that is a link to nowhere stops the merge: it couldn't run either" {
+	ln -s "$BATS_TEST_TMPDIR/gone.sh" "$REPO/.claude/hooks/wiki-pre-merge.sh"
+	_merge
+	_refused
+	has "wiki-pre-merge.sh can't run"
+}
+
+@test "a checkout on the pull request's own head is refused: its hooks are the pull request's copies" {
+	_hook wiki-pre-merge.sh 'exit 0'
+	git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "the head"
+	PR_HEAD=$(git -C "$REPO" rev-parse HEAD) _merge
+	_refused
+	has "its hooks are the pull request's own copies"
+	[ ! -e "$SEEN" ]
 }
 
 @test "with --auto a failing hook stops it before anything is armed" {
