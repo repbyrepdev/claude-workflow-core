@@ -172,7 +172,7 @@ lack a hook that main has, and one that stands on the pull request's head is
 refused, since the pull request would be judged by its own copy. With `--auto`
 the hooks judge the head at the arming only. GitHub merges a later push
 without them, and a pull request that was armed before stays armed when a
-hook refuses: disarm it with `gh pr merge --disable-auto`.
+hook refuses: disarm it with `gh pr merge --disable-auto <number>`.
 
 What a hook checks is the repository's own business, such as a generated wiki
 that has to cover the code of the pull request. It should say what is wrong

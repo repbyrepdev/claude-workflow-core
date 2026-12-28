@@ -151,7 +151,7 @@ After install, skills are available under the `claude-workflow-core:` namespace.
 Skills carry homelab-flavored notes in some areas (e.g. `github-pr-merge` Step 8-10 about Docker recreate / Fusion e2e tests). These are illustrative — adapt or skip per your repo:
 
 - **homelab** (`repbyrepdev/plex_arr_media_stack`) — full chain including docker recreate, e2e, tag+release
-- **a repository without containers** — skip Steps 8-10
+- **a repository without containers** — skip the container steps of Step 8, and fit Steps 9-10 to how it deploys and releases
 
 If divergence becomes problematic, future v0.x can split content into `recipes/<repo>.md` overlays.
 

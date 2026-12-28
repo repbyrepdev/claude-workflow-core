@@ -241,7 +241,9 @@ _touch_only() {
 	printf 'See `scripts/here.sh`.\n' >"$TEST_TMP/memory/m.md"
 	_run_hook
 	[ "$status" -eq 0 ]
+	[[ $output != *"stale path"* ]] || return 1
 	printf 'See `scripts/there.sh`.\n' >"$TEST_TMP/memory/m.md"
 	_run_hook
 	[ "$status" -eq 1 ]
+	[[ $output == *"1 stale path reference(s)"* && $output == *"scripts/there.sh"* ]]
 }

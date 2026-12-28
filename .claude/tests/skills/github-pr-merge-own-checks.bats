@@ -50,7 +50,11 @@ _merge() {
 	run bash -c 'cd "$1" && shift && exec bash "$@"' _ "$REPO" "$SCRIPT" --pr 7 "${HOW:---yes}" </dev/null
 }
 
-_tried() { grep -q '^pr merge' "$BATS_TEST_TMPDIR/gh.log"; }
+_merge_called() { grep -q '^pr merge' "$BATS_TEST_TMPDIR/gh.log"; }
+# _tried: the wrapper went on to the merge, which the stand-in refuses.
+_tried() { _merge_called && [ "$status" -eq 2 ] && [[ $output == *"merge refused by the stub"* ]]; }
+# _gate_asked: it went on to the approval gate, which finds no review here.
+_gate_asked() { grep -q 'pulls/7/reviews' "$BATS_TEST_TMPDIR/gh.log" && [ "$status" -eq 2 ] && [[ $output == *"approval gate refused"* ]]; }
 
 # _approvers: a policy under which the approval gate asks GitHub for the reviews.
 _approvers() {
@@ -82,7 +86,7 @@ lacks() {
 
 # _refused: the repository's hook stopped the merge, and nothing was merged.
 _refused() {
-	[ "$status" -eq 3 ] && ! _tried && return 0
+	[ "$status" -eq 3 ] && ! _merge_called && return 0
 	echo "expected exit 3 and no merge call; got exit $status"
 	echo "$output"
 	cat "$BATS_TEST_TMPDIR/gh.log"
@@ -165,7 +169,7 @@ _refused() {
 	_never_asked 'pulls/7/reviews'
 	_hook wiki-pre-merge.sh 'exit 0'
 	_merge
-	grep -q 'pulls/7/reviews' "$BATS_TEST_TMPDIR/gh.log"
+	_gate_asked
 }
 
 @test "with --auto too they stand after the wrapper's own checks and before the approval gate" {
@@ -181,7 +185,7 @@ _refused() {
 	[ ! -e "$SEEN" ]
 	_hook wiki-pre-merge.sh 'exit 0'
 	HOW=--auto APPROVE=1 _merge
-	grep -q 'pulls/7/reviews' "$BATS_TEST_TMPDIR/gh.log"
+	_gate_asked
 }
 
 @test "a hook that is a link to nowhere stops the merge: it couldn't run either" {
