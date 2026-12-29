@@ -36,8 +36,9 @@ templates:
       - parent
       - area
       - description
-    # task is intentionally label-less at open — ai-triage applies
-    # area:* + priority:* server-side based on content.
+    # task is intentionally label-less at open: the form gives no label. The
+    # tool that creates the issue gives area:* and priority:* (the
+    # repository's label rules), or its triage does where it has one.
     required_labels: []
 
   epic:

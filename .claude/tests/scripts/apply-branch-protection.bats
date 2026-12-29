@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/apply-branch-protection.sh
+# covers: scripts/apply-branch-protection.sh _lib/label-rules.sh
 #
 # Tests for the SSOT → GitHub branch-protection applicator (#172) and for the
 # weekly check of it (#2720). gh is a stub that answers from files in $GH, and
@@ -27,7 +27,8 @@ setup() {
 		"api repos/testowner/testrepo/branches/main/protection") answer protection ;;
 		"issue list "*) answer issues ;;
 		"label create no-plan") : >"$GH/label" ;;
-		"issue create "*) [ -e "$GH/label" ] && cat >"$GH/text" ;;
+		"issue create "*"--label no-plan "*) [ -e "$GH/label" ] && cat >"$GH/text" ;;
+		"issue create "*) cat >"$GH/text" ;;
 		"issue edit "*) cat >"$GH/text" ;;
 		"issue close "*) ;;
 		*) exit 99 ;;
@@ -60,6 +61,24 @@ enforced() {
 		echo '[{"type": "pull_request"}]'
 		jq -n '[{type: "required_status_checks", parameters: {required_status_checks: [$ARGS.positional[] | {context: .}]}}]' --args "$@"
 	} >"$GH/rules"
+}
+
+# rules [LINE...]: the repository's own label rules, with the lines that are added to them.
+rules() {
+	cat >.github/label-rules.yml <<-'EOF'
+		schema_version: 1
+		groups:
+		  type:
+		    labels: [bug, task]
+		  area:
+		    prefix: "area:"
+		  priority:
+		    prefix: "priority:"
+		kinds:
+		  bug: bug
+		  task: task
+	EOF
+	[ "$#" -eq 0 ] || printf '%s\n' "$@" >>.github/label-rules.yml
 }
 
 apply() { run bash "$SCRIPT" "$@"; }
@@ -191,6 +210,137 @@ wrote() { grep -E '^(issue (create|edit|close)|api --method)' "$GH/calls" || tru
 	apply --check --issue
 	[ "$status" -eq 0 ]
 	[ -z "$(wrote)" ]
+}
+
+@test "--check --issue: with label rules the issue carries the labels they name, and no label is made (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label task --label area:infrastructure --label priority:p1 --body-file -" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	[ "$(grep -c 'does not require it to pass: verify$' "$GH/text")" = "1" ] || return 1
+	assert_output_lacks "no-plan"
+}
+
+@test "--check --issue: rules with no entry for this script file as before, and say so (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	rules
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label no-plan --body-file -" ] || return 1
+	[ "$(grep -c '^label create no-plan$' "$GH/calls")" = "1" ] || return 1
+	assert_output_contains "names no labels for this issue (filers.settings-check): it is filed with no-plan"
+	# An entry for another script is none for this one.
+	rm "$GH/calls" "$GH/label"
+	rules 'filers:' '  another: [task]'
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label no-plan --body-file -" ] || return 1
+}
+
+@test "--check --issue: rules that can't be read file nothing (#2740)" {
+	echo 'schema_version: 7' >.github/label-rules.yml
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "schema_version is not 1"
+	assert_output_contains "could not write the issue"
+	[ -z "$(wrote)" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	# The check itself, without --issue, needs no rules.
+	apply --check
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "DRIFT"
+}
+
+@test "--check --issue: an entry that breaks the rules, or a label list that can't be read, files nothing (#2740)" {
+	# The commit check holds an entry to the rules, but only where a repository lists it.
+	rules 'filers:' '  settings-check: [task]'
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "(filers.settings-check: task) break its own rules"
+	assert_output_contains "no area label"
+	assert_output_contains "no priority label"
+	[ -z "$(wrote)" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	# A label that the repository's list lacks.
+	printf -- '- name: "%s"\n' task area:infrastructure >.github/labels.yml
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "not a label of .github/labels.yml: priority:p1"
+	[ -z "$(wrote)" ] || return 1
+	# A label list that can't be read: the run names that file, and not the rules.
+	echo '[{"color": "ffffff"}]' >.github/labels.yml
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "labels.yml is not a list of labels that each have a name"
+	assert_output_contains "label rules could not be loaded"
+	assert_output_lacks "label-rules.yml could not be read"
+	[ -z "$(wrote)" ] || return 1
+}
+
+@test "--check --issue: an open issue that breaks the rules takes what it lacks of the entry's labels (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	local all="--add-label task --add-label area:infrastructure --add-label priority:p1"
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	# open_with LABEL...: the issue is open with these labels, and the check runs.
+	open_with() {
+		jq -n --arg t "$title" '[{number: 5, title: $t, labels: [$ARGS.positional[] | {name: .}]}]' --args "$@" >"$GH/issues"
+		rm -f "$GH/calls"
+		apply --check --issue
+	}
+	# From before the entry: with no-plan, or with no label once a label sync took that away.
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file - $all" ] || return 1
+	[ "$(grep -c 'does not require it to pass: verify$' "$GH/text")" = "1" ] || return 1
+	open_with
+	[ "$(wrote)" = "issue edit 5 --body-file - $all" ] || return 1
+	# A label that somebody gave stands: its group gets no second one, and nothing is taken off.
+	open_with no-plan priority:p0
+	[ "$(wrote)" = "issue edit 5 --body-file - --add-label task --add-label area:infrastructure" ] || return 1
+	# One that keeps the rules is only brought up to date, whatever else it carries.
+	open_with task area:infrastructure priority:p0 no-plan
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	# Without an entry, and with rules that can't be loaded, its labels are left and its text is written.
+	rules
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_lacks "it is filed with no-plan"
+	echo 'schema_version: 7' >.github/label-rules.yml
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_contains "schema_version is not 1"
+	rules 'filers:' '  settings-check: [task]'
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_contains "break its own rules"
+}
+
+@test "--check --issue: the library is found under .claude where the script is the repository's own, and its absence files nothing (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	mkdir -p scripts .claude/_lib
+	cp "$SCRIPT" scripts/apply-branch-protection.sh
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	# Rules, and no library to read them with: the issue's labels are not known.
+	run bash scripts/apply-branch-protection.sh --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "the library that reads it (_lib/label-rules.sh) is not with this script"
+	[ -z "$(wrote)" ] || return 1
+	cp "$BATS_TEST_DIRNAME/../../../_lib/label-rules.sh" .claude/_lib/
+	run bash scripts/apply-branch-protection.sh --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label task --label area:infrastructure --label priority:p1 --body-file -" ] || return 1
 }
 
 @test "--check --issue: issues that cannot be read fail the run" {

@@ -198,6 +198,12 @@ case "$TEMPLATE" in
 bug | feature | task | epic) ;;
 *)
 	echo "--template must be one of: bug, feature, task, epic (got: $TEMPLATE)" >&2
+	# (#2740) A kind of the repository's label rules that has no template of
+	# its own, such as docs: its issue takes the task template and the kind's
+	# label.
+	if lr_load "$REPO_ROOT" 2>/dev/null && _kind_label=$(lr_type_for_kind "$TEMPLATE"); then
+		echo "$TEMPLATE is a kind of .github/label-rules.yml that has no template of its own: use --template task --label $_kind_label" >&2
+	fi
 	exit 2
 	;;
 esac

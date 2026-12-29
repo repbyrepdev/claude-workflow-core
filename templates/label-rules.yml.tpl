@@ -25,7 +25,10 @@ groups:
 
 # The kind of issue names its label of the group `type`: --template of
 # github-issue-creation, --sub-type of github-epic-creation. `epic` is the
-# epic itself, which also carries the label `epic`.
+# epic itself, which also carries the label `epic`. A kind that has no
+# template of its own, as `docs` here, is a sub-issue's kind (--sub-type
+# docs); by itself such an issue is created with --template task and the
+# kind's label (--label documentation).
 kinds:
   bug: bug
   feature: enhancement
@@ -39,6 +42,15 @@ kinds:
 # exemption: what they create needs one label of each group all the same.
 automatic:
   - "auto:renovate"
+
+# The issue that one of the plugin's own scripts files in this repository
+# takes its labels from here (#2740). `settings-check` is the weekly check of
+# the required checks (.github/workflows/settings-check.yml). Where that
+# workflow is in the repository, the commit check asks for this entry; without
+# it the script files with the label no-plan, which it makes. The labels are
+# held to the rules like any issue's: one of each group, or one of `automatic`.
+# filers:
+#   settings-check: [task, "area:infrastructure", "priority:p1"]
 
 # Labels that no rule is about. Every label of .github/labels.yml is in a
 # group above, under `automatic` or here.

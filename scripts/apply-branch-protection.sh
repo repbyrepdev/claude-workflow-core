@@ -32,7 +32,14 @@ set -euo pipefail
 #   0 — applied OK / --check clean / --dry-run printed
 #   1 — --check detected drift (set differs from SSOT)
 #   2 — usage error / missing dependency / SSOT parse failure
-#   3 — gh API call failed
+#   3 — gh API call failed, or --issue could not write the issue: GitHub
+#       refused it, or the repository's label rules can't be loaded or are
+#       broken by the labels they name for it
+#
+# (#2740) The issue's labels are the repository's own where it has label rules
+# (.github/label-rules.yml, `filers.settings-check`): the script files with
+# those and creates no label. Without that entry, and in a repository without
+# rules, the issue carries no-plan as before.
 #
 # Requires: yq, jq, gh. --check needs no more than read access, --issue the
 # right to write issues, and the others a user with admin on the repo.
@@ -57,7 +64,8 @@ Exit codes:
   0  apply succeeded / dry-run printed / --check found no drift
   1  --check detected drift (current set ≠ SSOT)
   2  usage error, missing dependency, or SSOT parse failure
-  3  gh API call failed (auth, network, permissions)
+  3  gh API call failed (auth, network, permissions), or --issue could not
+     write the issue (GitHub refused it, or the label rules are no help)
 EOF
 }
 
@@ -100,6 +108,8 @@ for bin in yq jq gh; do
 		exit 2
 	fi
 done
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # gh answers for the repository of the current directory, so the list has to be
 # that one's too. A consumer runs this script from the plugin's own folder.
@@ -159,21 +169,112 @@ if [ "$(printf '%s\n' "$REQUIRED_NAMES" | awk 'NF>0' | wc -l)" != "$(printf '%s\
 fi
 REQUIRED_NAMES="$clean_names"
 
+# The labels of the issue, as arguments for gh, in ISSUE_LABELS: what the
+# repository's own rules name for it (#2740). None for a repository without
+# rules, or whose rules have no entry for this script. Fails, with a message,
+# when the rules are there and can't be loaded, and when the entry's labels
+# break them: an issue filed that way would break the rules at once. The
+# commit check holds an entry to the rules as well, but it runs only where a
+# repository lists it.
+ISSUE_LABELS=()
+_issue_labels() {
+	local lib label rc=0 broken="" unknown="" labels=()
+	ISSUE_LABELS=()
+	[ -f "$REPO_ROOT/.github/label-rules.yml" ] || return 0
+	# Beside this script: in the plugin, in a release of it that a workflow
+	# fetched for one run, and in a copy of both under .claude. Under
+	# .claude/_lib where a repository keeps this script in its own scripts/.
+	lib="$SCRIPT_DIR/../_lib/label-rules.sh"
+	[ -f "$lib" ] || lib="$REPO_ROOT/.claude/_lib/label-rules.sh"
+	if [ ! -f "$lib" ]; then
+		echo "apply-branch-protection: ERROR this repository has .github/label-rules.yml, and the library that reads it (_lib/label-rules.sh) is not with this script" >&2
+		return 1
+	fi
+	# shellcheck source=../_lib/label-rules.sh
+	. "$lib"
+	# lr_load reads the label list too, and says on the line above which of
+	# the two files it could not take.
+	lr_load "$REPO_ROOT" || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "apply-branch-protection: ERROR the repository's label rules could not be loaded, so the issue's labels are not known" >&2
+		return 1
+	fi
+	while IFS= read -r label; do
+		[ -z "$label" ] || labels+=("$label")
+	done < <(lr_filer_labels settings-check || true)
+	[ "${#labels[@]}" -gt 0 ] || return 0
+	rc=0
+	broken=$(lr_check "${labels[@]}") || rc=$?
+	if [ "$rc" -gt 1 ] || ! unknown=$(lr_unknown "${labels[@]}"); then
+		echo "apply-branch-protection: ERROR the labels of filers.settings-check could not be held to .github/label-rules.yml" >&2
+		return 1
+	fi
+	if [ -n "$broken" ] || [ -n "$unknown" ]; then
+		echo "apply-branch-protection: ERROR the labels that .github/label-rules.yml names for this issue (filers.settings-check: ${labels[*]}) break its own rules:" >&2
+		[ -z "$broken" ] || printf '%s\n' "$broken" | sed 's/^/  - /' >&2
+		[ -z "$unknown" ] || printf '%s\n' "$unknown" | sed 's|^|  - not a label of .github/labels.yml: |' >&2
+		return 1
+	fi
+	for label in "${labels[@]}"; do
+		ISSUE_LABELS+=(--label "$label")
+	done
+}
+
 # The issue that stands for the drift. $1: open or close. Its text on stdin.
 ISSUE_TITLE="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
 _track() {
-	local n=""
-	n=$(gh issue list --state open --limit 1000 --json number,title </dev/null |
-		jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty') || return 1
+	local n="" open="" label g group rc add=() have=()
+	open=$(gh issue list --state open --limit 1000 --json number,title,labels </dev/null) || return 1
+	n=$(jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty' <<<"$open") || return 1
 	case "$1:$n" in
 	close:) ;;
 	close:*) gh issue close "$n" --comment "They match again." ;;
-	# no-plan: the parser of CodeRabbit's plans leaves it alone.
 	open:)
-		gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
-		gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		_issue_labels </dev/null || return 1
+		if [ "${#ISSUE_LABELS[@]}" -gt 0 ]; then
+			gh issue create --title "$ISSUE_TITLE" "${ISSUE_LABELS[@]}" --body-file -
+		else
+			[ ! -f "$REPO_ROOT/.github/label-rules.yml" ] ||
+				echo "apply-branch-protection: .github/label-rules.yml names no labels for this issue (filers.settings-check): it is filed with no-plan" >&2
+			# no-plan: the parser of CodeRabbit's plans leaves it alone.
+			gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
+			gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		fi
 		;;
-	open:*) gh issue edit "$n" --body-file - ;;
+	open:*)
+		# An open issue that breaks the repository's label rules takes what it
+		# lacks of the entry's labels: one from before the entry, which has
+		# no-plan, or no label at all once a label sync took that away. A
+		# label that it has stands, whoever gave it: its group gets no second
+		# one, and nothing is taken off. Rules that can't be loaded, or that
+		# the entry breaks, leave its labels alone; its text is written all
+		# the same, and the lines above say what is wrong with the rules.
+		if _issue_labels </dev/null && [ "${#ISSUE_LABELS[@]}" -gt 0 ]; then
+			while IFS= read -r label; do
+				[ -z "$label" ] || have+=("$label")
+			done < <(jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].labels[]?.name' <<<"$open")
+			rc=0
+			lr_check ${have[@]+"${have[@]}"} >/dev/null || rc=$?
+			for label in "${ISSUE_LABELS[@]}"; do
+				if [ "$rc" -ne 1 ] || [ "$label" = "--label" ]; then
+					continue
+				fi
+				group=""
+				for g in $(lr_groups); do
+					[ -z "$(lr_in_group "$g" "$label")" ] || group=$g
+				done
+				if [ -n "$group" ]; then
+					[ -n "$(lr_in_group "$group" ${have[@]+"${have[@]}"})" ] || add+=(--add-label "$label")
+				else
+					case $'\n'"$(printf '%s\n' ${have[@]+"${have[@]}"})"$'\n' in
+					*$'\n'"$label"$'\n'*) ;;
+					*) add+=(--add-label "$label") ;;
+					esac
+				fi
+			done
+		fi
+		gh issue edit "$n" --body-file - ${add[@]+"${add[@]}"}
+		;;
 	esac
 }
 

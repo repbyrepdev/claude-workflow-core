@@ -185,3 +185,23 @@ created_with() { # the line of the one `issue create` call
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created_with) == *"--label dashboard --label area:streaming --label priority:p2 --label task" ]] || return 1
 }
+
+@test "a kind of the rules that has no template says how its issue is created (#2740)" {
+	# The rules of this suite have no such kind: the refusal says no more than before.
+	create docs task.md --label area:streaming --label priority:p2
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "--template must be one of: bug, feature, task, epic (got: docs)"
+	assert_output_lacks "is a kind of"
+	sed -i.bak -e 's/^    labels: \[bug, enhancement, task\]$/    labels: [bug, enhancement, task, documentation]/' \
+		-e 's/^  task: task$/  task: task\n  docs: documentation/' .github/label-rules.yml
+	[ "$(grep -c '^  docs: documentation$' .github/label-rules.yml)" = "1" ] || return 1
+	create docs task.md --label area:streaming --label priority:p2
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "--template must be one of: bug, feature, task, epic (got: docs)"
+	assert_output_contains "docs is a kind of .github/label-rules.yml that has no template of its own: use --template task --label documentation"
+	# A word that is no kind gets no such line.
+	create chore task.md --label area:streaming --label priority:p2
+	[ "$status" -eq 2 ] || return 1
+	assert_output_lacks "is a kind of"
+	[ ! -e "$GH_LOG" ] || [ "$(grep -c '^issue create' "$GH_LOG")" = "0" ] || return 1
+}

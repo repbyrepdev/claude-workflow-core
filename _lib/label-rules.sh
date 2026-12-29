@@ -23,6 +23,11 @@
 #                             that break the rules leaves it out. The tools
 #                             that create issues take no such exemption.
 #   other: [epic, plan-me]    labels that no rule is about
+#   filers:                   (#2740) the issue that one of the plugin's own
+#     settings-check:         scripts files in this repository, and the labels
+#       [task, "area:ci"]     that it carries here (_LR_FILERS has the names).
+#                             Without an entry the script files as it does in
+#                             a repository without rules.
 #
 # Every label of .github/labels.yml has exactly one place in the file: a group,
 # `automatic` or `other` (lr_check_config), so a new label says what it is.
@@ -35,6 +40,15 @@
 LR_RULES=""
 LR_LABELS="[]"
 LR_LISTED=false
+# The folder that lr_load read them in: lr_check_config looks there for the
+# workflows of the plugin's own filers.
+LR_ROOT=""
+
+# (#2740) The plugin's own scripts that file an issue in the repository they
+# run in, each as "name|the workflow that runs it there". The rule file's
+# `filers` gives such an issue its labels. The cascade's issue is not here: it
+# is filed from the plugin's release, with a label of its own.
+_LR_FILERS="settings-check|.github/workflows/settings-check.yml"
 
 # lr_file [ROOT]
 #   Prints the rule file's path. Fails when the repository has none.
@@ -71,7 +85,8 @@ lr_load() {
 		  (if ((.kinds // {}) | type) != "object" or any((.kinds // {})[]?; type != "string" or . == "") then "kinds is not a mapping from a kind to a label" else empty end),
 		  (if ((.kinds // {}) | type) == "object" and ((.kinds // {}) | length) > 0 and ((.groups | type) != "object" or (.groups | has("type") | not)) then "kinds needs a group named type" else empty end),
 		  (if ((.automatic // []) | strings_only | not) then "automatic is not a list of names" else empty end),
-		  (if ((.other // []) | strings_only | not) then "other is not a list of names" else empty end)
+		  (if ((.other // []) | strings_only | not) then "other is not a list of names" else empty end),
+		  (if ((.filers // {}) | type) != "object" or any((.filers // {})[]?; (strings_only | not) or length == 0) then "filers is not a mapping from a script\u0027s name to the labels of its issue" else empty end)
 		] | join("; ")' <<<"$json" 2>&1); then
 		echo "label rules: $file can't be checked: $said" >&2
 		return 2
@@ -81,6 +96,7 @@ lr_load() {
 		return 2
 	fi
 	LR_RULES=$json
+	LR_ROOT=$root
 	LR_LABELS="[]"
 	LR_LISTED=false
 	if [ -f "$root/.github/labels.yml" ]; then
@@ -243,21 +259,42 @@ lr_kind_for_label() {
 	printf '%s\n' "$kind"
 }
 
+# lr_filer_labels NAME
+#   Prints the labels that the rules give the issue of one of the plugin's own
+#   filers (_LR_FILERS), a line each. Fails when the rules name none for it:
+#   the script then files as it does in a repository without rules.
+lr_filer_labels() {
+	local out
+	out=$(jq -rn --argjson r "$LR_RULES" --arg n "$1" '(($r.filers // {})[$n] // [])[]') || return 1
+	[ -n "$out" ] || return 1
+	printf '%s\n' "$out"
+}
+
 # lr_check_config
 #   Prints what the rule file and .github/labels.yml disagree about, a line
 #   each: a label of the list with no place or with two, a label that the rules
-#   name (in a group, under automatic or other, or as a kind's) and the list
-#   lacks, a kind whose label is not of the group `type`, and a group `type`
-#   with no kind at all. Returns 0 when they agree, 1 otherwise.
+#   name (in a group, under automatic or other, as a kind's, or as a filer's)
+#   and the list lacks, a kind whose label is not of the group `type`, and a
+#   group `type` with no kind at all. Of `filers` it prints a name that is no
+#   filer of the plugin, labels that break the rules (an `automatic` label
+#   puts them outside, as it does an issue), and a filer whose workflow is in
+#   the folder that lr_load read while the rules name no labels for its issue.
+#   Returns 0 when they agree, 1 otherwise.
 lr_check_config() {
-	local out
-	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson listed "$LR_LISTED" "$_LR_JQ"'
+	local out entry known="[]" here="[]"
+	for entry in $_LR_FILERS; do
+		known=$(jq -c --arg n "${entry%%|*}" '. + [$n]' <<<"$known") || return 2
+		[ ! -f "$LR_ROOT/${entry#*|}" ] ||
+			here=$(jq -c --arg n "${entry%%|*}" --arg p "${entry#*|}" '. + [{name: $n, path: $p}]' <<<"$here") || return 2
+	done
+	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson listed "$LR_LISTED" \
+		--argjson known "$known" --argjson here "$here" "$_LR_JQ"'
 		def places($x): [
 			($r.groups | to_entries[] | select(. as $g | of_group($g.value; $x)) | "group \(.key)"),
 			(if any(($r.automatic // [])[]; . == $x) then "automatic" else empty end),
 			(if any(($r.other // [])[]; . == $x) then "other" else empty end)];
 		[($r.groups[] | (.labels // [])[]), ($r.automatic // [])[], ($r.other // [])[]] as $placed
-		| ($placed + [($r.kinds // {})[]]) as $named
+		| ($placed + [($r.kinds // {})[]] + [($r.filers // {})[][]]) as $named
 		| ( $have[] | . as $x | places($x) as $p
 			| if ($p | length) == 0 then "\($x) is in .github/labels.yml and has no place in the rule file: put it in a group, under automatic or under other"
 			  elif ($p | length) > 1 then "\($x) has more than one place in the rule file: \($p | join(", "))"
@@ -273,7 +310,14 @@ lr_check_config() {
 			| "kind \($k.key) names \($k.value), which is not a label of the group type" ),
 		  ( if ($r.groups | has("type")) and ((($r.kinds // {}) | length) == 0)
 			then "kinds names no kind: an issue\u0027s kind names its type, and github-epic-creation needs one for every sub-issue (--sub-type)"
-			else empty end )') || return 2
+			else empty end ),
+		  ( ($r.filers // {}) | to_entries[] | . as $f
+			| if (any($known[]; . == $f.key) | not)
+			  then "filers names \($f.key), and the plugin has no script of that name that files an issue (it has: \($known | join(", ")))"
+			  else [problems($f.value | unique; false)] | select(length > 0)
+				| "the labels of filers.\($f.key) break the rules: \(join("; "))" end ),
+		  ( $here[] | . as $w | select(($r.filers // {}) | has($w.name) | not)
+			| "\($w.path) is here, and the rule file names no labels for the issue that it files: add filers.\($w.name)" )') || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1

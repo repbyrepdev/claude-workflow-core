@@ -12,7 +12,7 @@ set -euo pipefail
 #   - gh pr create (should be github-pr-creation skill — template,
 #     labels, issue link, area detection, milestone attach)
 #   - gh issue create × N (should be github-issue-creation skill —
-#     template match, ai-triage local replica, project-board-sync)
+#     template match, the issue's labels (label rules, or the triage replica), project-board-sync)
 #   - gh pr merge (should be github-pr-merge skill — pre-merge checks,
 #     user-confirmation gate, post-merge pull + verify-specifics + tag
 #     eligibility)
@@ -285,7 +285,7 @@ fi
 # (bash double-quote escape); regex `([[:space:]]|$)` = space or EOL.
 GH_RULES=(
 	"pr[[:space:]]+create|github-pr-creation|PR creation needs template compliance (Summary/Changes/Testing/Encryption/Pre-merge/Rollback), label application, issue linking, active-milestone attach."
-	"issue[[:space:]]+create|github-issue-creation|Issue creation needs template match, ai-triage (local replica during cap-deferral) for priority/area labels + board Type pill, project-board-sync Step 9 for Status/Priority/Area field dual-write."
+	"issue[[:space:]]+create|github-issue-creation|Issue creation needs template match, the issue's labels (the repository's own rules where it has .github/label-rules.yml, else its triage replica during cap-deferral) + board Type pill, project-board-sync Step 9 for Status/Priority/Area field dual-write."
 	"pr[[:space:]]+merge|github-pr-merge|PR merge needs pre-merge check validation (all required passing), explicit user-confirmation gate, post-merge pull + deploy-verify (if compose/config touched) + tag-eligibility. Raw merge skips all of that."
 	"release[[:space:]]+create|github-pr-merge|Release create should fire via post-merge step (invokes .claude/local-backups/run-workflow.sh release during cap-deferral). Raw gh release create skips the workflow replica + auto-changelog + asset attach logic."
 )
