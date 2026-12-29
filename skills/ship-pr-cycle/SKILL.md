@@ -18,7 +18,9 @@ request).
 
 1. **Commit** with the `git-commit` skill, which runs the lint and the tests.
 2. **Review**, once, when the branch is complete:
-   - `run.sh start` writes the brief and prints one prompt.
+   - `run.sh start` writes the brief, makes the reviewer a work folder of its
+     own beside it, and prints one prompt. The brief tells the reviewer to build
+     its test cases there and to touch nothing outside it.
    - Start one fresh agent with exactly that prompt. Any general-purpose or
      reviewer type will do, but not a fork, and add nothing of your own: a
      reviewer that is told what you believe tends to agree with it.
@@ -54,7 +56,10 @@ request).
   for CodeRabbit need no second review. Past that, `run.sh start` asks for one
   of the new lines only;
 - every changed script and every changed suite has a test pass at the content being
-  pushed, from the last day, and no suite of it failed last.
+  pushed, from the last day, and no suite of it failed last. One passing suite
+  is enough for a script, unless the repository's `.claude/test-gate.yml` says
+  `push_needs: every-suite`: then every suite that names the script on its
+  `# covers:` line has to have passed. `scripts/test-touched.sh` runs them all.
 
 An amend, a squash or a rebase keeps the review. Prose, pictures and generated
 files need none, and a consumer's copies of plugin files need neither a review

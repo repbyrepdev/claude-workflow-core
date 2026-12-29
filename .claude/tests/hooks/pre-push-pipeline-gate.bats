@@ -268,6 +268,128 @@ refs/heads/feat/c $(git rev-parse HEAD) refs/heads/feat/c $ZERO40"
 	[ "$status" -eq 0 ]
 }
 
+# --- every suite that names the script (#2743) ---------------------------
+
+# The default branch has two suites that name hooks/x.sh and, when one is given,
+# a .claude/test-gate.yml of that text. The branch changes the script.
+two_suites_name_it() {
+	git checkout -q --detach origin/main
+	mkdir -p .claude/tests
+	printf '# covers: hooks/x.sh\n' >.claude/tests/x.bats
+	printf '# covers: hooks/x.sh\n' >.claude/tests/y.bats
+	[ -z "${1:-}" ] || printf '%s\n' "$1" >.claude/test-gate.yml
+	branch_review_commit suites
+	git push -q origin HEAD:main
+	git fetch -q origin
+	git checkout -q feat/b
+	git rebase -q origin/main
+	script_change
+}
+
+@test "without the setting one passing suite is enough, as before (#2743)" {
+	two_suites_name_it
+	tested hooks/x.sh
+	gate
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "where the repository asks for every suite, each one that names the script has to have passed (#2743)" {
+	two_suites_name_it 'push_needs: every-suite'
+	tested hooks/x.sh
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "these have no test pass at the content being pushed"
+	assert_output_contains "  hooks/x.sh; no pass yet: scripts/test.sh .claude/tests/y.bats"
+	assert_output_lacks "scripts/test.sh .claude/tests/x.bats"
+	assert_output_contains "Run their suites: scripts/test-touched.sh"
+	tested hooks/x.sh 60 pass y
+	gate
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "a branch cannot switch the rule off for its own push, and can switch it on (#2743)" {
+	two_suites_name_it 'push_needs: every-suite'
+	git rm -q .claude/test-gate.yml
+	branch_review_commit
+	branch_review_reviewed
+	tested hooks/x.sh
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "no pass yet: scripts/test.sh .claude/tests/y.bats"
+	echo 'push_needs: one-suite' >.claude/test-gate.yml
+	branch_review_commit
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "no pass yet: scripts/test.sh .claude/tests/y.bats"
+}
+
+@test "a branch that brings the setting is held to it (#2743)" {
+	two_suites_name_it
+	echo 'push_needs: every-suite   # all of them' >.claude/test-gate.yml
+	branch_review_commit
+	branch_review_reviewed
+	tested hooks/x.sh
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "no pass yet: scripts/test.sh .claude/tests/y.bats"
+}
+
+@test "a word that the gate does not know is refused, not read as the default (#2743)" {
+	two_suites_name_it 'push_needs: all'
+	tested hooks/x.sh
+	tested hooks/x.sh 60 pass y
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "says 'push_needs: all'. The push gate knows one-suite and every-suite."
+	assert_output_contains "cannot tell what in feat/b was tested"
+	echo 'push_needs: "every-suite"' >.claude/test-gate.yml
+	branch_review_commit
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "The push gate knows one-suite and every-suite."
+}
+
+@test "the default by name, a key in a comment and a key further in ask for one suite (#2743)" {
+	two_suites_name_it "$(printf 'other:\n  push_needs: every-suite\n# push_needs: every-suite\npush_needs: one-suite\n')"
+	tested hooks/x.sh
+	gate
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
+}
+
+@test "a changed suite needs its own pass and no other suite's, also where every suite is asked for (#2743)" {
+	two_suites_name_it 'push_needs: every-suite'
+	tested hooks/x.sh
+	tested hooks/x.sh 60 pass y
+	echo '# more' >>.claude/tests/y.bats
+	branch_review_commit
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "  .claude/tests/y.bats"
+	tested hooks/x.sh 60 pass y
+	gate
+	[ "$status" -eq 0 ]
+}
+
+@test "a _lib/test-pass.sh that cannot name the suites refuses the push where every suite is asked for (#2743)" {
+	install_copy
+	two_suites_name_it 'push_needs: every-suite'
+	tested hooks/x.sh
+	tested hooks/x.sh 60 pass y
+	GATE="$REAL/hooks/pre-push-pipeline-gate.sh"
+	gate
+	[ "$status" -eq 0 ]
+	sed -i.bak 's/^test_pass_suites_missing() {/an_older_lib_has_none() {/' "$REAL/_lib/test-pass.sh"
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "too old to say which ones"
+}
+
 @test "damaged lines in the test log are passed over" {
 	script_change
 	mkdir -p .claude/logs

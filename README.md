@@ -74,13 +74,18 @@ The installers read these lines from the first 30 of a hook, and
 1. The `git-commit` skill commits, with the lint and the tests of the changed
    scripts.
 2. One fresh agent reads the branch, once. `skills/ship-pr-cycle/run.sh start`
-   writes its brief, `hooks/branch-review-record.sh` records its report, and
+   writes its brief and makes it a work folder of its own, which the brief tells
+   it to keep to. `hooks/branch-review-record.sh` records its report, and
    `run.sh status` lists what is left to settle. Only blockers have to be
    settled: fixed, or refuted with evidence.
 3. The push. `hooks/pre-push-pipeline-gate.sh` lets a branch through once its
    review is recorded, no blocker is open, its changed scripts passed their
-   tests, and its changed suites passed. Later fixes need no second review until
-   the branch has outgrown the first (`_lib/branch-review.sh` holds the rule).
+   tests, and its changed suites passed. For a script one passing suite is
+   enough. A repository whose `.claude/test-gate.yml` says
+   `push_needs: every-suite` asks for every suite that names the script on its
+   `# covers:` line; `scripts/test-touched.sh` runs exactly those. Later fixes
+   need no second review until the branch has outgrown the first
+   (`_lib/branch-review.sh` holds the rule).
 4. CodeRabbit reviews the pull request. `run.sh pr wait` is the one waiter:
    it returns with what to do next, and knows a real verdict from a check that
    passed because the review was skipped, paused or out of allowance.

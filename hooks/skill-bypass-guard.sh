@@ -283,6 +283,9 @@ fi
 # so raw `gh` inside a --notes/--body quoted string doesn't fire. Each entry: "subcmd|skill|reason".
 # The `\$` in the grep -E below is a literal `$` passed to regex
 # (bash double-quote escape); regex `([[:space:]]|$)` = space or EOL.
+# (#2744) A subcmd that ends in "create" also holds for gh's other name for it,
+# "new" (gh issue new, gh pr new, gh release new): the loop below adds it. An
+# entry itself cannot hold a `|`, which separates its three fields.
 GH_RULES=(
 	"pr[[:space:]]+create|github-pr-creation|PR creation needs template compliance (Summary/Changes/Testing/Encryption/Pre-merge/Rollback), label application, issue linking, active-milestone attach."
 	"issue[[:space:]]+create|github-issue-creation|Issue creation needs template match, the issue's labels (the repository's own rules where it has .github/label-rules.yml, else its triage replica during cap-deferral) + board Type pill, project-board-sync Step 9 for Status/Priority/Area field dual-write."
@@ -328,6 +331,7 @@ SKILL=""
 REASON=""
 for rule in "${GH_RULES[@]}"; do
 	IFS='|' read -r subcmd skill reason <<<"$rule"
+	subcmd="${subcmd/%create/(create|new)}"
 	pattern="${CMD_SEGMENT_ANCHOR}${ENV_PREFIX}gh[[:space:]]+${subcmd}${CMD_SEGMENT_END}"
 	matched=0
 	if grep -qE "$pattern" <<<"$CMD"; then

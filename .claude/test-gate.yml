@@ -1,0 +1,10 @@
+# What a push needs of the suites of a changed script (#2743).
+# hooks/pre-push-pipeline-gate.sh reads this file in the pushed commit and in the
+# branch's base, and the stricter word holds. Keep the key at the start of its
+# line, with a bare word after it.
+#
+#   one-suite    one suite that names the script has passed, and none failed.
+#                This is what a repository without this file gets.
+#   every-suite  every suite that names the script on its first "# covers:"
+#                line has passed. scripts/test-touched.sh runs exactly those.
+push_needs: every-suite

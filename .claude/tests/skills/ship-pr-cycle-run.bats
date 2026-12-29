@@ -140,6 +140,39 @@ state() {
 	[ "$(ls -ld "$DIR" | cut -c1-10)" = "drwx------" ]
 }
 
+@test "start makes the reviewer a folder of its own, and the brief keeps it there (#2745)" {
+	local id
+	bash "$RUN" start
+	id=$(jq -r .id "$DIR/request.json")
+	[ -d "$DIR/work.$id" ]
+	# shellcheck disable=SC2012  # the mode column is what is read
+	[ "$(ls -ld "$DIR/work.$id" | cut -c1-10)" = "drwx------" ]
+	[ -z "$(ls -A "$DIR/work.$id")" ]
+	run cat "$DIR/brief.md"
+	assert_output_contains "- Your work folder: $DIR/work.$id"
+	assert_output_contains "on a small case in"
+	assert_output_contains "and write, move and delete nothing outside it."
+	assert_output_contains "leave them as they are."
+	[[ $output != *"temporary directory"* ]]
+}
+
+@test "a new review takes the earlier reviewer's folder away, the same review keeps it (#2745)" {
+	local first second
+	bash "$RUN" start
+	first=$(jq -r .id "$DIR/request.json")
+	echo case >"$DIR/work.$first/fixture"
+	bash "$RUN" start
+	[ -e "$DIR/work.$first/fixture" ]
+	echo x >c.sh
+	branch_review_commit
+	bash "$RUN" start
+	second=$(jq -r .id "$DIR/request.json")
+	[ "$second" != "$first" ]
+	[ ! -e "$DIR/work.$first" ]
+	[ -d "$DIR/work.$second" ]
+	[ "$(find "$DIR" -maxdepth 1 -name 'work.*' | wc -l | tr -d ' ')" = "1" ]
+}
+
 @test "deleted and moved files are listed apart, to be checked and not read" {
 	git mv base.txt moved.txt
 	branch_review_commit

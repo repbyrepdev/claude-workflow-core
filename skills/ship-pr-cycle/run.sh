@@ -138,6 +138,7 @@ You are the only local reviewer of this branch, and you did not write it. Read
 it once and report what is wrong. Change nothing: no edits, no commits, no
 comments anywhere. Do the reading yourself; do not hand it to other agents.
 
+- Your work folder: $DIR/work.$id
 - Repository: $REPO
 - Branch: $BRANCH, commit $HEAD_SHA
 - Read a file as reviewed with: git -C "$REPO" show $HEAD_SHA:PATH
@@ -196,9 +197,15 @@ EOF
 - Comments, documents and messages that the code contradicts.
 - The repository's own rules (CLAUDE.md, AGENTS.md).
 
-Check each suspicion before you report it: run the code on a small case in a
-temporary directory, or read the lines that settle it. Leave out matters of
+Check each suspicion before you report it: run the code on a small case in
+your work folder, or read the lines that settle it. Leave out matters of
 taste, and anything you could not back up.
+
+Your work folder is new, empty and yours alone. Build every test case in it,
+and write, move and delete nothing outside it. A temporary or scratch folder
+that your session gives you holds other work's files too, whatever they are
+called: leave them as they are. If you cannot write to your work folder, make
+one new folder with mktemp -d and keep to that one.
 
 A finding is a BLOCKER when the change should not go out with it: it breaks
 something, loses data, leaks a secret, weakens a check, or makes something the
@@ -255,7 +262,12 @@ cmd_start() {
 	# recorder that is about to store its report then finds none, and does not
 	# store it as a review of this commit.
 	rm -f "$DIR"/request.* "$DIR/not-recorded" "$DIR"/rejected.*
+	# (#2745) So does the folder that the earlier reviewer worked in.
+	rm -rf "${DIR:?}"/work.*
 	id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+	# The reviewer builds its test cases here, and nowhere else: the brief names
+	# this folder. A scratch folder of its session holds other work's files.
+	mkdir -m 700 "$DIR/work.$id" || die "cannot make the reviewer's work folder $DIR/work.$id."
 	patch="$DIR/request.$id.patch"
 	branch_review_patch "$REPO" "$base" "$HEAD_SHA" "$files" >"$patch" || die "git could not diff $BRANCH."
 	room=$(branch_review_room "$patch")
