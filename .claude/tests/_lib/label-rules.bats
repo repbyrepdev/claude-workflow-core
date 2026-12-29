@@ -70,7 +70,7 @@ lib() {
 	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 	git add -A
 	run "$GATE"
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }
 
 @test "one label of each group keeps the rules; a group without one or with two is named" {
@@ -86,7 +86,7 @@ lib() {
 	assert_output_lacks "area label"
 	# A label that no rule is about changes nothing.
 	lib lr_check task area:infrastructure priority:p1 epic plan-me
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }
 
 @test "an issue with an automatic label is outside the rules, unless the caller is strict" {
@@ -103,7 +103,7 @@ lib() {
 	[ "$status" -eq 1 ] || return 1
 	[ "$output" = "more than one type label: bug, enhancement" ] || return 1
 	lib lr_check --strict dashboard task area:streaming priority:p1
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }
 
 @test "a label that the repository doesn't have is named" {
@@ -113,18 +113,50 @@ lib() {
 	# Without a label list nothing can be unknown.
 	rm "$REPO/.github/labels.yml"
 	lib lr_unknown priority:banana
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A list without a label is a list: no label is on it.
+	echo '[]' >"$REPO/.github/labels.yml"
+	lib lr_unknown bug
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "bug" ] || return 1
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "bug is named in the rule file and is not in .github/labels.yml"
 }
 
 @test "the labels of a group, and the others, come back in the order given" {
 	lib lr_in_group type epic bug area:streaming enhancement
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "bug"$'\n'"enhancement" ] || return 1
 	lib lr_not_in_group type epic bug area:streaming enhancement
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "epic"$'\n'"area:streaming" ] || return 1
 	lib lr_in_group priority priority:p2 bug
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "priority:p2" ] || return 1
 	lib lr_groups
-	[ "$output" = "type"$'\n'"area"$'\n'"priority" ]
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "type"$'\n'"area"$'\n'"priority" ] || return 1
+}
+
+@test "a label that starts with a dash is a label, and no option of jq" {
+	sed -i.bak 's/^    labels: \[bug, enhancement, task, documentation\]/    labels: [bug, enhancement, task, documentation, "-s"]/' "$REPO/.github/label-rules.yml"
+	labels bug enhancement task documentation epic area:infrastructure area:streaming \
+		priority:p1 priority:p2 dashboard auto:renovate plan-me -s
+	run "$CLI" --config
+	[ "$status" -eq 0 ] || return 1
+	lib lr_check bug -s area:streaming priority:p1
+	[ "$status" -eq 1 ] || return 1
+	[ "$output" = "more than one type label: -s, bug" ] || return 1
+	lib lr_in_group type -s epic bug
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "-s"$'\n'"bug" ] || return 1
+	lib lr_not_in_group type -s epic
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "epic" ] || return 1
+	lib lr_unknown -x bug
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "-x" ] || return 1
 }
 
 @test "the kind of issue names its type, and a type names its first kind" {
@@ -133,12 +165,13 @@ lib() {
 	lib lr_type_for_kind nope
 	[ "$status" -eq 1 ] && [ -z "$output" ] || return 1
 	lib lr_kinds
+	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "bug, feature, task, docs, epic" ] || return 1
 	# feature comes before epic in the file, and both name enhancement.
 	lib lr_kind_for_label enhancement
 	[ "$status" -eq 0 ] && [ "$output" = "feature" ] || return 1
 	lib lr_kind_for_label epic
-	[ "$status" -eq 1 ] && [ -z "$output" ]
+	[ "$status" -eq 1 ] && [ -z "$output" ] || return 1
 }
 
 @test "a rule file out of shape is refused, with what is wrong" {
@@ -164,7 +197,7 @@ lib() {
 	assert_output_contains "can't be read"
 	# The command says so too, and doesn't pass.
 	run "$CLI" --config
-	[ "$status" -eq 2 ]
+	[ "$status" -eq 2 ] || return 1
 }
 
 @test "--config: every label of the list has exactly one place in the rule file" {
@@ -223,7 +256,7 @@ EOF
 	# Groups without a type need none.
 	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "type:"\n' >"$REPO/.github/label-rules.yml"
 	run "$CLI" --config
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }
 
 @test "issues that are no list are not 'none broken': empty input, an object, a file without content" {
@@ -237,12 +270,25 @@ EOF
 	[ "$status" -eq 2 ] || return 1
 	run "$CLI" --open-issues --issues-json - <<<'{}'
 	[ "$status" -eq 2 ] || return 1
-	# An issue without its labels is no answer either.
+	# Blanks alone are no list, and neither are two lists.
+	run "$CLI" --open-issues --issues-json - <<<"   "
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'[] []'
+	[ "$status" -eq 2 ] || return 1
+	# An issue without its labels is no answer either, nor one without its
+	# number, nor a label without its name.
 	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7}]'
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'[{"labels": []}]'
+	[ "$status" -eq 2 ] || return 1
+	assert_output_lacks "#null"
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": "7", "labels": []}]'
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7, "labels": [{"color": "ffffff"}]}]'
 	[ "$status" -eq 2 ] || return 1
 	# An empty list is an answer: no open issue, none broken.
 	run "$CLI" --open-issues --issues-json - <<<'[]'
-	[ "$status" -eq 0 ] && [ -z "$output" ]
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }
 
 @test "the short form names each broken issue in a few words" {
@@ -253,7 +299,7 @@ EOF
 	[ "$status" -eq 1 ] || return 1
 	[ "${lines[0]}" = "#7 (2 type labels, no priority)" ] || return 1
 	[ "${lines[1]}" = "#9 (no type, no area, no priority)" ] || return 1
-	[ "${#lines[@]}" -eq 2 ]
+	[ "${#lines[@]}" -eq 2 ] || return 1
 }
 
 @test "--open-issues names the issues that break the rules, from a file or from GitHub" {
@@ -288,7 +334,7 @@ SH
 	# One issue.
 	run "$CLI" --issue 8
 	[ "$status" -eq 1 ] || return 1
-	[[ $output == "#8: no priority label: give one of priority:p1, priority:p2" ]]
+	[[ $output == "#8: no priority label: give one of priority:p1, priority:p2" ]] || return 1
 }
 
 @test "the command says when it can't check" {
@@ -309,6 +355,21 @@ SH
 	run "$CLI" --open-issues
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "GitHub did not give the open issues"
+	# As many issues as were asked for means that some may be unread: gh stops
+	# at its limit without a word.
+	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
+case "$1 $2" in
+"issue list") say '[{"number": 1, "labels": []}, {"number": 2, "labels": []}, {"number": 3, "labels": []}]' ;;
+esac
+SH
+	LABEL_RULES_ISSUE_LIMIT=3 run "$CLI" --open-issues
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "no more than 3 were read: the check is incomplete"
+	assert_output_lacks "#1"
+	LABEL_RULES_ISSUE_LIMIT=4 run "$CLI" --open-issues
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "#3: no type label"
+	grep -q -- '--limit 4 ' "$BATS_TEST_TMPDIR/gh.log" || return 1
 }
 
 @test "the commit check reads the staged files, not the folder" {
@@ -332,5 +393,44 @@ SH
 	printf 'schema_version: 3\n' >"$REPO/.github/label-rules.yml"
 	git add -A
 	run "$GATE"
-	[ "$status" -eq 2 ]
+	[ "$status" -eq 2 ] || return 1
+}
+
+@test "the commit check holds up only a commit that changes one of the two files" {
+	# A disagreement that is in the repository already.
+	printf -- '- name: "orphan"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	git add -A
+	git -c user.email=t@t -c user.name=t commit -q -m "a label without a place"
+	# A commit that touches neither file goes through.
+	echo x >"$REPO/other.txt"
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# One that touches the list is held to both files, whole.
+	printf -- '- name: "another"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "orphan is in .github/labels.yml and has no place in the rule file"
+	assert_output_contains "another is in .github/labels.yml and has no place in the rule file"
+	# And so is one that touches the rules.
+	git -c user.email=t@t -c user.name=t commit -q -m "one more"
+	sed -i.bak 's/^other: .*/other: [epic, plan-me, another]/' "$REPO/.github/label-rules.yml"
+	rm "$REPO/.github/label-rules.yml.bak"
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "orphan is in .github/labels.yml"
+	assert_output_lacks "another is in"
+}
+
+@test "a label without its name is no answer, whatever the groups are" {
+	# With groups by prefix such a label fails anyway; with groups by list it
+	# would count as a label that belongs to none.
+	printf 'schema_version: 1\ngroups:\n  type:\n    labels: [bug]\nkinds:\n  bug: bug\n' >"$REPO/.github/label-rules.yml"
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7, "labels": [{"color": "ffffff"}]}]'
+	[ "$status" -eq 2 ] || return 1
+	assert_output_lacks "#7"
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7, "labels": [{"name": "bug"}]}]'
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 }

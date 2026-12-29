@@ -91,7 +91,7 @@ created_with() { # the line of the one `issue create` call
 	[[ $call == *"--label area:streaming --label priority:p2 --label task"* ]] || return 1
 	[[ $call != *"needs-triage"* ]] || return 1
 	[[ $call != *"area:infrastructure"* ]] || return 1
-	[ "$(cat "$SIDE_LOG")" = "board 101" ]
+	[ "$(cat "$SIDE_LOG")" = "board 101" ] || return 1
 }
 
 @test "bug and feature name their types too, and an epic carries epic" {
@@ -108,7 +108,7 @@ created_with() { # the line of the one `issue create` call
 	run env PATH="$BIN:$PATH" "$SKILL" --template epic --title "EPIC: e" --body-file "$BATS_TEST_TMPDIR/epic.md" \
 		--yes --label area:streaming --label priority:p2
 	[ "$status" -eq 0 ] || return 1
-	[[ $(created_with) == *"--label area:streaming --label priority:p2 --label enhancement --label epic" ]]
+	[[ $(created_with) == *"--label area:streaming --label priority:p2 --label enhancement --label epic" ]] || return 1
 }
 
 @test "the caller's type stands, and the template adds none to it" {
@@ -117,7 +117,7 @@ created_with() { # the line of the one `issue create` call
 	local call
 	call=$(created_with) || return 1
 	[[ $call == *"--label bug --label area:streaming --label priority:p2" ]] || return 1
-	[[ $call != *"--label task"* ]]
+	[[ $call != *"--label task"* ]] || return 1
 }
 
 @test "a missing priority is refused: nothing is created and nothing is filled in" {
@@ -131,7 +131,7 @@ created_with() { # the line of the one `issue create` call
 	# may be more than that.
 	assert_output_contains "The type comes from --template where the rule file's kinds name it, or from --label."
 	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG" || return 1
-	[ ! -e "$SIDE_LOG" ]
+	[ ! -e "$SIDE_LOG" ] || return 1
 }
 
 @test "two labels of one group, and a label the repository lacks, are refused" {
@@ -169,7 +169,7 @@ created_with() { # the line of the one `issue create` call
 	: >"$GH_LOG"
 	create task task.md
 	[ "$status" -eq 0 ] || return 1
-	[[ $(created_with) == *"--label priority:needs-triage --label area:infrastructure" ]]
+	[[ $(created_with) == *"--label priority:needs-triage --label area:infrastructure" ]] || return 1
 }
 
 @test "a label of an automatic issue takes no refusal away" {
@@ -183,5 +183,5 @@ created_with() { # the line of the one `issue create` call
 	# With one of each it may carry the label.
 	create task task.md --label dashboard --label area:streaming --label priority:p2
 	[ "$status" -eq 0 ] || return 1
-	[[ $(created_with) == *"--label dashboard --label area:streaming --label priority:p2 --label task" ]]
+	[[ $(created_with) == *"--label dashboard --label area:streaming --label priority:p2 --label task" ]] || return 1
 }

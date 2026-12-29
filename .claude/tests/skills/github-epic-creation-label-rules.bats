@@ -139,7 +139,7 @@ nothing_created() {
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created "EPIC: the epic") == *"--label bug --label area:streaming --label priority:p1 --label epic" ]] || return 1
 	[[ $(created "sub one") == *"--label area:streaming --label priority:p1 --label task" ]] || return 1
-	[[ $(created "sub one") != *"--label bug"* ]]
+	[[ $(created "sub one") != *"--label bug"* ]] || return 1
 }
 
 @test "a label that the call creates first needs no place in the list; any other unknown one is refused" {
@@ -201,7 +201,7 @@ nothing_created() {
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created "EPIC: the epic") == *"--label epic --label area:streaming --label priority:p2 --label enhancement" ]] || return 1
 	[[ $(created "sub one") == *"--body-file $BATS_TEST_TMPDIR/sub.md --label area:streaming --label priority:p2 --label enhancement" ]] || return 1
-	[[ $(created "sub one") != *"--label epic"* ]]
+	[[ $(created "sub one") != *"--label epic"* ]] || return 1
 }
 
 @test "a label of an automatic issue takes no refusal away" {
@@ -223,5 +223,5 @@ nothing_created() {
 	# An epic without sub-issues needs none: its type is given with --label.
 	epic --label enhancement --label area:streaming --label priority:p2
 	[ "$status" -eq 0 ] || return 1
-	[[ $(created "EPIC: the epic") == *"--label enhancement --label area:streaming --label priority:p2 --label epic" ]]
+	[[ $(created "EPIC: the epic") == *"--label enhancement --label area:streaming --label priority:p2 --label epic" ]] || return 1
 }

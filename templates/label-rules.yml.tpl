@@ -34,7 +34,9 @@ kinds:
   epic: enhancement
 
 # An issue with one of these was filed by a script, with labels of its own.
-# The rules leave it alone.
+# Session start and check-label-rules.sh --open-issues leave it out of what
+# they report. The tools that create issues, and cr-plan parse, take no such
+# exemption: what they create needs one label of each group all the same.
 automatic:
   - "auto:renovate"
 

@@ -19,7 +19,9 @@
 #     feature: enhancement    github-epic-creation --sub-type, which needs a
 #     epic: enhancement       kind for every sub-issue; `epic` is the epic itself)
 #   automatic: [dashboard]    an issue with one of these was filed by a script,
-#                             with labels of its own: the rules leave it alone
+#                             with labels of its own: a report of the issues
+#                             that break the rules leaves it out. The tools
+#                             that create issues take no such exemption.
 #   other: [epic, plan-me]    labels that no rule is about
 #
 # Every label of .github/labels.yml has exactly one place in the file: a group,
@@ -27,10 +29,12 @@
 #
 # Needs yq (mikefarah) and jq.
 
-# The rules as one line of JSON, and the names in .github/labels.yml as a JSON
-# list ([] when the repository has no such file). Set by lr_load.
+# The rules as one line of JSON, the names in .github/labels.yml as a JSON
+# list, and whether the repository has that file at all (true or false): a
+# list without a label is a list, and no label is on it. Set by lr_load.
 LR_RULES=""
 LR_LABELS="[]"
+LR_LISTED=false
 
 # lr_file [ROOT]
 #   Prints the rule file's path. Fails when the repository has none.
@@ -78,12 +82,14 @@ lr_load() {
 	fi
 	LR_RULES=$json
 	LR_LABELS="[]"
+	LR_LISTED=false
 	if [ -f "$root/.github/labels.yml" ]; then
 		if ! LR_LABELS=$(yq -o=json -I=0 '[.[].name]' "$root/.github/labels.yml" 2>&1); then
 			echo "label rules: $root/.github/labels.yml can't be read: $LR_LABELS" >&2
 			LR_LABELS="[]"
 			return 2
 		fi
+		LR_LISTED=true
 	fi
 	return 0
 }
@@ -128,7 +134,7 @@ lr_check() {
 		shift
 	fi
 	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson strict "$strict" "$_LR_JQ"'
-		problems($ARGS.positional | unique; $strict)' --args "$@") || return 2
+		problems($ARGS.positional | unique; $strict)' --args -- "$@") || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1
@@ -142,7 +148,9 @@ lr_check() {
 #   or, with --brief, for a note that names many issues:
 #     #12 (no priority, 2 type labels)
 #   Returns 0 when none does, 1 when some do, and 2 when the input is not such
-#   a list. Empty input is not one: a command that failed printed nothing.
+#   a list: anything but one JSON list of issues that each have a number and
+#   labels with names. Empty input, or blanks alone, is not one: a command
+#   that failed printed nothing.
 lr_check_issues() {
 	local out input brief=false
 	if [ "${1:-}" = "--brief" ]; then
@@ -150,9 +158,11 @@ lr_check_issues() {
 		shift
 	fi
 	input=$(cat)
-	[ -n "$input" ] || return 2
-	out=$(jq -r --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson brief "$brief" "$_LR_JQ"'
-		if type != "array" then error("not a list") else .[] end
+	out=$(jq -rs --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson brief "$brief" "$_LR_JQ"'
+		if length != 1 or (.[0] | type) != "array" then error("not one list") else .[0] end
+		| if all(.[]; type == "object" and (.number | type) == "number" and (.labels | type) == "array"
+				and all(.labels[]; type == "object" and (.name | type) == "string"))
+		  then .[] else error("an issue without its number or its labels") end
 		| . as $i | ([$i.labels[].name] | unique) as $l
 		| if $brief then [brief($l)] | select(length > 0) | "#\($i.number) (\(join(", ")))"
 		  else [problems($l; false)] | select(length > 0) | "#\($i.number): \(join("; "))" end' <<<"$input" 2>/dev/null) || return 2
@@ -163,11 +173,12 @@ lr_check_issues() {
 
 # lr_unknown LABEL...
 #   Prints the labels that .github/labels.yml doesn't have, a line each.
-#   Nothing when the repository has no label list.
+#   Nothing when the repository has no such file; with a file that lists no
+#   label, every label is one it doesn't have.
 lr_unknown() {
-	jq -rn --argjson have "$LR_LABELS" '
+	jq -rn --argjson have "$LR_LABELS" --argjson listed "$LR_LISTED" '
 		$ARGS.positional | unique | .[]
-		| select(. as $x | ($have | length) > 0 and (any($have[]; . == $x) | not))' --args "$@"
+		| select(. as $x | $listed and (any($have[]; . == $x) | not))' --args -- "$@"
 }
 
 # lr_in_group GROUP LABEL...      the labels that belong to the group
@@ -177,14 +188,14 @@ lr_in_group() {
 	local group=$1
 	shift
 	jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --arg g "$group" "$_LR_JQ"'
-		($r.groups[$g] // {}) as $d | $ARGS.positional[] | select(. as $x | of_group($d; $x))' --args "$@"
+		($r.groups[$g] // {}) as $d | $ARGS.positional[] | select(. as $x | of_group($d; $x))' --args -- "$@"
 }
 
 lr_not_in_group() {
 	local group=$1
 	shift
 	jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --arg g "$group" "$_LR_JQ"'
-		($r.groups[$g] // {}) as $d | $ARGS.positional[] | select(. as $x | of_group($d; $x) | not)' --args "$@"
+		($r.groups[$g] // {}) as $d | $ARGS.positional[] | select(. as $x | of_group($d; $x) | not)' --args -- "$@"
 }
 
 # lr_groups
@@ -225,7 +236,7 @@ lr_kind_for_label() {
 #   with no kind at all. Returns 0 when they agree, 1 otherwise.
 lr_check_config() {
 	local out
-	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" "$_LR_JQ"'
+	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson listed "$LR_LISTED" "$_LR_JQ"'
 		def places($x): [
 			($r.groups | to_entries[] | select(. as $g | of_group($g.value; $x)) | "group \(.key)"),
 			(if any(($r.automatic // [])[]; . == $x) then "automatic" else empty end),
@@ -240,7 +251,7 @@ lr_check_config() {
 			| select(any($have[]; . == $x) | not)
 			| "\($x) is named \(length) times in the rule file" ),
 		  ( $named | unique[] | . as $x
-			| select(($have | length) > 0 and (any($have[]; . == $x) | not))
+			| select($listed and (any($have[]; . == $x) | not))
 			| "\($x) is named in the rule file and is not in .github/labels.yml" ),
 		  ( ($r.kinds // {}) | to_entries[] | . as $k
 			| select(of_group($r.groups.type // {}; $k.value) | not)

@@ -8,11 +8,13 @@ set -euo pipefail
 # the rules (a group, `automatic` or `other`), and every label that the rules
 # name is in the list. So a new label can't be added without saying what it is.
 #
-# It reads the STAGED files, the ones being committed, as the other gates on
-# these files do. It passes when the rule file is not in the index: a
-# repository without one has no such rules.
+# It runs when a commit changes one of the two files, and then reads both as
+# they are STAGED, whole. A commit that touches neither is not held up by a
+# disagreement that was there before. It passes when the rule file is not in
+# the index: a repository without one has no such rules.
 #
-# Wiring: .pre-commit-hooks.yaml (id: label-rules-check), pass_filenames:false.
+# Wiring: .pre-commit-hooks.yaml (id: label-rules-check), on those two files,
+# pass_filenames:false.
 #
 # Exit: 0  the two files agree, or there is no rule file
 #       1  they disagree: a line each
@@ -23,6 +25,8 @@ HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HOOK_DIR/../_lib/label-rules.sh"
 
 git rev-parse --show-toplevel >/dev/null 2>&1 || exit 0
+changed=$(git diff --cached --name-only -- .github/label-rules.yml .github/labels.yml 2>/dev/null) || exit 2
+[ -n "$changed" ] || exit 0
 git cat-file -e ":.github/label-rules.yml" 2>/dev/null || exit 0
 
 staged=$(mktemp -d -t label-rules.XXXXXX) || {

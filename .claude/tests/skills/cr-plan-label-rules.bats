@@ -96,20 +96,20 @@ args() {
 	[[ $a == *"--sub-title The library --sub-body-file "*" --sub-type feature --sub-title The wiring --sub-body-file "*" --sub-type feature" ]] || return 1
 	# The sub-issue says whose area it has.
 	grep -qx 'area:streaming (the area of the source issue #999)' "$BODIES/1.md" || return 1
-	[ "$(grep -c 'area:infrastructure' "$BODIES/2.md")" -eq 0 ]
+	[ "$(grep -c 'area:infrastructure' "$BODIES/2.md")" -eq 0 ] || return 1
 }
 
 @test "the kind follows the source issue's type" {
 	parse "plan-me,task,area:infrastructure,priority:p2"
 	[ "$status" -eq 0 ] || return 1
-	[[ $(args) == *"--label task --label area:infrastructure --label priority:p2 --sub-title The library --sub-body-file "*" --sub-type task --sub-title"* ]]
+	[[ $(args) == *"--label task --label area:infrastructure --label priority:p2 --sub-title The library --sub-body-file "*" --sub-type task --sub-title"* ]] || return 1
 }
 
 @test "a rule file with no kind named epic is enough: the epic's type is the source issue's" {
 	sed -i.bak '/^  epic: enhancement$/d' .github/label-rules.yml
 	parse "plan-me,enhancement,area:streaming,priority:p1"
 	[ "$status" -eq 0 ] || return 1
-	[[ $(args) == *"--ensure-label auto:cr-plan --label enhancement --label area:streaming --label priority:p1 --sub-title"* ]]
+	[[ $(args) == *"--ensure-label auto:cr-plan --label enhancement --label area:streaming --label priority:p1 --sub-title"* ]] || return 1
 }
 
 @test "a source issue that breaks the rules is refused before the epic tool runs" {
@@ -121,14 +121,14 @@ args() {
 	parse "plan-me,bug,enhancement,area:streaming,priority:p1"
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "more than one type label: bug, enhancement"
-	[ ! -e "$ARGS" ]
+	[ ! -e "$ARGS" ] || return 1
 }
 
 @test "a type that no kind names is refused" {
 	parse "plan-me,documentation,area:streaming,priority:p1"
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "no kind of .github/label-rules.yml names the type documentation of #999"
-	[ ! -e "$ARGS" ]
+	[ ! -e "$ARGS" ] || return 1
 }
 
 @test "an issue that a script filed is no exception: without its labels it is refused" {
@@ -140,7 +140,7 @@ args() {
 	# With one label of each group it is a source like any other.
 	parse "plan-me,dashboard,task,area:streaming,priority:p2"
 	[ "$status" -eq 0 ] || return 1
-	[[ $(args) == *"--label task --label area:streaming --label priority:p2 --sub-title"* ]]
+	[[ $(args) == *"--label task --label area:streaming --label priority:p2 --sub-title"* ]] || return 1
 }
 
 @test "without the rule file the call is as it was" {

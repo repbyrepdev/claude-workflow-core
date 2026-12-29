@@ -124,6 +124,7 @@
   name: .github/label-rules.yml and .github/labels.yml agree — every label has one place (#2738)
   entry: pre-commit-hooks/label-rules-check.sh
   language: script
+  files: ^\.github/(labels|label-rules)\.yml$
   pass_filenames: false
   stages: [pre-commit]
 
