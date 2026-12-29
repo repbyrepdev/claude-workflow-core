@@ -47,6 +47,56 @@ _run_guard() {
 	[[ $output == *'"permissionDecision":"deny"'* ]]
 }
 
+@test "gh's other name for each create command is refused like it, by the same skill (#2744)" {
+	_run_guard "gh issue new --title x"
+	[ "$status" -eq 0 ]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	[[ $output == *'github-issue-creation'* ]] || return 1
+	_run_guard "gh pr new --title x"
+	[ "$status" -eq 0 ]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	[[ $output == *'github-pr-creation'* ]] || return 1
+	_run_guard "{ gh release new v1.0.0; }"
+	[ "$status" -eq 0 ]
+	[[ $output == *'"permissionDecision":"deny"'* ]] || return 1
+	[[ $output == *'github-pr-merge'* ]]
+}
+
+@test "every name that gh's own help lists for a guarded command is refused (#2744)" {
+	# gh has to be there: this is the one test that holds the guard to gh's own
+	# list of names, and a skip would pass it without that.
+	command -v gh >/dev/null || {
+		echo "gh is not installed, so the guard cannot be held to its list of names" >&2
+		return 1
+	}
+	local cmd="" group="" verb="" name="" listed=0
+	for cmd in "issue create" "pr create" "pr merge" "release create"; do
+		read -r group verb <<<"$cmd"
+		# The block under ALIASES in the help: "  gh issue new", several with commas.
+		while IFS= read -r name; do
+			[ -n "$name" ] || continue
+			listed=$((listed + 1))
+			_run_guard "$name --title x"
+			[ "$status" -eq 0 ] || return 1
+			[[ $output == *'"permissionDecision":"deny"'* ]] || {
+				echo "gh lists '$name' as another name for 'gh $cmd', and the guard lets it through" >&2
+				return 1
+			}
+		done < <(gh "$group" "$verb" --help 2>/dev/null |
+			awk '/^ALIASES/ { on = 1; next } on && /^[A-Z]/ { on = 0 } on { gsub(/,[[:space:]]*/, "\n"); print }' |
+			sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+	done
+	# gh 2.108 lists three. None at all means that the help has changed its form,
+	# and then this test would check nothing.
+	[ "$listed" -ge 3 ]
+}
+
+@test "quoted text that only names the other spelling is let through (#2744)" {
+	_run_guard 'git log --grep "gh issue new" --oneline'
+	[ "$status" -eq 0 ]
+	[[ $output != *'"permissionDecision":"deny"'* ]]
+}
+
 @test "skill deny directive does NOT advertise SKILL_WRAPPER bypass (#224)" {
 	_run_guard "gh issue create --title x"
 	# r2 (pr-test-analyzer): assert a real deny FIRST so the negative checks below

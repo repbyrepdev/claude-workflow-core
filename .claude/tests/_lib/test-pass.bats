@@ -214,6 +214,8 @@ tests/b.bats	3" ]
 	_check
 	[ "$status" -eq 2 ]
 	[ -n "$output" ]
+	# The lib says it itself: the jq that macOS ships gives no reason.
+	[[ $output == *"the test log $LOG could not be read."* ]] || return 1
 	mkdir alone
 	cp "$BATS_TEST_DIRNAME/../../../_lib/test-pass.sh" alone/
 	run bash -c '. alone/test-pass.sh && test_pass_check none "" hooks/x.sh'
@@ -273,4 +275,150 @@ tests/b.bats	3" ]
 	[ "$(test_pass_command tests/a.bats 3)" = "scripts/test.sh --shell /bin/bash tests/a.bats" ]
 	[ "$(test_pass_command tests/a.bats 5)" = "scripts/test.sh tests/a.bats" ]
 	[ "$(test_pass_command tests/a.bats)" = "scripts/test.sh tests/a.bats" ]
+}
+
+# --- every suite that names the script (#2743) ---------------------------
+
+# Two suites that name hooks/x.sh on their first covers line, committed. The
+# second names another script first, behind other white space.
+_two_name_it() {
+	mkdir -p .claude/tests
+	printf '# covers: hooks/x.sh\n' >.claude/tests/c.bats
+	printf '#!/usr/bin/env bats\n#   covers:  lib/other.sh\thooks/x.sh\n' >.claude/tests/d.bats
+	git add -A
+	git commit -qm suites
+}
+
+# A row of the log: .claude/tests/<suite>.bats ran hooks/x.sh, both as they are staged.
+_ran_in() { # <suite> <hours ago> <status> <major version of bash, or null> [baseline]
+	jq -nc --arg file ".claude/tests/$1.bats" --argjson hours "$2" --arg status "$3" --argjson major "$4" \
+		--argjson baseline "$([ "${5:-}" = baseline ] && echo true || echo false)" \
+		--arg hash "$(compute_semantic_hash_blob ":hooks/x.sh")" \
+		--arg own "$(compute_semantic_hash_blob ":.claude/tests/$1.bats")" \
+		'{ts: (now - $hours * 3600 | todateiso8601), file: $file, file_hash: $own, status: $status,
+			baseline: $baseline, shell_major: $major, tested_files: [{path: "hooks/x.sh", hash: $hash}]}' >>"$LOG"
+}
+
+# The suites that still have to pass for hooks/x.sh, or another file, as staged
+# or in the commit given.
+_missing() { run test_pass_suites_missing "$LOG" "${1:-}" "${2:-hooks/x.sh}"; }
+
+@test "every suite that names the script on its first covers line has to have passed" {
+	_two_name_it
+	# Without a log none has run.
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	# From a folder further in they are found as from the top.
+	cd hooks || return 1
+	_missing
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	_missing HEAD
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	cd "$BATS_TEST_TMPDIR" || return 1
+	_ran_in c 1 pass 5
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = ".claude/tests/d.bats" ]
+	# The one pass is what test_pass_check asks for.
+	_check
+	[ "$status" -eq 0 ]
+	_ran_in d 1 pass 5
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+}
+
+@test "a later covers line, a script of a longer name, and a suite outside .claude/tests name nothing" {
+	mkdir -p .claude/tests
+	printf '# covers: hooks/y.sh\n# covers: hooks/x.sh\n' >.claude/tests/later.bats
+	printf '# covers: hooks/x.sh.bak morehooks/x.sh\n' >.claude/tests/longer.bats
+	printf '# covers: hooks/x.sh\n' >tests/a.bats
+	git add -A
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+}
+
+@test "a pass that does not count for the script leaves its suite to run" {
+	_two_name_it
+	_ran_in c 1 pass 5
+	_ran_in d 25 pass 5
+	_missing
+	[ "$output" = ".claude/tests/d.bats" ]
+	_ran_in d 1 pass 5
+	_missing
+	[ "$output" = "" ]
+	# At other content of the script neither pass counts. The commit has what ran.
+	printf '#!/bin/bash\necho bye\n' >hooks/x.sh
+	git add hooks/x.sh
+	_missing
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	_missing HEAD
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+	# A suite that has changed since its run has not passed as it is.
+	printf '#!/bin/bash\necho hi\n' >hooks/x.sh
+	printf '# covers: hooks/x.sh\n# and more\n' >.claude/tests/c.bats
+	git add -A
+	_missing
+	[ "$output" = ".claude/tests/c.bats" ]
+}
+
+@test "the weekly baseline's pair counts for its suite, half of it does not" {
+	_two_name_it
+	_ran_in c 1 pass 5
+	_ran_in d 100 pass 5 baseline
+	_missing
+	[ "$output" = ".claude/tests/d.bats" ]
+	_ran_in d 100 pass 3 baseline
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+}
+
+@test "a suite that passed and failed after it is not left to run: its failure is test_pass_check's" {
+	_two_name_it
+	_ran_in c 1 pass 5
+	_ran_in d 2 pass 5
+	_ran_in d 1 fail 5
+	_missing
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+	_check
+	[ "$status" -eq 1 ]
+	[ "$output" = ".claude/tests/d.bats"$'\t'"5" ]
+}
+
+@test "nothing is asked of a suite itself, and a commit is read by its own covers lines" {
+	_two_name_it
+	# Also of a suite that another suite names: its own runs are what count.
+	printf '# covers: .claude/tests/c.bats\n' >.claude/tests/meta.bats
+	git add .claude/tests/meta.bats
+	_missing "" .claude/tests/c.bats
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+	git rm -qf --cached .claude/tests/meta.bats
+	_ran_in c 1 pass 5
+	_ran_in d 1 pass 5
+	# A suite that is only staged names the script in the index, not in the commit.
+	printf '# covers: hooks/x.sh\n' >.claude/tests/e.bats
+	git add .claude/tests/e.bats
+	_missing
+	[ "$output" = ".claude/tests/e.bats" ]
+	_missing HEAD
+	[ "$status" -eq 0 ]
+	[ "$output" = "" ]
+}
+
+@test "what cannot be told about the suites is not an empty answer" {
+	_two_name_it
+	_missing no-such-commit
+	[ "$status" -eq 2 ]
+	assert_output_contains "could not read the suites' covers lines in no-such-commit"
+	echo '{}' >"$LOG"
+	unset -f compute_semantic_hash_blob
+	_missing
+	[ "$status" -eq 2 ]
+	assert_output_contains "semantic-hash.sh did not load"
 }

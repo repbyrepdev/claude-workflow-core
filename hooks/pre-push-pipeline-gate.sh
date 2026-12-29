@@ -12,8 +12,10 @@ set -euo pipefail
 #                  open, and the branch has not outgrown it
 #                  (_lib/branch-review.sh); and every changed script in test
 #                  scope, and every changed suite (#2726), passed at the content
-#                  being pushed. The plugin tested a consumer's byte copies of
-#                  its files.
+#                  being pushed. For a script one passing suite is enough; where
+#                  .claude/test-gate.yml says "push_needs: every-suite", every
+#                  suite that names it on its covers line has to (#2743). The
+#                  plugin tested a consumer's byte copies of its files.
 #   of a v* tag    .claude/scripts/deploy/tag-eligibility.sh agrees, where the
 #                  repository has one (#521): a release must be deployed.
 #   of the rest    nothing: other tags, and deletions.
@@ -84,12 +86,47 @@ _orphan_hook_advisory() {
 	return 0
 }
 
+# (#2743) What a push here needs of a changed script's suites: "one-suite", or
+# "every-suite" where .claude/test-gate.yml says so. Beside comments the file
+# holds the one line "push_needs: <word>". Anything else in the pushed commit's
+# file is refused: a typo there would switch the rule off without a word. The
+# base's file can only make the rule stricter, so that a branch cannot switch
+# it off for its own push; one that cannot be read there is left to the push
+# that corrects it.
+_push_word() { # <rev>: its word, "" without a file. rc 1: not such a file. rc 2: git failed.
+	local text=""
+	text=$(git -C "$REPO_ROOT" ls-tree --name-only "$1" -- .claude/test-gate.yml) || return 2
+	[ -n "$text" ] || return 0
+	text=$(git -C "$REPO_ROOT" show "$1:.claude/test-gate.yml") || return 2
+	text=$(sed -E '/^[[:space:]]*(#.*)?$/d; s/[[:space:]]+(#.*)?$//' <<<"$text")
+	case "$text" in
+	"push_needs: every-suite" | "push_needs: one-suite") echo "${text#push_needs: }" ;;
+	*) return 1 ;;
+	esac
+}
+
+_push_needs() { # <base> <pushed commit>
+	local word="" rc=0
+	if ! word=$(_push_word "$2"); then
+		echo "  .claude/test-gate.yml of the pushed commit could not be read as, beside comments, the one line 'push_needs: one-suite' or 'push_needs: every-suite'." >&2
+		return 1
+	fi
+	if [ "$word" != "every-suite" ]; then
+		word=$(_push_word "$1") || rc=$?
+		if [ "$rc" -eq 2 ]; then
+			echo "  .claude/test-gate.yml of the branch's base could not be asked for." >&2
+			return 1
+		fi
+	fi
+	if [ "$word" = "every-suite" ]; then echo every-suite; else echo one-suite; fi
+}
+
 # The scripts in test scope whose code changed, and the suites that changed, that
 # have not passed at the pushed content (_lib/test-pass.sh), one per line. rc 1,
 # with the reason on stderr, when that cannot be told.
 _untested() {
 	local base="$1" sha="$2" log="$REPO_ROOT/.claude/logs/bats-run.jsonl"
-	local changed="" path="" plugin="" suites="" suite="" major="" red=""
+	local changed="" path="" plugin="" suites="" suite="" major="" red="" needs="" missing="" passed=1
 	# An empty scope reads as "nothing to check", which would pass every push.
 	if ! _have bats_in_scope; then
 		echo "  _lib/bats-scope.sh did not load, so which scripts need tests is unknown. Fix the plugin install." >&2
@@ -103,6 +140,11 @@ _untested() {
 		echo "  _lib/test-pass.sh did not load, so no test pass can be looked up. Fix the plugin install." >&2
 		return 1
 	fi
+	needs=$(_push_needs "$base" "$sha") || return 1
+	if [ "$needs" = "every-suite" ] && ! _have test_pass_suites_missing; then
+		echo "  .claude/test-gate.yml asks for every suite, and this _lib/test-pass.sh is too old to say which ones. Fix the plugin install." >&2
+		return 1
+	fi
 	changed=$(branch_review_names "$REPO_ROOT" "$base" "$sha" --diff-filter=d) || return 1
 	plugin=$(branch_review_plugin_root "$REPO_ROOT" "$sha") || plugin=""
 	while IFS= read -r path; do
@@ -111,14 +153,27 @@ _untested() {
 		*.sh) bats_in_scope "$path" || continue ;;
 		*) continue ;;
 		esac
-		if branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin" ||
-			test_pass_not_needed "$sha" "$path" "$base" || suites=$(test_pass_check "$log" "$sha" "$path"); then
+		if branch_review_is_copy "$REPO_ROOT" "$sha" "$path" "$plugin" || test_pass_not_needed "$sha" "$path" "$base"; then
 			continue
 		fi
 		red=""
-		while IFS=$'\t' read -r suite major; do
-			[ -z "$suite" ] || red="$red; failed last: $(test_pass_command "$suite" "$major") (bash $major)"
-		done <<<"$suites"
+		passed=1
+		if ! suites=$(test_pass_check "$log" "$sha" "$path"); then
+			passed=0
+			while IFS=$'\t' read -r suite major; do
+				[ -z "$suite" ] || red="$red; failed last: $(test_pass_command "$suite" "$major") (bash $major)"
+			done <<<"$suites"
+		fi
+		# (#2743) Where the repository asks for it, every suite that names the
+		# script has to have passed. Each one that has not is named, but for
+		# those that are named above already, as failed.
+		if [ "$needs" = "every-suite" ]; then
+			missing=$(test_pass_suites_missing "$log" "$sha" "$path") || return 1
+			while IFS= read -r suite; do
+				[ -z "$suite" ] || grep -qF "$suite"$'\t' <<<"$suites" || red="$red; no pass yet: $(test_pass_command "$suite")"
+			done <<<"$missing"
+		fi
+		[ "$passed" = 1 ] && [ -z "$red" ] && continue
 		printf '%s%s\n' "$path" "$red"
 	done <<<"$changed"
 }
