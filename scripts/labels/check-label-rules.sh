@@ -55,7 +55,8 @@ while [ $# -gt 0 ]; do
 		shift 2
 		;;
 	-h | --help)
-		sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+		# The header, whatever its length: from line 3 to the first line that is no comment.
+		awk 'NR >= 3 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 		exit 0
 		;;
 	*)
@@ -127,5 +128,5 @@ case "$mode" in
 esac
 rc=0
 lr_check_issues <<<"$issues" || rc=$?
-[ "$rc" -le 1 ] || echo "check-label-rules: the issues are not a JSON list of issues with their labels" >&2
+[ "$rc" -le 1 ] || echo "check-label-rules: the issues could not be checked: they have to be one JSON list of issues, each with its number and labels" >&2
 exit "$rc"

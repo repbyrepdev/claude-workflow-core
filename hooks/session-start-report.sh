@@ -171,11 +171,16 @@ if issues=$(gh issue list --state open --limit 500 --json number,title,labels,bo
 	rules_root=$(git rev-parse --show-toplevel 2>/dev/null) || rules_root=$PWD
 	if [ -f "$rules_root/.github/label-rules.yml" ] && command -v lr_load >/dev/null 2>&1; then
 		rules_rc=0
+		rules_why=""
 		lr_load "$rules_root" 2>/dev/null || rules_rc=$?
 		broken=""
 		if [ "$rules_rc" = 0 ]; then
-			broken=$(lr_check_issues --brief <<<"$issues") || rules_rc=$?
+			broken=$(lr_check_issues --brief <<<"$issues" 2>/dev/null) || rules_rc=$?
+			[ "$rules_rc" -le 1 ] || rules_why="GitHub's list of the open issues is not one that the check can read"
 		else
+			# Once more, for its words: it says which file, and what is wrong in it.
+			rules_why=$( (lr_load "$rules_root" 2>&1 >/dev/null || true) | head -1)
+			rules_why=${rules_why#label rules: }
 			rules_rc=2
 		fi
 		case "$rules_rc" in
@@ -187,7 +192,7 @@ if issues=$(gh issue list --state open --limit 500 --json number,title,labels,bo
 			note "label rules: $(cksum <<<"$broken" | cut -d' ' -f1)" \
 				"Open issues that break .github/label-rules.yml: $(head -10 <<<"$broken" | paste -sd'|' - | sed 's/|/, /g')$broken_more"
 			;;
-		*) alert "The open issues could not be checked against .github/label-rules.yml: the file, or GitHub's list of issues, can't be read" ;;
+		*) alert "The open issues could not be checked against .github/label-rules.yml: ${rules_why:-the reason is not known}" ;;
 		esac
 	else
 		[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"

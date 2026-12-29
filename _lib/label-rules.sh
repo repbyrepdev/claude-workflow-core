@@ -89,6 +89,13 @@ lr_load() {
 			LR_LABELS="[]"
 			return 2
 		fi
+		# A name that YAML reads as a number (2026) is a label's name all the
+		# same, and every comparison below is one of text.
+		if ! LR_LABELS=$(jq -c 'if all(.[]; type == "string" or type == "number") then map(tostring) else error("a label without a name") end' <<<"$LR_LABELS" 2>/dev/null); then
+			echo "label rules: $root/.github/labels.yml is not a list of labels that each have a name" >&2
+			LR_LABELS="[]"
+			return 2
+		fi
 		LR_LISTED=true
 	fi
 	return 0
@@ -150,7 +157,8 @@ lr_check() {
 #   Returns 0 when none does, 1 when some do, and 2 when the input is not such
 #   a list: anything but one JSON list of issues that each have a number and
 #   labels with names. Empty input, or blanks alone, is not one: a command
-#   that failed printed nothing.
+#   that failed printed nothing. jq's own words about it go to the error
+#   stream, so a caller that shows them shows why.
 lr_check_issues() {
 	local out input brief=false
 	if [ "${1:-}" = "--brief" ]; then
@@ -165,7 +173,7 @@ lr_check_issues() {
 		  then .[] else error("an issue without its number or its labels") end
 		| . as $i | ([$i.labels[].name] | unique) as $l
 		| if $brief then [brief($l)] | select(length > 0) | "#\($i.number) (\(join(", ")))"
-		  else [problems($l; false)] | select(length > 0) | "#\($i.number): \(join("; "))" end' <<<"$input" 2>/dev/null) || return 2
+		  else [problems($l; false)] | select(length > 0) | "#\($i.number): \(join("; "))" end' <<<"$input") || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1
@@ -202,6 +210,13 @@ lr_not_in_group() {
 #   Prints the names of the groups, a line each, in the file's order.
 lr_groups() {
 	jq -rn --argjson r "$LR_RULES" '$r.groups | keys_unsorted[]'
+}
+
+# lr_has_group NAME
+#   Succeeds when the rules have a group of that name. Without a group `type`
+#   an issue has no type to be given, and kinds mean nothing.
+lr_has_group() {
+	jq -en --argjson r "$LR_RULES" --arg g "$1" '$r.groups | has($g)' >/dev/null
 }
 
 # lr_type_for_kind KIND

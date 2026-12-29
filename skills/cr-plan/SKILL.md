@@ -36,9 +36,11 @@ APPROVE=1 .claude/skills/cr-plan/run.sh parse 712
 5. Operator works subs → each merge closes sub → `auto-close-parent.yml` closes epic when all subs close
 
 In a repository that has `.github/label-rules.yml` (v0.38.0 #2737), `parse`
-hands the source issue's area and priority on to the epic, and its kind to
-every sub-issue: the epic tool needs them there. A source issue that breaks
-those rules itself is refused, so label it first.
+hands the source issue's labels on to the epic, one of every group, its type
+among them, and the kind that names that type to every sub-issue: the epic
+tool needs them there. An epic that `parse` makes therefore has its source
+issue's type, not the one of the kind `epic`. A source issue that breaks those
+rules itself is refused, so label it first.
 
 ## Defensive fallback
 

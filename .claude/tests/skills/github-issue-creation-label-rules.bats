@@ -144,7 +144,7 @@ created_with() { # the line of the one `issue create` call
 	create task task.md --label area:nowhere --label priority:p2
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "not a label of this repository: area:nowhere"
-	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG"
+	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG" || return 1
 }
 
 @test "a rule file out of shape stops the call before anything is created" {
@@ -152,7 +152,7 @@ created_with() { # the line of the one `issue create` call
 	create task task.md --label area:streaming --label priority:p2
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "schema_version is not 1"
-	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG"
+	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG" || return 1
 }
 
 @test "without the rule file the tool is as it was: it fills in, and the triage script runs" {

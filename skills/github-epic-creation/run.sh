@@ -459,9 +459,14 @@ if [ "$LABEL_RULES" = "0" ]; then
 		fi
 	done
 else
-	# A sub-issue gets its type from its kind, so a rule file without kinds
-	# can give it none.
-	if [ "${#SUB_TITLES[@]}" -gt 0 ] && [ -z "$(lr_kinds)" ]; then
+	# A sub-issue gets its type from its kind, so a rule file with a group
+	# `type` and no kinds can give it none. A rule file without that group has
+	# no type to give: its sub-issues need no kind, and take none.
+	_has_type=0
+	if lr_has_group type; then
+		_has_type=1
+	fi
+	if [ "$_has_type" = "1" ] && [ "${#SUB_TITLES[@]}" -gt 0 ] && [ -z "$(lr_kinds)" ]; then
 		echo "error: .github/label-rules.yml names no kinds, so no sub-issue can be given its type. Add kinds to it (bug, feature, task ...)." >&2
 		exit 2
 	fi
@@ -505,6 +510,22 @@ else
 	for i in "${!SUB_TITLES[@]}"; do
 		_kind=${SUB_KINDS[$i]}
 		_what="sub-issue $((i + 1)) (${SUB_TITLES[$i]})"
+		if [ "$_has_type" = "0" ]; then
+			SUB_TYPE_LABELS+=("")
+			if [ -n "$_kind" ]; then
+				_broken="${_broken}  - $_what: --sub-type $_kind means nothing here: .github/label-rules.yml has no group named type
+"
+			fi
+			_lr_rc=0
+			_problems=$(lr_check --strict "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}") || _lr_rc=$?
+			if [ "$_lr_rc" -gt 1 ]; then
+				echo "error: .github/label-rules.yml could not be applied to the labels of $_what" >&2
+				exit 2
+			fi
+			[ -z "$_problems" ] || _broken="${_broken}$(printf '%s\n' "$_problems" | sed "s/^/  - sub-issue $((i + 1)): /")
+"
+			continue
+		fi
 		if [ -z "$_kind" ]; then
 			SUB_TYPE_LABELS+=("")
 			_broken="${_broken}  - $_what: no --sub-type; give one of $(lr_kinds)
@@ -723,7 +744,9 @@ for i in "${!SUB_TITLES[@]}"; do
 	if [ "$LABEL_RULES" = "1" ]; then
 		# (#2737) The caller's labels without a type, and the type of this
 		# sub-issue's own kind.
-		for l in "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "${SUB_TYPE_LABELS[$i]}"; do SUB_ARGS+=(--label "$l"); done
+		for l in "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "${SUB_TYPE_LABELS[$i]}"; do
+			[ -z "$l" ] || SUB_ARGS+=(--label "$l")
+		done
 	else
 		for l in "${LABELS[@]:-}"; do [ -n "$l" ] && SUB_ARGS+=(--label "$l"); done
 	fi

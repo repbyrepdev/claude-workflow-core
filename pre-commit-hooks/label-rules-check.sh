@@ -24,8 +24,17 @@ HOOK_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../_lib/label-rules.sh
 . "$HOOK_DIR/../_lib/label-rules.sh"
 
-git rev-parse --show-toplevel >/dev/null 2>&1 || exit 0
-changed=$(git diff --cached --name-only -- .github/label-rules.yml .github/labels.yml 2>/dev/null) || exit 2
+# From the top of the repository, wherever the check was started: the two
+# paths below are read from there.
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$top" || {
+	echo "label-rules-check: can't go to $top" >&2
+	exit 2
+}
+changed=$(git diff --cached --name-only -- .github/label-rules.yml .github/labels.yml 2>&1) || {
+	echo "label-rules-check: git could not say what is staged: $changed" >&2
+	exit 2
+}
 [ -n "$changed" ] || exit 0
 git cat-file -e ":.github/label-rules.yml" 2>/dev/null || exit 0
 

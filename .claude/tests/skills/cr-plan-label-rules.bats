@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
 # covers: skills/cr-plan/run.sh _lib/label-rules.sh
 # (#2737) In a repository that has .github/label-rules.yml, `cr-plan parse`
-# hands the source issue's area and priority to the epic tool, and the kind
-# of the source issue for every sub-issue: without them that tool would
-# refuse the epic. A source issue that breaks the rules itself is refused
+# hands the source issue's labels to the epic tool, one of every group, its
+# type among them, and the kind of the source issue for every sub-issue:
+# without them that tool would refuse the epic. A source issue that breaks the rules itself is refused
 # before the epic tool runs. Without the rule file the call is as it was.
 # Drives the real skill with a `gh` that answers for the source issue and an
 # epic tool that writes down what it was called with.
@@ -153,4 +153,15 @@ args() {
 	[[ $a != *"--sub-type"* ]] || return 1
 	[[ $a != *"--label"* ]] || return 1
 	grep -q '^area:infrastructure (default; operator: adjust if scope differs' "$BODIES/1.md"
+}
+
+@test "rules without a group named type: the epic gets the other labels, and no sub-issue a kind" {
+	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "area:"\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	parse "plan-me,enhancement,area:streaming,priority:p1"
+	[ "$status" -eq 0 ] || return 1
+	local a
+	a=$(args)
+	[[ $a == *"--ensure-label auto:cr-plan --label area:streaming --label priority:p1 --sub-title The library --sub-body-file "* ]] || return 1
+	[[ $a != *"--sub-type"* ]] || return 1
+	[[ $a != *"--label enhancement"* ]] || return 1
 }

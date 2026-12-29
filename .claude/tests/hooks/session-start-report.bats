@@ -308,8 +308,22 @@ EOF
 	mkdir -p .github
 	printf 'schema_version: 7\n' >.github/label-rules.yml
 	echo '[{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
-	assert_at_every_start "The open issues could not be checked against .github/label-rules.yml"
+	assert_at_every_start "The open issues could not be checked against .github/label-rules.yml: "
+	# With the file, and what is wrong in it.
+	assert_output_contains ".github/label-rules.yml: schema_version is not 1"
 	assert_output_lacks "without a priority"
+	# A label list that is none is said as that, and not as GitHub's doing.
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	echo '[{"color": "ffffff"}]' >.github/labels.yml
+	report
+	assert_output_contains ".github/labels.yml is not a list of labels that each have a name"
+	assert_output_lacks "GitHub's list"
+	# And GitHub's list, when that is what can't be read: an issue without its
+	# number. (An answer that is no list at all is "GitHub did not answer".)
+	rm .github/labels.yml
+	echo '[{"title": "x", "labels": [], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "GitHub's list of the open issues is not one that the check can read"
 }
 
 @test "a job that is off on GitHub is overdue once it had no good run in time (#2726)" {

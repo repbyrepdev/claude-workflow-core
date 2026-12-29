@@ -154,6 +154,10 @@ lib() {
 	lib lr_not_in_group type -s epic
 	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "epic" ] || return 1
+	# A dash label that is outside the group comes back, and is no option either.
+	lib lr_not_in_group type -x epic bug
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "-x"$'\n'"epic" ] || return 1
 	lib lr_unknown -x bug
 	[ "$status" -eq 0 ] || return 1
 	[ "$output" = "-x" ] || return 1
@@ -262,7 +266,7 @@ EOF
 @test "issues that are no list are not 'none broken': empty input, an object, a file without content" {
 	run "$CLI" --open-issues --issues-json - <<<""
 	[ "$status" -eq 2 ] || return 1
-	assert_output_contains "the issues are not a JSON list"
+	assert_output_contains "they have to be one JSON list of issues"
 	: >"$BATS_TEST_TMPDIR/empty.json"
 	run "$CLI" --open-issues --issues-json "$BATS_TEST_TMPDIR/empty.json"
 	[ "$status" -eq 2 ] || return 1
@@ -338,6 +342,11 @@ SH
 }
 
 @test "the command says when it can't check" {
+	run "$CLI" --help
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "check-label-rules.sh --config"
+	assert_output_contains "2  the check could not be made"
+	assert_output_lacks "SCRIPT_DIR"
 	run "$CLI"
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "give --config, --open-issues or --issue N"
@@ -433,4 +442,40 @@ SH
 	assert_output_lacks "#7"
 	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7, "labels": [{"name": "bug"}]}]'
 	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+}
+
+@test "a label whose name YAML reads as a number is a label like any other" {
+	printf -- '- name: 2026\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	sed -i.bak 's/^other: .*/other: [epic, plan-me, "2026"]/' "$REPO/.github/label-rules.yml"
+	run "$CLI" --config
+	[ "$status" -eq 0 ] || return 1
+	# An issue that lacks a label of a group by prefix: the choices are named, and it is no bad input.
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 9, "labels": [{"name": "bug"}, {"name": "2026"}]}]'
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "#9: no area label: give one of area:infrastructure, area:streaming"
+	# A label list whose entries have no names is no list of labels.
+	echo '[{"color": "ffffff"}]' >"$REPO/.github/labels.yml"
+	run "$CLI" --config
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "is not a list of labels that each have a name"
+}
+
+@test "rules without a group named type have no type to give" {
+	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "area:"\n' >"$REPO/.github/label-rules.yml"
+	lib lr_has_group area
+	[ "$status" -eq 0 ] || return 1
+	lib lr_has_group type
+	[ "$status" -ne 0 ] || return 1
+	lib lr_kinds
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+}
+
+@test "the commit check finds the two files from a folder below the top" {
+	printf -- '- name: "orphan"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	git add -A
+	mkdir -p "$REPO/deep/down"
+	cd "$REPO/deep/down" || return 1
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "orphan is in .github/labels.yml and has no place in the rule file"
 }

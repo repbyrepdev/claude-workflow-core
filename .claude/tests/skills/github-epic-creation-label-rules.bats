@@ -78,7 +78,9 @@ created() { # the `issue create` call whose title is $1
 }
 
 nothing_created() {
-	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG"
+	if [ -e "$GH_LOG" ] && grep -q '^issue create' "$GH_LOG"; then
+		return 1
+	fi
 }
 
 @test "every sub-issue gets the epic's area and priority, and the type of its own kind" {
@@ -107,7 +109,7 @@ nothing_created() {
 	assert_output_contains "these labels break .github/label-rules.yml; nothing was created"
 	assert_output_contains "sub-issue 2 (sub two): no --sub-type; give one of bug, feature, task, epic"
 	assert_output_lacks "sub-issue 1"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "a kind that the rules don't know is refused" {
@@ -115,7 +117,7 @@ nothing_created() {
 		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type chore
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "sub-issue 1 (sub one): --sub-type chore is not a kind of .github/label-rules.yml"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "an epic without a priority is refused, for itself and for each sub-issue" {
@@ -130,7 +132,7 @@ nothing_created() {
 		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "the epic: more than one area label: area:infrastructure, area:streaming"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "a type that the caller gives is the epic's alone" {
@@ -152,7 +154,7 @@ nothing_created() {
 		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type task
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "not a label of this repository: typo"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "without the rule file every sub-issue gets the caller's labels, as before" {
@@ -171,14 +173,14 @@ nothing_created() {
 		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "--sub-type needs .github/label-rules.yml"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "--sub-type belongs to the sub-issue before it" {
 	epic --label area:streaming --label priority:p2 --sub-type bug
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "--sub-type requires a preceding --sub-title"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "a kind whose label the repository lacks is refused before anything is created" {
@@ -192,7 +194,7 @@ nothing_created() {
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "sub-issue 2 (sub two): --sub-type task names task, which is not a label of this repository"
 	assert_output_lacks "sub-issue 1"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "an epic label that the caller gives stays with the epic" {
@@ -210,7 +212,7 @@ nothing_created() {
 	[ "$status" -eq 2 ] || return 1
 	assert_output_contains "the epic: no area label"
 	assert_output_contains "sub-issue 1: no priority label"
-	nothing_created
+	nothing_created || return 1
 }
 
 @test "a rule file without kinds can type no sub-issue, and says so" {
@@ -224,4 +226,24 @@ nothing_created() {
 	epic --label enhancement --label area:streaming --label priority:p2
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created "EPIC: the epic") == *"--label enhancement --label area:streaming --label priority:p2 --label epic" ]] || return 1
+}
+
+@test "a rule file without a group named type asks for no kind, and takes none" {
+	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "area:"\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	epic --label area:streaming --label priority:p2 \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" \
+		--sub-title "sub two" --sub-body-file "$BATS_TEST_TMPDIR/sub.md"
+	[ "$status" -eq 0 ] || return 1
+	[[ $(created "EPIC: the epic") == *"--label area:streaming --label priority:p2 --label epic" ]] || return 1
+	[[ $(created "sub one") == *"--body-file $BATS_TEST_TMPDIR/sub.md --label area:streaming --label priority:p2" ]] || return 1
+	: >"$GH_LOG"
+	# The other groups are held all the same, and a kind is said to mean nothing.
+	epic --label area:streaming \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "the epic: no priority label"
+	assert_output_contains "sub-issue 1 (sub one): --sub-type bug means nothing here"
+	assert_output_contains "sub-issue 1: no priority label"
+	assert_output_lacks "names no kinds"
+	nothing_created || return 1
 }
