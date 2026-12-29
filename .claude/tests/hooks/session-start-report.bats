@@ -239,6 +239,93 @@ aged() {
 	assert_output_contains "• Updates that wait for a yes: 1 on #24"
 }
 
+@test "with the repository's own label rules, what breaks them is said, and an automatic issue is left out (#2738)" {
+	all_well
+	mkdir -p .github
+	cat >.github/label-rules.yml <<'EOF'
+schema_version: 1
+groups:
+  type:
+    labels: [bug, enhancement]
+  priority:
+    prefix: "priority:"
+automatic: [dashboard]
+EOF
+	# The dashboard has no priority and never will; #7 keeps the rules.
+	local rest='{"number": 24, "title": "A dashboard", "labels": [{"name": "dashboard"}], "body": ""},
+		{"number": 7, "title": "z", "labels": [{"name": "bug"}, {"name": "priority:p1"}], "body": ""}'
+	echo "[$rest]" >"$ISSUES"
+	silent
+	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""},
+		{"number": 6, "title": "y", "labels": [{"name": "bug"}, {"name": "enhancement"}, {"name": "priority:p1"}], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority), #6 (2 type labels)"
+	assert_output_lacks "#24"
+	assert_output_lacks "#7"
+	assert_output_lacks "without a priority"
+	report
+	assert_output_contains "nothing new. As before: label rules."
+	# One issue fewer is news.
+	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority)"
+	assert_output_lacks "#6"
+}
+
+@test "the note of the label rules names ten issues and counts the rest (#2738)" {
+	# A hook's text is cut off past 10,000 characters, and a repository can
+	# have hundreds of open issues.
+	all_well
+	mkdir -p .github
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	jq -n '[range(1; 301) | {number: ., title: "t", labels: [], body: ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #1 (no priority), #2 (no priority), "
+	assert_output_contains "#10 (no priority), and 290 more"
+	assert_output_lacks "#11 "
+	[ "${#output}" -lt 3000 ]
+}
+
+@test "a consumer's copy finds the label rules through the library beside it, with no scripts folder (#2738)" {
+	# A consumer has .claude/hooks and .claude/_lib, and none of the plugin's
+	# scripts/. The rules must be read there too, or the old note comes back
+	# and names the dashboard at every start.
+	all_well
+	mkdir -p .claude/hooks .github
+	cp "$HOOK" "${HOOK%/*}/_lib.sh" .claude/hooks/
+	cp -R "$BATS_TEST_DIRNAME/../../../_lib" .claude/_lib
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\nautomatic: [dashboard]\n' >.github/label-rules.yml
+	echo '[{"number": 24, "title": "A dashboard", "labels": [{"name": "dashboard"}], "body": ""},
+		{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	report .claude/hooks/session-start-report.sh
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority)"
+	assert_output_lacks "#24"
+	assert_output_lacks "without a priority"
+}
+
+@test "a rule file that can't be read is said at every start, and the priority note is not used in its place (#2738)" {
+	all_well
+	mkdir -p .github
+	printf 'schema_version: 7\n' >.github/label-rules.yml
+	echo '[{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	assert_at_every_start "The open issues could not be checked against .github/label-rules.yml: "
+	# With the file, and what is wrong in it.
+	assert_output_contains ".github/label-rules.yml: schema_version is not 1"
+	assert_output_lacks "without a priority"
+	# A label list that is none is said as that, and not as GitHub's doing.
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	echo '[{"color": "ffffff"}]' >.github/labels.yml
+	report
+	assert_output_contains ".github/labels.yml is not a list of labels that each have a name"
+	assert_output_lacks "GitHub's list"
+	# And GitHub's list, when that is what can't be read: an issue without its
+	# number. (An answer that is no list at all is "GitHub did not answer".)
+	rm .github/labels.yml
+	echo '[{"title": "x", "labels": [], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "GitHub's list of the open issues is not one that the check can read"
+}
+
 @test "a job that is off on GitHub is overdue once it had no good run in time (#2726)" {
 	all_well
 	local job last=.claude/local-backups/.last-run

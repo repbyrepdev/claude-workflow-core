@@ -31,7 +31,7 @@ if [ ! -d ".claude" ]; then
 fi
 
 _HOOK_START=$(date +%s)
-for lib in _lib.sh ../_lib/branch-review.sh ../_lib/main-checkout.sh; do
+for lib in _lib.sh ../_lib/branch-review.sh ../_lib/main-checkout.sh ../_lib/label-rules.sh; do
 	# shellcheck source=/dev/null
 	[ ! -r "$_SSR_DIR/$lib" ] || . "$_SSR_DIR/$lib"
 done
@@ -161,7 +161,42 @@ if issues=$(gh issue list --state open --limit 500 --json number,title,labels,bo
 		| (.body | split("\n## ")[1:] | map(select(test("^[^\n]*approval"; "i"))) | join("\n")
 			| [scan("- \\[ \\][^\n]*")]) as $boxes
 		| select($boxes != []) | "\($boxes | length) on #\(.number)\t\($boxes | join(" "))"' <<<"$issues"); then
-	[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"
+	# (#2738) A repository that has .github/label-rules.yml has rules of its
+	# own. What breaks them is said in place of the priority note, and an
+	# issue that a script files with labels of its own is left out of it.
+	# The library is read, not the plugin's command: a consumer's copy of this
+	# hook has the library beside it (.claude/_lib) and no scripts/ folder.
+	# The note names ten issues at most, each in a few words: a hook's text is
+	# cut off past 10,000 characters, and a repository can have hundreds.
+	rules_root=$(git rev-parse --show-toplevel 2>/dev/null) || rules_root=$PWD
+	if [ -f "$rules_root/.github/label-rules.yml" ] && command -v lr_load >/dev/null 2>&1; then
+		rules_rc=0
+		rules_why=""
+		lr_load "$rules_root" 2>/dev/null || rules_rc=$?
+		broken=""
+		if [ "$rules_rc" = 0 ]; then
+			broken=$(lr_check_issues --brief <<<"$issues" 2>/dev/null) || rules_rc=$?
+			[ "$rules_rc" -le 1 ] || rules_why="GitHub's list of the open issues is not one that the check can read"
+		else
+			# Once more, for its words: it says which file, and what is wrong in it.
+			rules_why=$( (lr_load "$rules_root" 2>&1 >/dev/null || true) | head -1)
+			rules_why=${rules_why#label rules: }
+			rules_rc=2
+		fi
+		case "$rules_rc" in
+		0) ;;
+		1)
+			broken_n=$(grep -c '' <<<"$broken")
+			broken_more=""
+			[ "$broken_n" -le 10 ] || broken_more=", and $((broken_n - 10)) more"
+			note "label rules: $(cksum <<<"$broken" | cut -d' ' -f1)" \
+				"Open issues that break .github/label-rules.yml: $(head -10 <<<"$broken" | paste -sd'|' - | sed 's/|/, /g')$broken_more"
+			;;
+		*) alert "The open issues could not be checked against .github/label-rules.yml: ${rules_why:-the reason is not known}" ;;
+		esac
+	else
+		[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"
+	fi
 	[ -z "$waiting" ] || note "updates to approve: ${waiting#*$'\t'}" \
 		"Updates that wait for a yes: ${waiting%%$'\t'*}, the Dependency Dashboard (skills dashboard-analysis, dashboard-approve)"
 else
