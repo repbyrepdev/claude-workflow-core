@@ -15,8 +15,9 @@
 #     area:
 #       prefix: "area:"       every label that starts with this
 #   kinds:                    the kind of issue names its label of the group `type`
-#     bug: bug
-#     feature: enhancement
+#     bug: bug                (github-issue-creation --template, and
+#     feature: enhancement    github-epic-creation --sub-type, which needs a
+#     epic: enhancement       kind for every sub-issue; `epic` is the epic itself)
 #   automatic: [dashboard]    an issue with one of these was filed by a script,
 #                             with labels of its own: the rules leave it alone
 #   other: [epic, plan-me]    labels that no rule is about
@@ -94,39 +95,67 @@ _LR_JQ='
 def of_group($d; $x): any(($d.labels // [])[]; . == $x) or (($d.prefix // "") as $p | $p != "" and ($x | startswith($p)));
 def choices($d): ([($d.labels // [])[], ($have[] | select(($d.prefix // "") as $p | $p != "" and startswith($p)))] | unique) as $c
 	| if ($c | length) > 0 then "one of \($c | join(", "))" else "one that starts with \($d.prefix)" end;
-def problems($l):
-	if any($l[]; . as $x | any(($r.automatic // [])[]; . == $x)) then empty
-	else $r.groups | to_entries[] | . as $g
-		| [$l[] | select(. as $x | of_group($g.value; $x))] as $in
-		| if ($in | length) == 0 then "no \($g.key) label: give \(choices($g.value))"
-		  elif ($in | length) > 1 then "more than one \($g.key) label: \($in | join(", "))"
+def automatic($l): any($l[]; . as $x | any(($r.automatic // [])[]; . == $x));
+def in_groups($l): $r.groups | to_entries[] | . as $g
+	| {name: $g.key, d: $g.value, has: [$l[] | select(. as $x | of_group($g.value; $x))]};
+def problems($l; $strict):
+	if ($strict | not) and automatic($l) then empty
+	else in_groups($l)
+		| if (.has | length) == 0 then "no \(.name) label: give \(choices(.d))"
+		  elif (.has | length) > 1 then "more than one \(.name) label: \(.has | join(", "))"
+		  else empty end
+	end;
+def brief($l):
+	if automatic($l) then empty
+	else in_groups($l)
+		| if (.has | length) == 0 then "no \(.name)"
+		  elif (.has | length) > 1 then "\(.has | length) \(.name) labels"
 		  else empty end
 	end;
 '
 
-# lr_check LABEL...
+# lr_check [--strict] LABEL...
 #   Prints what the labels break, a line each: a group without a label, or with
-#   more than one. Returns 0 when they break nothing, 1 otherwise. An issue with
-#   an `automatic` label is outside the rules.
+#   more than one. Returns 0 when they break nothing, 1 otherwise.
+#   An issue with an `automatic` label is outside the rules: a script filed it,
+#   with labels of its own. --strict leaves that out and checks every set. The
+#   tools that create issues give it: what they create is never such an issue,
+#   and one label must not take their refusal away.
 lr_check() {
-	local out
-	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" "$_LR_JQ"'
-		problems($ARGS.positional | unique)' --args "$@") || return 2
+	local out strict=false
+	if [ "${1:-}" = "--strict" ]; then
+		strict=true
+		shift
+	fi
+	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson strict "$strict" "$_LR_JQ"'
+		problems($ARGS.positional | unique; $strict)' --args "$@") || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1
 }
 
-# lr_check_issues
+# lr_check_issues [--brief]
 #   Reads a JSON list of issues on standard input (number, labels[].name, as
 #   `gh issue list --json number,labels` gives it) and prints a line for each
-#   that breaks the rules: "#12: no priority label: ...; more than one ...".
-#   Returns 0 when none does, 1 otherwise.
+#   that breaks the rules:
+#     #12: no priority label: give one of ...; more than one type label: bug, enhancement
+#   or, with --brief, for a note that names many issues:
+#     #12 (no priority, 2 type labels)
+#   Returns 0 when none does, 1 when some do, and 2 when the input is not such
+#   a list. Empty input is not one: a command that failed printed nothing.
 lr_check_issues() {
-	local out
-	out=$(jq -r --argjson r "$LR_RULES" --argjson have "$LR_LABELS" "$_LR_JQ"'
-		.[] | . as $i | [problems([$i.labels[].name] | unique)]
-		| select(length > 0) | "#\($i.number): \(join("; "))"') || return 2
+	local out input brief=false
+	if [ "${1:-}" = "--brief" ]; then
+		brief=true
+		shift
+	fi
+	input=$(cat)
+	[ -n "$input" ] || return 2
+	out=$(jq -r --argjson r "$LR_RULES" --argjson have "$LR_LABELS" --argjson brief "$brief" "$_LR_JQ"'
+		if type != "array" then error("not a list") else .[] end
+		| . as $i | ([$i.labels[].name] | unique) as $l
+		| if $brief then [brief($l)] | select(length > 0) | "#\($i.number) (\(join(", ")))"
+		  else [problems($l; false)] | select(length > 0) | "#\($i.number): \(join("; "))" end' <<<"$input" 2>/dev/null) || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1
@@ -191,8 +220,9 @@ lr_kind_for_label() {
 # lr_check_config
 #   Prints what the rule file and .github/labels.yml disagree about, a line
 #   each: a label of the list with no place or with two, a label that the rules
-#   name and the list lacks, a kind whose label is not of the group `type`.
-#   Returns 0 when they agree, 1 otherwise.
+#   name (in a group, under automatic or other, or as a kind's) and the list
+#   lacks, a kind whose label is not of the group `type`, and a group `type`
+#   with no kind at all. Returns 0 when they agree, 1 otherwise.
 lr_check_config() {
 	local out
 	out=$(jq -rn --argjson r "$LR_RULES" --argjson have "$LR_LABELS" "$_LR_JQ"'
@@ -200,12 +230,13 @@ lr_check_config() {
 			($r.groups | to_entries[] | select(. as $g | of_group($g.value; $x)) | "group \(.key)"),
 			(if any(($r.automatic // [])[]; . == $x) then "automatic" else empty end),
 			(if any(($r.other // [])[]; . == $x) then "other" else empty end)];
-		[($r.groups[] | (.labels // [])[]), ($r.automatic // [])[], ($r.other // [])[]] as $named
+		[($r.groups[] | (.labels // [])[]), ($r.automatic // [])[], ($r.other // [])[]] as $placed
+		| ($placed + [($r.kinds // {})[]]) as $named
 		| ( $have[] | . as $x | places($x) as $p
 			| if ($p | length) == 0 then "\($x) is in .github/labels.yml and has no place in the rule file: put it in a group, under automatic or under other"
 			  elif ($p | length) > 1 then "\($x) has more than one place in the rule file: \($p | join(", "))"
 			  else empty end ),
-		  ( $named | group_by(.)[] | select(length > 1) | .[0] as $x
+		  ( $placed | group_by(.)[] | select(length > 1) | .[0] as $x
 			| select(any($have[]; . == $x) | not)
 			| "\($x) is named \(length) times in the rule file" ),
 		  ( $named | unique[] | . as $x
@@ -213,7 +244,10 @@ lr_check_config() {
 			| "\($x) is named in the rule file and is not in .github/labels.yml" ),
 		  ( ($r.kinds // {}) | to_entries[] | . as $k
 			| select(of_group($r.groups.type // {}; $k.value) | not)
-			| "kind \($k.key) names \($k.value), which is not a label of the group type" )') || return 2
+			| "kind \($k.key) names \($k.value), which is not a label of the group type" ),
+		  ( if ($r.groups | has("type")) and ((($r.kinds // {}) | length) == 0)
+			then "kinds names no kind: an issue\u0027s kind names its type, and github-epic-creation needs one for every sub-issue (--sub-type)"
+			else empty end )') || return 2
 	[ -n "$out" ] || return 0
 	printf '%s\n' "$out"
 	return 1

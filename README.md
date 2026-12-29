@@ -170,8 +170,10 @@ With it:
   own (the file's `automatic` labels) is left out.
 - The commit check `label-rules-check` keeps the file and `.github/labels.yml`
   in step: every label has exactly one place in the rules, so a new label says
-  what it is. `scripts/labels/check-label-rules.sh --config` is the same check
-  by hand, and `--open-issues` the one of session start.
+  what it is. It runs only where the repository's `.pre-commit-config.yaml`
+  lists it (`- id: label-rules-check` under this plugin's hooks); nothing adds
+  it there. `scripts/labels/check-label-rules.sh --config` is the same check by
+  hand, and `--open-issues` lists the open issues that break the rules.
 
 A repository without the file has no such rules, and every tool is as before.
 

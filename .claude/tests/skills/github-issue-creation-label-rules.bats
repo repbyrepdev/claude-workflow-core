@@ -99,6 +99,11 @@ created_with() { # the line of the one `issue create` call
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created_with) == *"--label priority:p1 --label bug" ]] || return 1
 	: >"$GH_LOG"
+	printf 'A feature.\n\n## Area\n\narea:infrastructure\n\n## What do you want?\n\nMore.\n' >"$BATS_TEST_TMPDIR/feature.md"
+	create feature feature.md --label area:streaming --label priority:p1
+	[ "$status" -eq 0 ] || return 1
+	[[ $(created_with) == *"--label priority:p1 --label enhancement" ]] || return 1
+	: >"$GH_LOG"
 	printf 'x\n\n## Area\n\na\n\n## Goal\n\ng\n\n## Scope\n\ns\n\n## Sub-issues\n\nn\n\n## Acceptance criteria\n\nc\n\n## Rollout plan\n\nr\n\n## Rollback plan\n\nb\n' >"$BATS_TEST_TMPDIR/epic.md"
 	run env PATH="$BIN:$PATH" "$SKILL" --template epic --title "EPIC: e" --body-file "$BATS_TEST_TMPDIR/epic.md" \
 		--yes --label area:streaming --label priority:p2
@@ -122,6 +127,9 @@ created_with() { # the line of the one `issue create` call
 	assert_output_contains "no priority label: give one of priority:needs-triage, priority:p1, priority:p2"
 	assert_output_lacks "no type label"
 	assert_output_lacks "no area label"
+	# The hint names what --template takes, not the rule file's kinds, which
+	# may be more than that.
+	assert_output_contains "The type comes from --template where the rule file's kinds name it, or from --label."
 	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG" || return 1
 	[ ! -e "$SIDE_LOG" ]
 }
@@ -162,4 +170,18 @@ created_with() { # the line of the one `issue create` call
 	create task task.md
 	[ "$status" -eq 0 ] || return 1
 	[[ $(created_with) == *"--label priority:needs-triage --label area:infrastructure" ]]
+}
+
+@test "a label of an automatic issue takes no refusal away" {
+	# Session start leaves a dashboard alone; the tool that creates issues
+	# does not create one without its area and priority because of that label.
+	create task task.md --label dashboard
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "no area label"
+	assert_output_contains "no priority label"
+	[ ! -e "$GH_LOG" ] || ! grep -q '^issue create' "$GH_LOG" || return 1
+	# With one of each it may carry the label.
+	create task task.md --label dashboard --label area:streaming --label priority:p2
+	[ "$status" -eq 0 ] || return 1
+	[[ $(created_with) == *"--label dashboard --label area:streaming --label priority:p2 --label task" ]]
 }

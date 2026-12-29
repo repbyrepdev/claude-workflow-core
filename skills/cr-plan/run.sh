@@ -224,11 +224,12 @@ parse)
 		exit 2
 	fi
 	issue_title=$(echo "$issue_json" | jq -r '.title')
-	# (#2737) With the repository's own label rules the epic tool needs an
-	# area and a priority for the epic and a kind for every sub-issue. They
-	# are the source issue's: its label of every group but `type`, and the
-	# kind that names its type. A source issue that breaks the rules itself
-	# is refused here, before anything is created.
+	# (#2737) With the repository's own label rules the epic tool needs one
+	# label of every group for the epic, and a kind for every sub-issue. They
+	# are the source issue's: its labels, and the kind that names its type. A
+	# source issue that breaks the rules itself is refused here, before
+	# anything is created; one that a script filed (an `automatic` label) is
+	# no exception, since its epic would be a piece of work like any other.
 	rules_args=()
 	rules_sub_kind=""
 	epic_area_line="area:infrastructure (default; operator: adjust if scope spans different area — not auto-inherited from source issue #$issue because per-phase scope can diverge from the parent's area label)"
@@ -245,7 +246,7 @@ parse)
 			[ -z "$_l" ] || src_labels+=("$_l")
 		done < <(echo "$issue_json" | jq -r '.labels[].name')
 		_lr_rc=0
-		_problems=$(lr_check "${src_labels[@]+"${src_labels[@]}"}") || _lr_rc=$?
+		_problems=$(lr_check --strict "${src_labels[@]+"${src_labels[@]}"}") || _lr_rc=$?
 		if [ "$_lr_rc" -gt 1 ]; then
 			echo "cr-plan: ERROR: .github/label-rules.yml could not be applied to the labels of #$issue" >&2
 			exit 2
@@ -262,15 +263,17 @@ parse)
 				echo "cr-plan: ERROR: issue #$issue has no $_group label, so its epic can't get one. Label it first." >&2
 				exit 2
 			fi
+			# The epic gets the label itself, its type too: the epic tool
+			# would otherwise take the type from a kind named `epic`, which a
+			# rule file need not have.
+			rules_args+=(--label "$_l")
 			if [ "$_group" = "type" ]; then
 				if ! rules_sub_kind=$(lr_kind_for_label "$_l"); then
 					echo "cr-plan: ERROR: no kind of .github/label-rules.yml names the type $_l of #$issue (kinds: $(lr_kinds))" >&2
 					exit 2
 				fi
-			else
-				rules_args+=(--label "$_l")
-				[ "$_group" != "area" ] || epic_area_line="$_l (the area of the source issue #$issue)"
 			fi
+			[ "$_group" != "area" ] || epic_area_line="$_l (the area of the source issue #$issue)"
 		done < <(lr_groups)
 		sub_area_line=$epic_area_line
 	fi

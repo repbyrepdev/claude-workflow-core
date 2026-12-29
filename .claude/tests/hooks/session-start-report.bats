@@ -259,7 +259,7 @@ EOF
 	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""},
 		{"number": 6, "title": "y", "labels": [{"name": "bug"}, {"name": "enhancement"}, {"name": "priority:p1"}], "body": ""}]' >"$ISSUES"
 	report
-	assert_output_contains "• Open issues that break .github/label-rules.yml: #5: no priority label: give one that starts with priority: | #6: more than one type label: bug, enhancement"
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority), #6 (2 type labels)"
 	assert_output_lacks "#24"
 	assert_output_lacks "#7"
 	assert_output_lacks "without a priority"
@@ -268,8 +268,39 @@ EOF
 	# One issue fewer is news.
 	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
 	report
-	assert_output_contains "• Open issues that break .github/label-rules.yml: #5: no priority label"
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority)"
 	assert_output_lacks "#6"
+}
+
+@test "the note of the label rules names ten issues and counts the rest (#2738)" {
+	# A hook's text is cut off past 10,000 characters, and a repository can
+	# have hundreds of open issues.
+	all_well
+	mkdir -p .github
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\n' >.github/label-rules.yml
+	jq -n '[range(1; 301) | {number: ., title: "t", labels: [], body: ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #1 (no priority), #2 (no priority), "
+	assert_output_contains "#10 (no priority), and 290 more"
+	assert_output_lacks "#11 "
+	[ "${#output}" -lt 3000 ]
+}
+
+@test "a consumer's copy finds the label rules through the library beside it, with no scripts folder (#2738)" {
+	# A consumer has .claude/hooks and .claude/_lib, and none of the plugin's
+	# scripts/. The rules must be read there too, or the old note comes back
+	# and names the dashboard at every start.
+	all_well
+	mkdir -p .claude/hooks .github
+	cp "$HOOK" "${HOOK%/*}/_lib.sh" .claude/hooks/
+	cp -R "$BATS_TEST_DIRNAME/../../../_lib" .claude/_lib
+	printf 'schema_version: 1\ngroups:\n  priority:\n    prefix: "priority:"\nautomatic: [dashboard]\n' >.github/label-rules.yml
+	echo '[{"number": 24, "title": "A dashboard", "labels": [{"name": "dashboard"}], "body": ""},
+		{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	report .claude/hooks/session-start-report.sh
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5 (no priority)"
+	assert_output_lacks "#24"
+	assert_output_lacks "without a priority"
 }
 
 @test "a rule file that can't be read is said at every start, and the priority note is not used in its place (#2738)" {

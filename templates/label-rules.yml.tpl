@@ -3,10 +3,15 @@
 # Copy this file to .github/label-rules.yml and fit it to the repository's
 # .github/labels.yml. From then on the tools that create issues hold to it:
 # github-issue-creation and github-epic-creation refuse an issue, an epic or a
-# sub-issue that breaks it, session start lists the open issues that do, and
-# the commit check label-rules-check keeps this file and the label list in
-# step. Nothing labels an issue afterwards. Without the file none of this
-# applies.
+# sub-issue that breaks it, and session start lists the open issues that do.
+# Nothing labels an issue afterwards. Without the file none of this applies.
+#
+# One more step keeps this file and the label list in step, so that a label
+# can't be added without a place here: list the commit check in the
+# repository's .pre-commit-config.yaml, under this plugin's hooks:
+#       - id: label-rules-check
+# Until then nothing compares the two; by hand it is
+# scripts/labels/check-label-rules.sh --config.
 schema_version: 1
 
 # An issue carries exactly one label of each group, given when it is created.

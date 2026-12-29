@@ -87,15 +87,13 @@ args() {
 	paste -sd' ' - <"$ARGS"
 }
 
-@test "the epic gets the source issue's area and priority, and every sub-issue its kind" {
+@test "the epic gets the source issue's type, area and priority, and every sub-issue its kind" {
 	parse "plan-me,enhancement,area:streaming,priority:p1"
 	[ "$status" -eq 0 ] || return 1
 	local a
 	a=$(args)
-	[[ $a == *"--ensure-label auto:cr-plan --label area:streaming --label priority:p1 --sub-title The library --sub-body-file "* ]] || return 1
+	[[ $a == *"--ensure-label auto:cr-plan --label enhancement --label area:streaming --label priority:p1 --sub-title The library --sub-body-file "* ]] || return 1
 	[[ $a == *"--sub-title The library --sub-body-file "*" --sub-type feature --sub-title The wiring --sub-body-file "*" --sub-type feature" ]] || return 1
-	# The type is the kind's business, not a label of the call.
-	[[ $a != *"--label enhancement"* ]] || return 1
 	# The sub-issue says whose area it has.
 	grep -qx 'area:streaming (the area of the source issue #999)' "$BODIES/1.md" || return 1
 	[ "$(grep -c 'area:infrastructure' "$BODIES/2.md")" -eq 0 ]
@@ -104,7 +102,14 @@ args() {
 @test "the kind follows the source issue's type" {
 	parse "plan-me,task,area:infrastructure,priority:p2"
 	[ "$status" -eq 0 ] || return 1
-	[[ $(args) == *"--label area:infrastructure --label priority:p2 --sub-title The library --sub-body-file "*" --sub-type task --sub-title"* ]]
+	[[ $(args) == *"--label task --label area:infrastructure --label priority:p2 --sub-title The library --sub-body-file "*" --sub-type task --sub-title"* ]]
+}
+
+@test "a rule file with no kind named epic is enough: the epic's type is the source issue's" {
+	sed -i.bak '/^  epic: enhancement$/d' .github/label-rules.yml
+	parse "plan-me,enhancement,area:streaming,priority:p1"
+	[ "$status" -eq 0 ] || return 1
+	[[ $(args) == *"--ensure-label auto:cr-plan --label enhancement --label area:streaming --label priority:p1 --sub-title"* ]]
 }
 
 @test "a source issue that breaks the rules is refused before the epic tool runs" {
@@ -126,11 +131,16 @@ args() {
 	[ ! -e "$ARGS" ]
 }
 
-@test "an automatic issue has no area to hand on, and is refused" {
+@test "an issue that a script filed is no exception: without its labels it is refused" {
 	parse "plan-me,dashboard"
 	[ "$status" -eq 2 ] || return 1
-	assert_output_contains "issue #999 has no type label, so its epic can't get one"
-	[ ! -e "$ARGS" ]
+	assert_output_contains "issue #999 breaks .github/label-rules.yml itself. Label it first"
+	assert_output_contains "no type label"
+	[ ! -e "$ARGS" ] || return 1
+	# With one label of each group it is a source like any other.
+	parse "plan-me,dashboard,task,area:streaming,priority:p2"
+	[ "$status" -eq 0 ] || return 1
+	[[ $(args) == *"--label task --label area:streaming --label priority:p2 --sub-title"* ]]
 }
 
 @test "without the rule file the call is as it was" {

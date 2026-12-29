@@ -31,7 +31,7 @@ if [ ! -d ".claude" ]; then
 fi
 
 _HOOK_START=$(date +%s)
-for lib in _lib.sh ../_lib/branch-review.sh ../_lib/main-checkout.sh; do
+for lib in _lib.sh ../_lib/branch-review.sh ../_lib/main-checkout.sh ../_lib/label-rules.sh; do
 	# shellcheck source=/dev/null
 	[ ! -r "$_SSR_DIR/$lib" ] || . "$_SSR_DIR/$lib"
 done
@@ -164,19 +164,30 @@ if issues=$(gh issue list --state open --limit 500 --json number,title,labels,bo
 	# (#2738) A repository that has .github/label-rules.yml has rules of its
 	# own. What breaks them is said in place of the priority note, and an
 	# issue that a script files with labels of its own is left out of it.
-	rules_cli="$_SSR_DIR/../scripts/labels/check-label-rules.sh"
+	# The library is read, not the plugin's command: a consumer's copy of this
+	# hook has the library beside it (.claude/_lib) and no scripts/ folder.
+	# The note names ten issues at most, each in a few words: a hook's text is
+	# cut off past 10,000 characters, and a repository can have hundreds.
 	rules_root=$(git rev-parse --show-toplevel 2>/dev/null) || rules_root=$PWD
-	if [ -f "$rules_root/.github/label-rules.yml" ] && [ -x "$rules_cli" ]; then
+	if [ -f "$rules_root/.github/label-rules.yml" ] && command -v lr_load >/dev/null 2>&1; then
 		rules_rc=0
-		broken=$("$rules_cli" --open-issues --issues-json - <<<"$issues" 2>/dev/null) || rules_rc=$?
+		lr_load "$rules_root" 2>/dev/null || rules_rc=$?
+		broken=""
+		if [ "$rules_rc" = 0 ]; then
+			broken=$(lr_check_issues --brief <<<"$issues") || rules_rc=$?
+		else
+			rules_rc=2
+		fi
 		case "$rules_rc" in
 		0) ;;
 		1)
-			broken_list=$(paste -sd'|' - <<<"$broken")
-			note "label rules: $(cut -d: -f1 <<<"$broken" | paste -sd' ' -)" \
-				"Open issues that break .github/label-rules.yml: ${broken_list//|/ | }"
+			broken_n=$(grep -c '' <<<"$broken")
+			broken_more=""
+			[ "$broken_n" -le 10 ] || broken_more=", and $((broken_n - 10)) more"
+			note "label rules: $(cksum <<<"$broken" | cut -d' ' -f1)" \
+				"Open issues that break .github/label-rules.yml: $(head -10 <<<"$broken" | paste -sd'|' - | sed 's/|/, /g')$broken_more"
 			;;
-		*) alert "The open issues could not be checked against .github/label-rules.yml. scripts/labels/check-label-rules.sh --open-issues says why" ;;
+		*) alert "The open issues could not be checked against .github/label-rules.yml: the file, or GitHub's list of issues, can't be read" ;;
 		esac
 	else
 		[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"

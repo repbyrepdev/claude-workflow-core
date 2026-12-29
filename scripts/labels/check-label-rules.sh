@@ -16,7 +16,9 @@ set -euo pipefail
 #
 # Exit: 0  nothing is broken, or there is no rule file
 #       1  something is broken: a line each on standard output
-#       2  the check could not be made
+#       2  the check could not be made. Issues that are not a JSON list count
+#          as that, and so does an empty file: a command that failed and
+#          printed nothing has not said that no issue is broken.
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../../_lib/label-rules.sh
@@ -116,5 +118,5 @@ case "$mode" in
 esac
 rc=0
 lr_check_issues <<<"$issues" || rc=$?
-[ "$rc" -le 1 ] || echo "check-label-rules: the issues could not be read" >&2
+[ "$rc" -le 1 ] || echo "check-label-rules: the issues are not a JSON list of issues with their labels" >&2
 exit "$rc"

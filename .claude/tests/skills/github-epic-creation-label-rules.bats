@@ -180,3 +180,48 @@ nothing_created() {
 	assert_output_contains "--sub-type requires a preceding --sub-title"
 	nothing_created
 }
+
+@test "a kind whose label the repository lacks is refused before anything is created" {
+	# gh refuses an unknown label when the sub-issue is created, and by then
+	# the epic and the sub-issues before it exist.
+	awk 'BEGIN { skip = 0 } /^- name: "task"$/ { skip = 2 } skip > 0 { skip--; next } { print }' .github/labels.yml >"$BATS_TEST_TMPDIR/labels"
+	cp "$BATS_TEST_TMPDIR/labels" .github/labels.yml
+	epic --label area:streaming --label priority:p2 \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug \
+		--sub-title "sub two" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type task
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "sub-issue 2 (sub two): --sub-type task names task, which is not a label of this repository"
+	assert_output_lacks "sub-issue 1"
+	nothing_created
+}
+
+@test "an epic label that the caller gives stays with the epic" {
+	epic --label epic --label area:streaming --label priority:p2 \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type feature
+	[ "$status" -eq 0 ] || return 1
+	[[ $(created "EPIC: the epic") == *"--label epic --label area:streaming --label priority:p2 --label enhancement" ]] || return 1
+	[[ $(created "sub one") == *"--body-file $BATS_TEST_TMPDIR/sub.md --label area:streaming --label priority:p2 --label enhancement" ]] || return 1
+	[[ $(created "sub one") != *"--label epic"* ]]
+}
+
+@test "a label of an automatic issue takes no refusal away" {
+	epic --label dashboard \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "the epic: no area label"
+	assert_output_contains "sub-issue 1: no priority label"
+	nothing_created
+}
+
+@test "a rule file without kinds can type no sub-issue, and says so" {
+	sed -i.bak -e '/^kinds:/,/^automatic:/{/^automatic:/!d;}' .github/label-rules.yml
+	epic --label enhancement --label area:streaming --label priority:p2 \
+		--sub-title "sub one" --sub-body-file "$BATS_TEST_TMPDIR/sub.md" --sub-type bug
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains ".github/label-rules.yml names no kinds, so no sub-issue can be given its type"
+	nothing_created || return 1
+	# An epic without sub-issues needs none: its type is given with --label.
+	epic --label enhancement --label area:streaming --label priority:p2
+	[ "$status" -eq 0 ] || return 1
+	[[ $(created "EPIC: the epic") == *"--label enhancement --label area:streaming --label priority:p2 --label epic" ]]
+}

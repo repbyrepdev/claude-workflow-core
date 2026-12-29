@@ -459,9 +459,16 @@ if [ "$LABEL_RULES" = "0" ]; then
 		fi
 	done
 else
+	# A sub-issue gets its type from its kind, so a rule file without kinds
+	# can give it none.
+	if [ "${#SUB_TITLES[@]}" -gt 0 ] && [ -z "$(lr_kinds)" ]; then
+		echo "error: .github/label-rules.yml names no kinds, so no sub-issue can be given its type. Add kinds to it (bug, feature, task ...)." >&2
+		exit 2
+	fi
 	_broken=""
 	# The epic: the caller's labels, `epic`, and the type that the kind `epic`
-	# names unless the caller gave a type.
+	# names unless the caller gave a type. Checked with --strict, as each
+	# sub-issue is: a label of an automatic issue takes no refusal away here.
 	_have_epic=0
 	for l in "${LABELS[@]+"${LABELS[@]}"}"; do
 		[ -n "$l" ] || continue
@@ -475,7 +482,7 @@ else
 		fi
 	fi
 	_lr_rc=0
-	_problems=$(lr_check "${RULES_PARENT_LABELS[@]}") || _lr_rc=$?
+	_problems=$(lr_check --strict "${RULES_PARENT_LABELS[@]}") || _lr_rc=$?
 	if [ "$_lr_rc" -gt 1 ]; then
 		echo "error: .github/label-rules.yml could not be applied to the epic's labels" >&2
 		exit 2
@@ -511,8 +518,14 @@ else
 			continue
 		fi
 		SUB_TYPE_LABELS+=("$_type_label")
+		# The label that the kind names has to be one of the repository's too:
+		# gh refuses an unknown one, and by then the epic exists.
+		if [ -n "$(lr_unknown "$_type_label")" ]; then
+			_broken="${_broken}  - $_what: --sub-type $_kind names $_type_label, which is not a label of this repository
+"
+		fi
 		_lr_rc=0
-		_problems=$(lr_check "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "$_type_label") || _lr_rc=$?
+		_problems=$(lr_check --strict "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "$_type_label") || _lr_rc=$?
 		if [ "$_lr_rc" -gt 1 ]; then
 			echo "error: .github/label-rules.yml could not be applied to the labels of $_what" >&2
 			exit 2

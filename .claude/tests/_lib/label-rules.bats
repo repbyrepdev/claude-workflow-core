@@ -89,10 +89,20 @@ lib() {
 	[ "$status" -eq 0 ] && [ -z "$output" ]
 }
 
-@test "an issue with an automatic label is outside the rules" {
+@test "an issue with an automatic label is outside the rules, unless the caller is strict" {
 	lib lr_check dashboard
 	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 	lib lr_check auto:renovate bug enhancement
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# The tools that create issues: one label takes no refusal away.
+	lib lr_check --strict dashboard
+	[ "$status" -eq 1 ] || return 1
+	[ "${#lines[@]}" -eq 3 ] || return 1
+	assert_output_contains "no type label"
+	lib lr_check --strict auto:renovate bug enhancement area:streaming priority:p1
+	[ "$status" -eq 1 ] || return 1
+	[ "$output" = "more than one type label: bug, enhancement" ] || return 1
+	lib lr_check --strict dashboard task area:streaming priority:p1
 	[ "$status" -eq 0 ] && [ -z "$output" ]
 }
 
@@ -186,6 +196,64 @@ lib() {
 	run "$CLI" --config
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains "kind odd names epic, which is not a label of the group type"
+}
+
+@test "--config: a kind's label is in the list too, and a type group has kinds" {
+	# A type group by prefix: the kind's label is of the group, and yet no label.
+	cat >"$REPO/.github/label-rules.yml" <<'EOF'
+schema_version: 1
+groups:
+  type:
+    prefix: "type:"
+kinds:
+  task: "type:chore"
+EOF
+	labels type:bug
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	[ "$output" = "type:chore is named in the rule file and is not in .github/labels.yml" ] || return 1
+	labels type:bug type:chore
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# Without a kind no sub-issue of an epic can be given its type.
+	printf 'schema_version: 1\ngroups:\n  type:\n    prefix: "type:"\n' >"$REPO/.github/label-rules.yml"
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "kinds names no kind"
+	# Groups without a type need none.
+	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "type:"\n' >"$REPO/.github/label-rules.yml"
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "issues that are no list are not 'none broken': empty input, an object, a file without content" {
+	run "$CLI" --open-issues --issues-json - <<<""
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "the issues are not a JSON list"
+	: >"$BATS_TEST_TMPDIR/empty.json"
+	run "$CLI" --open-issues --issues-json "$BATS_TEST_TMPDIR/empty.json"
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'{"message": "Bad credentials"}'
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'{}'
+	[ "$status" -eq 2 ] || return 1
+	# An issue without its labels is no answer either.
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7}]'
+	[ "$status" -eq 2 ] || return 1
+	# An empty list is an answer: no open issue, none broken.
+	run "$CLI" --open-issues --issues-json - <<<'[]'
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "the short form names each broken issue in a few words" {
+	run bash -c 'set -euo pipefail; . "$1"; lr_load "$2"; lr_check_issues --brief' _ "$LIB" "$REPO" <<<'[
+		{"number": 24, "labels": [{"name": "dashboard"}]},
+		{"number": 7, "labels": [{"name": "bug"}, {"name": "enhancement"}, {"name": "area:streaming"}]},
+		{"number": 9, "labels": []}]'
+	[ "$status" -eq 1 ] || return 1
+	[ "${lines[0]}" = "#7 (2 type labels, no priority)" ] || return 1
+	[ "${lines[1]}" = "#9 (no type, no area, no priority)" ] || return 1
+	[ "${#lines[@]}" -eq 2 ]
 }
 
 @test "--open-issues names the issues that break the rules, from a file or from GitHub" {

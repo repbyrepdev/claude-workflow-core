@@ -334,6 +334,9 @@ fi
 # they take this gate's place: the kind of issue names its type, every group
 # needs exactly one label, and nothing is filled in. The override above does
 # not reach them: a repository that doesn't want its rules removes the file.
+# Nor does a label of an automatic issue (--strict): a script that files such
+# an issue doesn't come through here, and one label must not take the refusal
+# away.
 LABEL_RULES=0
 _lr_rc=0
 lr_load "$REPO_ROOT" || _lr_rc=$?
@@ -354,7 +357,7 @@ if [ "$LABEL_RULES" = "1" ]; then
 		[ "$_have_epic" = "1" ] || LABELS+=("epic")
 	fi
 	_lr_rc=0
-	_problems=$(lr_check "${LABELS[@]+"${LABELS[@]}"}") || _lr_rc=$?
+	_problems=$(lr_check --strict "${LABELS[@]+"${LABELS[@]}"}") || _lr_rc=$?
 	if [ "$_lr_rc" -gt 1 ]; then
 		echo "error: .github/label-rules.yml could not be applied to this issue's labels" >&2
 		exit 2
@@ -364,7 +367,7 @@ if [ "$LABEL_RULES" = "1" ]; then
 		echo "error: the labels of this issue break .github/label-rules.yml:" >&2
 		[ -z "$_problems" ] || printf '%s\n' "$_problems" | sed 's/^/  - /' >&2
 		[ -z "$_unknown" ] || printf '%s\n' "$_unknown" | sed 's/^/  - not a label of this repository: /' >&2
-		echo "Give each missing label with --label. The type comes from --template (kinds: $(lr_kinds))." >&2
+		echo "Give each missing label with --label. The type comes from --template where the rule file's kinds name it, or from --label." >&2
 		exit 2
 	fi
 elif [ "${ISSUE_LABELS_REQUIRED_SKIP:-0}" = "1" ]; then
