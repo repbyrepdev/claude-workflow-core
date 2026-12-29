@@ -239,6 +239,48 @@ aged() {
 	assert_output_contains "• Updates that wait for a yes: 1 on #24"
 }
 
+@test "with the repository's own label rules, what breaks them is said, and an automatic issue is left out (#2738)" {
+	all_well
+	mkdir -p .github
+	cat >.github/label-rules.yml <<'EOF'
+schema_version: 1
+groups:
+  type:
+    labels: [bug, enhancement]
+  priority:
+    prefix: "priority:"
+automatic: [dashboard]
+EOF
+	# The dashboard has no priority and never will; #7 keeps the rules.
+	local rest='{"number": 24, "title": "A dashboard", "labels": [{"name": "dashboard"}], "body": ""},
+		{"number": 7, "title": "z", "labels": [{"name": "bug"}, {"name": "priority:p1"}], "body": ""}'
+	echo "[$rest]" >"$ISSUES"
+	silent
+	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""},
+		{"number": 6, "title": "y", "labels": [{"name": "bug"}, {"name": "enhancement"}, {"name": "priority:p1"}], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5: no priority label: give one that starts with priority: | #6: more than one type label: bug, enhancement"
+	assert_output_lacks "#24"
+	assert_output_lacks "#7"
+	assert_output_lacks "without a priority"
+	report
+	assert_output_contains "nothing new. As before: label rules."
+	# One issue fewer is news.
+	echo "[$rest,"'{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	report
+	assert_output_contains "• Open issues that break .github/label-rules.yml: #5: no priority label"
+	assert_output_lacks "#6"
+}
+
+@test "a rule file that can't be read is said at every start, and the priority note is not used in its place (#2738)" {
+	all_well
+	mkdir -p .github
+	printf 'schema_version: 7\n' >.github/label-rules.yml
+	echo '[{"number": 5, "title": "x", "labels": [{"name": "bug"}], "body": ""}]' >"$ISSUES"
+	assert_at_every_start "The open issues could not be checked against .github/label-rules.yml"
+	assert_output_lacks "without a priority"
+}
+
 @test "a job that is off on GitHub is overdue once it had no good run in time (#2726)" {
 	all_well
 	local job last=.claude/local-backups/.last-run

@@ -33,6 +33,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../_lib/skill-common.sh
 source "$SCRIPT_DIR/../_lib/skill-common.sh"
+# shellcheck source=../../_lib/label-rules.sh
+source "$SCRIPT_DIR/../../_lib/label-rules.sh"
 # Export SKILL_WRAPPER=1 once near top so ALL guarded calls (the early
 # git rev-parse below, sourced helpers, gh issue create) consistently
 # satisfy skill-bypass-guard. Prior code only exported on the Copilot
@@ -327,7 +329,45 @@ fi
 # operator-set labels at create are the correct enforcement point.
 # Override: ISSUE_LABELS_REQUIRED_SKIP=1 (audit-logged to
 # .claude/logs/dogfood-gate-skip.jsonl).
-if [ "${ISSUE_LABELS_REQUIRED_SKIP:-0}" = "1" ]; then
+#
+# (#2737) A repository that has .github/label-rules.yml sets its own rules, and
+# they take this gate's place: the kind of issue names its type, every group
+# needs exactly one label, and nothing is filled in. The override above does
+# not reach them: a repository that doesn't want its rules removes the file.
+LABEL_RULES=0
+_lr_rc=0
+lr_load "$REPO_ROOT" || _lr_rc=$?
+case "$_lr_rc" in
+0) LABEL_RULES=1 ;;
+1) ;;
+*) exit 2 ;;
+esac
+if [ "$LABEL_RULES" = "1" ]; then
+	if [ -z "$(lr_in_group type "${LABELS[@]+"${LABELS[@]}"}")" ]; then
+		if _type_label=$(lr_type_for_kind "$TEMPLATE"); then
+			LABELS+=("$_type_label")
+		fi
+	fi
+	if [ "$TEMPLATE" = "epic" ]; then
+		_have_epic=0
+		for l in "${LABELS[@]+"${LABELS[@]}"}"; do [ "$l" != "epic" ] || _have_epic=1; done
+		[ "$_have_epic" = "1" ] || LABELS+=("epic")
+	fi
+	_lr_rc=0
+	_problems=$(lr_check "${LABELS[@]+"${LABELS[@]}"}") || _lr_rc=$?
+	if [ "$_lr_rc" -gt 1 ]; then
+		echo "error: .github/label-rules.yml could not be applied to this issue's labels" >&2
+		exit 2
+	fi
+	_unknown=$(lr_unknown "${LABELS[@]+"${LABELS[@]}"}")
+	if [ -n "$_problems" ] || [ -n "$_unknown" ]; then
+		echo "error: the labels of this issue break .github/label-rules.yml:" >&2
+		[ -z "$_problems" ] || printf '%s\n' "$_problems" | sed 's/^/  - /' >&2
+		[ -z "$_unknown" ] || printf '%s\n' "$_unknown" | sed 's/^/  - not a label of this repository: /' >&2
+		echo "Give each missing label with --label. The type comes from --template (kinds: $(lr_kinds))." >&2
+		exit 2
+	fi
+elif [ "${ISSUE_LABELS_REQUIRED_SKIP:-0}" = "1" ]; then
 	echo "warn: ISSUE_LABELS_REQUIRED_SKIP=1 — issue label gate bypassed" >&2
 	_skip_log="$REPO_ROOT/.claude/logs/dogfood-gate-skip.jsonl"
 	mkdir -p "$(dirname "$_skip_log")" 2>/dev/null || true
@@ -469,7 +509,16 @@ if [ -x "$DETECT" ]; then
 fi
 if [ -x "$DETECT" ] && [ "$DETECT_RC" -ne 0 ]; then
 	AI_TRIAGE="$REPO_ROOT/.claude/local-backups/ai-triage.sh"
-	if [ -x "$AI_TRIAGE" ]; then
+	if [ "$LABEL_RULES" = "1" ]; then
+		# (#2737) The labels were checked before the issue existed, so nothing
+		# classifies it now. The board fields still follow the labels.
+		if [ -x "$BOARD_SYNC" ]; then
+			echo "=== Cap-deferral: running project-board-sync ==="
+			if ! "$BOARD_SYNC" "$NEW_NUM" 2>&1; then
+				echo "⚠ project-board-sync.sh failed on #$NEW_NUM — re-run manually: $BOARD_SYNC $NEW_NUM" >&2
+			fi
+		fi
+	elif [ -x "$AI_TRIAGE" ]; then
 		# v4.30 #810/#844: prefer --apply-act (run actual ai-triage.yml
 		# via act → exact parity with cloud-side CI) when Docker daemon
 		# is running. ai-triage.sh internally falls back to

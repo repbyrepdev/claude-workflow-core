@@ -23,6 +23,30 @@ internally so skill-bypass-guard honors its gh calls.
   [--no-copilot]
 ```
 
+### Labels: the repository's own rules (v0.38.0 #2737)
+
+A repository that has `.github/label-rules.yml` says there which labels an
+issue carries: exactly one of each group (type, area, priority). There the
+wrapper holds to it, and what this page says about labels further down does
+not apply:
+
+- the type comes from `--template` (the file's `kinds`), unless one is passed
+  with `--label`; `--template epic` also gives `epic`;
+- the other groups are passed with `--label`, and nothing is filled in;
+- an issue that breaks the rules is refused (exit 2) with what is missing or
+  doubled, and so is a label that `.github/labels.yml` lacks;
+- no triage script runs afterwards; the board fields are still written.
+
+```bash
+.claude/skills/github-issue-creation/run.sh --template task --title "…" \
+  --body-file /tmp/body.md --parent N --label area:infrastructure --label priority:p2
+```
+
+Without the file the wrapper is as before. `templates/label-rules.yml.tpl`
+is the file to start from, and `scripts/labels/check-label-rules.sh` checks
+it against `.github/labels.yml` (`--config`) and the open issues against it
+(`--open-issues`).
+
 ### Copilot-default body (v4.28-W3-CD #746)
 
 When `--body-file` is omitted, the wrapper auto-drafts the issue body via
@@ -92,6 +116,10 @@ cat .github/ISSUE_TEMPLATE/task.yml
 Extract the field labels, required markers, and placeholder text. Your `--body` content should match this structure.
 
 ### 3. Labels — server-side, do NOT pass `--label`
+
+(In a repository that has `.github/label-rules.yml` this step is replaced by
+"Labels: the repository's own rules" above: the labels are passed with
+`--label`, and the wrapper checks them.)
 
 Since v3.23.E, `.github/workflows/ai-triage.yml` applies `priority:*` + `area:*` labels automatically on issue open + edited events. Template frontmatter handles the type label (`bug` / `enhancement` / `epic` / `brainstorm`). Do **NOT** pass `--label` to `gh issue create` — a manually-applied label at open time blocks ai-triage from re-classifying (by design, so humans can override).
 
@@ -265,6 +293,6 @@ GATE: no post-creation gate needed; issue creation is low-risk. The gate is BEFO
 - **ALWAYS** read the matching ISSUE_TEMPLATE YAML first to match its structure
 - **ALWAYS** check for open milestones and assign if one is active
 - **ALWAYS** use HEREDOC for body to preserve formatting
-- **NEVER** pass `--label` to `gh issue create` — ai-triage applies `priority:*` + `area:*` server-side (v3.23.E). A manually-applied label blocks auto-classification.
+- **NEVER** pass `--label` to `gh issue create` — ai-triage applies `priority:*` + `area:*` server-side (v3.23.E). A manually-applied label blocks auto-classification. (Not in a repository that has `.github/label-rules.yml`: there the wrapper needs them, see "Labels: the repository's own rules".)
 - **NEVER** combine `--template` with `--body` — `--template` gets silently ignored
 - **NEVER** create a milestone automatically

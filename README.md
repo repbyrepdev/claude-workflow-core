@@ -155,6 +155,26 @@ Skills carry homelab-flavored notes in some areas (e.g. `github-pr-merge` Step 8
 
 If divergence becomes problematic, future v0.x can split content into `recipes/<repo>.md` overlays.
 
+### A repository's own label rules (#2737, #2738)
+
+A repository may say in one file, `.github/label-rules.yml`, which labels an
+issue carries: exactly one of each group (type, area, priority), given when the
+issue is created. `templates/label-rules.yml.tpl` is the file to start from.
+With it:
+
+- `github-issue-creation` and `github-epic-creation` refuse an issue, an epic
+  or a sub-issue that breaks the rules, fill in nothing, and call no triage
+  script. Each sub-issue of an epic names its kind (`--sub-type`).
+- Session start lists the open issues that break the rules, in place of
+  "issues without a priority". An issue that a script files with labels of its
+  own (the file's `automatic` labels) is left out.
+- The commit check `label-rules-check` keeps the file and `.github/labels.yml`
+  in step: every label has exactly one place in the rules, so a new label says
+  what it is. `scripts/labels/check-label-rules.sh --config` is the same check
+  by hand, and `--open-issues` the one of session start.
+
+A repository without the file has no such rules, and every tool is as before.
+
 ## Coming in v0.4 - v0.7
 
 | Version | Content |

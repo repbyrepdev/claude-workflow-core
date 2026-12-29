@@ -161,7 +161,26 @@ if issues=$(gh issue list --state open --limit 500 --json number,title,labels,bo
 		| (.body | split("\n## ")[1:] | map(select(test("^[^\n]*approval"; "i"))) | join("\n")
 			| [scan("- \\[ \\][^\n]*")]) as $boxes
 		| select($boxes != []) | "\($boxes | length) on #\(.number)\t\($boxes | join(" "))"' <<<"$issues"); then
-	[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"
+	# (#2738) A repository that has .github/label-rules.yml has rules of its
+	# own. What breaks them is said in place of the priority note, and an
+	# issue that a script files with labels of its own is left out of it.
+	rules_cli="$_SSR_DIR/../scripts/labels/check-label-rules.sh"
+	rules_root=$(git rev-parse --show-toplevel 2>/dev/null) || rules_root=$PWD
+	if [ -f "$rules_root/.github/label-rules.yml" ] && [ -x "$rules_cli" ]; then
+		rules_rc=0
+		broken=$("$rules_cli" --open-issues --issues-json - <<<"$issues" 2>/dev/null) || rules_rc=$?
+		case "$rules_rc" in
+		0) ;;
+		1)
+			broken_list=$(paste -sd'|' - <<<"$broken")
+			note "label rules: $(cut -d: -f1 <<<"$broken" | paste -sd' ' -)" \
+				"Open issues that break .github/label-rules.yml: ${broken_list//|/ | }"
+			;;
+		*) alert "The open issues could not be checked against .github/label-rules.yml. scripts/labels/check-label-rules.sh --open-issues says why" ;;
+		esac
+	else
+		[ -z "$bare" ] || note "issues without a priority: $bare" "Open issues without a priority label: $bare"
+	fi
 	[ -z "$waiting" ] || note "updates to approve: ${waiting#*$'\t'}" \
 		"Updates that wait for a yes: ${waiting%%$'\t'*}, the Dependency Dashboard (skills dashboard-analysis, dashboard-approve)"
 else

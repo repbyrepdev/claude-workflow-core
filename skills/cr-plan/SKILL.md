@@ -35,6 +35,11 @@ APPROVE=1 .claude/skills/cr-plan/run.sh parse 712
 4. GitHub native sub-issue progress bar appears on parent epic
 5. Operator works subs → each merge closes sub → `auto-close-parent.yml` closes epic when all subs close
 
+In a repository that has `.github/label-rules.yml` (v0.38.0 #2737), `parse`
+hands the source issue's area and priority on to the epic, and its kind to
+every sub-issue: the epic tool needs them there. A source issue that breaks
+those rules itself is refused, so label it first.
+
 ## Defensive fallback
 
 CR's plan markdown structure isn't formally spec'd in their docs. The parser accepts either `## Implementation Steps` (CR's current emitted form) or `## Phases` (older form) as the section heading, with `### Phase N:` / `**Phase N:**` entries as the primary form and a numbered-list (`1. ...`) fallback. If structure differs from expectation:

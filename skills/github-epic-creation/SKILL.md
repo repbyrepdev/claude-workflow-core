@@ -22,6 +22,30 @@ Sub-issue title + body path are passed as paired flags (`--sub-title` /
 `--sub-body-file`) because epic sub-titles commonly contain colons
 (e.g., "v4.Y.A: scope"). The wrapper validates that flag counts match.
 
+### With the repository's own label rules (v0.38.0 #2737)
+
+A repository that has `.github/label-rules.yml` says there which labels an
+issue carries: exactly one of each group (type, area, priority). There each
+`--sub-title` is also followed by `--sub-type <kind>`, a kind of that file:
+
+```bash
+.claude/skills/github-epic-creation/run.sh \
+  --title "v4.X EPIC: short scope" --body-file /tmp/epic-body.md \
+  --label area:infrastructure --label priority:p2 \
+  --sub-title "title-1" --sub-body-file /tmp/body-1.md --sub-type bug \
+  --sub-title "title-2" --sub-body-file /tmp/body-2.md --sub-type feature
+```
+
+- The epic needs one area and one priority among its `--label` values. It
+  gets `epic` and the type that the kind `epic` names, unless a type is passed.
+- Every sub-issue gets the epic's area and priority, and the type of its own
+  kind. A type passed with `--label` is the epic's alone.
+- The epic and every sub-issue are checked before the first issue is created:
+  a call that breaks the rules exits 2 and creates nothing.
+
+Without the file `--sub-type` is refused, and every sub-issue gets the
+caller's labels as before.
+
 ## What it does
 
 1. Creates the parent epic issue, explicitly adding `epic` + `enhancement` labels (the wrapper adds them if not already in `--label`; `gh issue create --body-file` does NOT auto-apply template frontmatter labels — that only happens via `--template` or the web UI picker).

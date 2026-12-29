@@ -27,6 +27,13 @@ set -euo pipefail
 # OPTIONAL --sub-body-file. When omitted, that slot Copilot-drafts.
 # (Counts may differ; the parser tracks slots independently.)
 #
+# (#2737) In a repository that has .github/label-rules.yml, each --sub-title
+# is also followed by --sub-type <kind>: a kind of that file, such as bug,
+# feature or task. The epic needs one area and one priority among its
+# --label values. Every sub-issue gets them, plus the type of its own kind.
+# The epic and every sub-issue are checked against the rules before the
+# first issue is created.
+#
 # Exit codes:
 #   0 — epic + subs created
 #   2 — arg / validation error
@@ -38,6 +45,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../_lib/skill-common.sh
 source "$SCRIPT_DIR/../_lib/skill-common.sh"
+# shellcheck source=../../_lib/label-rules.sh
+source "$SCRIPT_DIR/../../_lib/label-rules.sh"
 # Export SKILL_WRAPPER=1 once near top so all guarded calls (early
 # git rev-parse, sourced helpers, gh issue create, GraphQL) consistently
 # satisfy skill-bypass-guard.
@@ -61,6 +70,9 @@ LABELS=()
 ENSURE_LABELS=()
 SUB_TITLES=()
 SUB_BODIES=()
+# (#2737) The kind of each sub-issue (--sub-type), for a repository that has
+# .github/label-rules.yml: the kind names the sub-issue's type label.
+SUB_KINDS=()
 NO_COPILOT=0
 BODY_FROM_COPILOT=0
 SUB_BODY_FROM_COPILOT=()
@@ -145,6 +157,21 @@ while [ $# -gt 0 ]; do
 		# (Copilot-draft sentinel); --sub-body-file will overwrite if present.
 		SUB_BODIES+=("")
 		SUB_BODY_FROM_COPILOT+=(0)
+		SUB_KINDS+=("")
+		shift 2
+		;;
+	--sub-type)
+		[ $# -ge 2 ] || {
+			echo "error: --sub-type requires a value" >&2
+			exit 2
+		}
+		# Fills the LAST sub slot, as --sub-body-file does.
+		if [ ${#SUB_TITLES[@]} -eq 0 ]; then
+			echo "error: --sub-type requires a preceding --sub-title" >&2
+			exit 2
+		fi
+		last=$((${#SUB_KINDS[@]} - 1))
+		SUB_KINDS[last]="$2"
 		shift 2
 		;;
 	--sub-body-file)
@@ -196,7 +223,7 @@ if [ "${COPILOT_DRAFT_OFF:-0}" = "1" ]; then
 fi
 
 if [ -z "$TITLE" ]; then
-	echo "Usage: $0 --title <title> [--body-file <path>] [--sub-title ... [--sub-body-file ...]]... [--label ...] [--ensure-label <label>] [--milestone ...] [--parent <issue-num>] [--no-copilot]" >&2
+	echo "Usage: $0 --title <title> [--body-file <path>] [--sub-title ... [--sub-body-file ...] [--sub-type <kind>]]... [--label ...] [--ensure-label <label>] [--milestone ...] [--parent <issue-num>] [--no-copilot]" >&2
 	echo "Note: --body-file is optional — Copilot-default auto-drafts when omitted (v4.28-W3-CD #747)." >&2
 	echo "Note: --parent N links the created epic AS A SUB-ISSUE of #N via addSubIssue (v4.30 #779 PR1)." >&2
 	exit 2
@@ -409,14 +436,114 @@ if [ -z "$MILESTONE" ]; then
 	fi
 fi
 
+# (#2737) A repository that has .github/label-rules.yml sets its own rules for
+# the labels of an issue. The epic and every sub-issue are checked here, so a
+# call that breaks them creates nothing. Without the file nothing below
+# changes, and --sub-type has no meaning.
+LABEL_RULES=0
+RULES_PARENT_LABELS=()
+SUB_BASE_LABELS=()
+SUB_TYPE_LABELS=()
+_lr_rc=0
+lr_load "$REPO_ROOT" || _lr_rc=$?
+case "$_lr_rc" in
+0) LABEL_RULES=1 ;;
+1) ;;
+*) exit 2 ;;
+esac
+if [ "$LABEL_RULES" = "0" ]; then
+	for _kind in "${SUB_KINDS[@]+"${SUB_KINDS[@]}"}"; do
+		if [ -n "$_kind" ]; then
+			echo "error: --sub-type needs .github/label-rules.yml, which this repository doesn't have" >&2
+			exit 2
+		fi
+	done
+else
+	_broken=""
+	# The epic: the caller's labels, `epic`, and the type that the kind `epic`
+	# names unless the caller gave a type.
+	_have_epic=0
+	for l in "${LABELS[@]+"${LABELS[@]}"}"; do
+		[ -n "$l" ] || continue
+		RULES_PARENT_LABELS+=("$l")
+		[ "$l" != "epic" ] || _have_epic=1
+	done
+	[ "$_have_epic" = "1" ] || RULES_PARENT_LABELS+=("epic")
+	if [ -z "$(lr_in_group type "${RULES_PARENT_LABELS[@]}")" ]; then
+		if _type_label=$(lr_type_for_kind epic); then
+			RULES_PARENT_LABELS+=("$_type_label")
+		fi
+	fi
+	_lr_rc=0
+	_problems=$(lr_check "${RULES_PARENT_LABELS[@]}") || _lr_rc=$?
+	if [ "$_lr_rc" -gt 1 ]; then
+		echo "error: .github/label-rules.yml could not be applied to the epic's labels" >&2
+		exit 2
+	fi
+	[ -z "$_problems" ] || _broken="${_broken}$(printf '%s\n' "$_problems" | sed 's/^/  - the epic: /')
+"
+	# A label that --ensure-label creates is not in the list yet.
+	while IFS= read -r l; do
+		[ -n "$l" ] || continue
+		_ensured=0
+		for _el in "${ENSURE_LABELS[@]+"${ENSURE_LABELS[@]}"}"; do [ "$_el" != "$l" ] || _ensured=1; done
+		[ "$_ensured" = "1" ] || _broken="${_broken}  - not a label of this repository: $l
+"
+	done < <(lr_unknown "${RULES_PARENT_LABELS[@]}")
+	# Each sub-issue: the caller's labels without a type and without `epic`,
+	# plus the type of its own kind.
+	while IFS= read -r l; do
+		[ -z "$l" ] || [ "$l" = "epic" ] || SUB_BASE_LABELS+=("$l")
+	done < <(lr_not_in_group type "${LABELS[@]+"${LABELS[@]}"}")
+	for i in "${!SUB_TITLES[@]}"; do
+		_kind=${SUB_KINDS[$i]}
+		_what="sub-issue $((i + 1)) (${SUB_TITLES[$i]})"
+		if [ -z "$_kind" ]; then
+			SUB_TYPE_LABELS+=("")
+			_broken="${_broken}  - $_what: no --sub-type; give one of $(lr_kinds)
+"
+			continue
+		fi
+		if ! _type_label=$(lr_type_for_kind "$_kind"); then
+			SUB_TYPE_LABELS+=("")
+			_broken="${_broken}  - $_what: --sub-type $_kind is not a kind of .github/label-rules.yml; give one of $(lr_kinds)
+"
+			continue
+		fi
+		SUB_TYPE_LABELS+=("$_type_label")
+		_lr_rc=0
+		_problems=$(lr_check "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "$_type_label") || _lr_rc=$?
+		if [ "$_lr_rc" -gt 1 ]; then
+			echo "error: .github/label-rules.yml could not be applied to the labels of $_what" >&2
+			exit 2
+		fi
+		[ -z "$_problems" ] || _broken="${_broken}$(printf '%s\n' "$_problems" | sed "s/^/  - sub-issue $((i + 1)): /")
+"
+	done
+	if [ -n "$_broken" ]; then
+		echo "error: these labels break .github/label-rules.yml; nothing was created:" >&2
+		printf '%s' "$_broken" >&2
+		echo "Give the epic's area and priority with --label, and each sub-issue's kind with --sub-type after its --sub-title." >&2
+		exit 2
+	fi
+fi
+
 echo "=== Creating epic ==="
 echo "  Title:    $TITLE"
 echo "  Body:     $BODY_FILE"
-echo "  Labels:   ${LABELS[*]:-(none)}"
+if [ "$LABEL_RULES" = "1" ]; then
+	echo "  Labels:   ${RULES_PARENT_LABELS[*]}"
+else
+	echo "  Labels:   ${LABELS[*]:-(none)}"
+fi
 echo "  Milestone: ${MILESTONE:-(none)}"
 echo "  Subs:     ${#SUB_TITLES[@]}"
 for i in "${!SUB_TITLES[@]}"; do
-	echo "    - ${SUB_TITLES[$i]} ← ${SUB_BODIES[$i]}"
+	if [ "$LABEL_RULES" = "1" ]; then
+		echo "    - ${SUB_TITLES[$i]} [${SUB_TYPE_LABELS[$i]}] ← ${SUB_BODIES[$i]}"
+	else
+		echo "    - ${SUB_TITLES[$i]} ← ${SUB_BODIES[$i]}"
+	fi
 done
 echo ""
 skc_approve_or_exit "Create this epic + ${#SUB_TITLES[@]} sub-issues?"
@@ -435,6 +562,9 @@ for l in "${PARENT_LABELS[@]}"; do
 done
 [ "$have_epic" = "0" ] && PARENT_LABELS+=("epic")
 [ "$have_enhancement" = "0" ] && PARENT_LABELS+=("enhancement")
+# (#2737) With the repository's own rules the epic's labels were settled and
+# checked above: its type is the one that the kind `epic` names there.
+[ "$LABEL_RULES" != "1" ] || PARENT_LABELS=("${RULES_PARENT_LABELS[@]}")
 # --ensure-label: create each such label BEFORE first use (the missing-
 # plan-parsed-label wholesale-relabel failure is the precedent).
 # p2r1 (CR major): `--force` makes the create idempotent on an EXISTING
@@ -577,7 +707,13 @@ for i in "${!SUB_TITLES[@]}"; do
 	# Every caller-passed label (incl. --ensure-label values, already in
 	# LABELS) reaches each sub; only the wrapper-injected epic/enhancement
 	# pair is parent-only (PARENT_LABELS, CR pass 3).
-	for l in "${LABELS[@]:-}"; do [ -n "$l" ] && SUB_ARGS+=(--label "$l"); done
+	if [ "$LABEL_RULES" = "1" ]; then
+		# (#2737) The caller's labels without a type, and the type of this
+		# sub-issue's own kind.
+		for l in "${SUB_BASE_LABELS[@]+"${SUB_BASE_LABELS[@]}"}" "${SUB_TYPE_LABELS[$i]}"; do SUB_ARGS+=(--label "$l"); done
+	else
+		for l in "${LABELS[@]:-}"; do [ -n "$l" ] && SUB_ARGS+=(--label "$l"); done
+	fi
 	[ -n "$MILESTONE" ] && SUB_ARGS+=(--milestone "$MILESTONE")
 	sub_url=$(gh "${SUB_ARGS[@]}")
 	sub_num=$(printf '%s' "$sub_url" | grep -oE '[0-9]+$')

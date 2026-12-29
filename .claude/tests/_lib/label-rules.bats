@@ -1,0 +1,268 @@
+#!/usr/bin/env bats
+# covers: _lib/label-rules.sh scripts/labels/check-label-rules.sh pre-commit-hooks/label-rules-check.sh
+# (#2737, #2738) A repository's own rules for the labels of an issue: what a
+# set of labels breaks, what the rule file and the label list disagree about,
+# and which open issues break the rules. A repository without the rule file
+# has none.
+
+load ../assert
+load ../gh-stub
+
+setup() {
+	PLUGIN=$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)
+	LIB="$PLUGIN/_lib/label-rules.sh"
+	CLI="$PLUGIN/scripts/labels/check-label-rules.sh"
+	GATE="$PLUGIN/pre-commit-hooks/label-rules-check.sh"
+	REPO="$BATS_TEST_TMPDIR/repo"
+	mkdir -p "$REPO/.github"
+	cd "$REPO" || return 1
+	git init -q
+	git -c user.email=t@t -c user.name=t commit --allow-empty -q -m init
+	rules
+	labels bug enhancement task documentation epic area:infrastructure area:streaming \
+		priority:p1 priority:p2 dashboard auto:renovate plan-me
+}
+
+# The rule file of the tests. A test that wants another one writes it itself.
+rules() {
+	cat >"$REPO/.github/label-rules.yml" <<'EOF'
+schema_version: 1
+groups:
+  type:
+    labels: [bug, enhancement, task, documentation]
+  area:
+    prefix: "area:"
+  priority:
+    prefix: "priority:"
+kinds:
+  bug: bug
+  feature: enhancement
+  task: task
+  docs: documentation
+  epic: enhancement
+automatic: [dashboard, "auto:renovate"]
+other: [epic, plan-me]
+EOF
+}
+
+# labels NAME... writes the repository's label list.
+labels() {
+	local name
+	: >"$REPO/.github/labels.yml"
+	for name in "$@"; do
+		printf -- '- name: "%s"\n  color: "ffffff"\n' "$name" >>"$REPO/.github/labels.yml"
+	done
+}
+
+# lib FUNCTION ARG... runs one function of the library with the rules loaded.
+lib() {
+	run bash -c 'set -euo pipefail; . "$1"; lr_load "$2" || exit "$((90 + $?))"; shift 2; "$@"' _ "$LIB" "$REPO" "$@"
+}
+
+@test "a repository without the rule file has no rules" {
+	rm "$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 91 ] || return 1
+	[ -z "$output" ] || return 1
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 7, "labels": []}]'
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "one label of each group keeps the rules; a group without one or with two is named" {
+	lib lr_check enhancement area:streaming priority:p2
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# The same label twice is one label.
+	lib lr_check enhancement enhancement area:streaming priority:p2
+	[ "$status" -eq 0 ] || return 1
+	lib lr_check bug enhancement area:streaming
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "more than one type label: bug, enhancement"
+	assert_output_contains "no priority label: give one of priority:p1, priority:p2"
+	assert_output_lacks "area label"
+	# A label that no rule is about changes nothing.
+	lib lr_check task area:infrastructure priority:p1 epic plan-me
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "an issue with an automatic label is outside the rules" {
+	lib lr_check dashboard
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	lib lr_check auto:renovate bug enhancement
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "a label that the repository doesn't have is named" {
+	lib lr_unknown bug priority:banana area:streaming nope
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "nope"$'\n'"priority:banana" ] || return 1
+	# Without a label list nothing can be unknown.
+	rm "$REPO/.github/labels.yml"
+	lib lr_unknown priority:banana
+	[ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "the labels of a group, and the others, come back in the order given" {
+	lib lr_in_group type epic bug area:streaming enhancement
+	[ "$output" = "bug"$'\n'"enhancement" ] || return 1
+	lib lr_not_in_group type epic bug area:streaming enhancement
+	[ "$output" = "epic"$'\n'"area:streaming" ] || return 1
+	lib lr_in_group priority priority:p2 bug
+	[ "$output" = "priority:p2" ] || return 1
+	lib lr_groups
+	[ "$output" = "type"$'\n'"area"$'\n'"priority" ]
+}
+
+@test "the kind of issue names its type, and a type names its first kind" {
+	lib lr_type_for_kind feature
+	[ "$status" -eq 0 ] && [ "$output" = "enhancement" ] || return 1
+	lib lr_type_for_kind nope
+	[ "$status" -eq 1 ] && [ -z "$output" ] || return 1
+	lib lr_kinds
+	[ "$output" = "bug, feature, task, docs, epic" ] || return 1
+	# feature comes before epic in the file, and both name enhancement.
+	lib lr_kind_for_label enhancement
+	[ "$status" -eq 0 ] && [ "$output" = "feature" ] || return 1
+	lib lr_kind_for_label epic
+	[ "$status" -eq 1 ] && [ -z "$output" ]
+}
+
+@test "a rule file out of shape is refused, with what is wrong" {
+	printf 'schema_version: 2\ngroups:\n  type:\n    labels: [bug]\n' >"$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 92 ] || return 1
+	assert_output_contains "schema_version is not 1"
+	printf 'schema_version: 1\ngroups:\n  type: {}\n' >"$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 92 ] || return 1
+	assert_output_contains "group type has neither labels nor a prefix"
+	printf 'schema_version: 1\ngroups:\n  area:\n    prefix: "area:"\nkinds:\n  bug: bug\n' >"$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 92 ] || return 1
+	assert_output_contains "kinds needs a group named type"
+	printf 'schema_version: 1\ngroups:\n  type:\n    labels: [bug]\nautomatic: dashboard\n' >"$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 92 ] || return 1
+	assert_output_contains "automatic is not a list of names"
+	printf 'not: [valid\n' >"$REPO/.github/label-rules.yml"
+	lib lr_check bug
+	[ "$status" -eq 92 ] || return 1
+	assert_output_contains "can't be read"
+	# The command says so too, and doesn't pass.
+	run "$CLI" --config
+	[ "$status" -eq 2 ]
+}
+
+@test "--config: every label of the list has exactly one place in the rule file" {
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A label with no place.
+	labels bug enhancement task documentation epic area:infrastructure priority:p1 dashboard auto:renovate plan-me orphan
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "orphan is in .github/labels.yml and has no place in the rule file"
+	# A label with two places: a group by its prefix, and the other labels.
+	sed -i.bak 's/^other: .*/other: [epic, plan-me, "priority:p1"]/' "$REPO/.github/label-rules.yml"
+	labels bug enhancement task documentation epic area:infrastructure priority:p1 dashboard auto:renovate plan-me
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "priority:p1 has more than one place in the rule file: group priority, other"
+}
+
+@test "--config: a label that the rules name is in the list, and a kind names a type" {
+	labels bug enhancement task epic area:infrastructure priority:p1 dashboard auto:renovate plan-me
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "documentation is named in the rule file and is not in .github/labels.yml"
+	rules
+	labels bug enhancement task documentation epic area:infrastructure priority:p1 dashboard auto:renovate plan-me
+	printf 'kinds:\n  bug: bug\n  odd: epic\n' >"$BATS_TEST_TMPDIR/kinds"
+	sed -e '/^kinds:/,/^automatic:/{/^automatic:/!d;}' "$REPO/.github/label-rules.yml" >"$BATS_TEST_TMPDIR/rules"
+	cat "$BATS_TEST_TMPDIR/kinds" "$BATS_TEST_TMPDIR/rules" >"$REPO/.github/label-rules.yml"
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "kind odd names epic, which is not a label of the group type"
+}
+
+@test "--open-issues names the issues that break the rules, from a file or from GitHub" {
+	local issues='[{"number": 24, "labels": [{"name": "dashboard"}]},
+		{"number": 7, "labels": [{"name": "bug"}, {"name": "enhancement"}, {"name": "area:streaming"}]},
+		{"number": 8, "labels": [{"name": "task"}, {"name": "area:infrastructure"}, {"name": "priority:p2"}]},
+		{"number": 9, "labels": []}]'
+	run "$CLI" --open-issues --issues-json - <<<"$issues"
+	[ "$status" -eq 1 ] || return 1
+	[ "${lines[0]}" = "#7: more than one type label: bug, enhancement; no priority label: give one of priority:p1, priority:p2" ] || return 1
+	[[ ${lines[1]} == "#9: no type label: "*"; no area label: "*"; no priority label: "* ]] || return 1
+	[ "${#lines[@]}" -eq 2 ] || return 1
+	printf '%s' "$issues" >"$BATS_TEST_TMPDIR/issues.json"
+	run "$CLI" --open-issues --issues-json "$BATS_TEST_TMPDIR/issues.json"
+	[ "$status" -eq 1 ] && [ "${#lines[@]}" -eq 2 ] || return 1
+	# From GitHub, when no file is named.
+	export ISSUES="$issues"
+	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
+case "$1 $2" in
+"issue list") say "$ISSUES" ;;
+"issue view") say '{"number": 8, "labels": [{"name": "task"}, {"name": "area:infrastructure"}]}' ;;
+esac
+SH
+	run "$CLI" --open-issues
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "#7: more than one type label"
+	assert_output_lacks "#24"
+	assert_output_lacks "#8"
+	# None broken: nothing is said.
+	run "$CLI" --open-issues --issues-json - <<<'[{"number": 8, "labels": [{"name": "task"}, {"name": "area:infrastructure"}, {"name": "priority:p2"}]}]'
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# One issue.
+	run "$CLI" --issue 8
+	[ "$status" -eq 1 ] || return 1
+	[[ $output == "#8: no priority label: give one of priority:p1, priority:p2" ]]
+}
+
+@test "the command says when it can't check" {
+	run "$CLI"
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "give --config, --open-issues or --issue N"
+	run "$CLI" --issue seven
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --config --issues-json x
+	[ "$status" -eq 2 ] || return 1
+	run "$CLI" --open-issues --issues-json "$BATS_TEST_TMPDIR/not-there.json"
+	[ "$status" -eq 2 ] || return 1
+	gh_stub "$BATS_TEST_TMPDIR" <<'SH'
+case "$1 $2" in
+"issue list") fail 1 "HTTP 502" ;;
+esac
+SH
+	run "$CLI" --open-issues
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "GitHub did not give the open issues"
+}
+
+@test "the commit check reads the staged files, not the folder" {
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A staged label without a place is refused, even when the folder is right again.
+	cp "$REPO/.github/labels.yml" "$BATS_TEST_TMPDIR/good"
+	printf -- '- name: "orphan"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	git add -A
+	cp "$BATS_TEST_TMPDIR/good" "$REPO/.github/labels.yml"
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "orphan is in .github/labels.yml and has no place in the rule file"
+	# The folder wrong and the index right: it passes.
+	git add -A
+	printf -- '- name: "orphan"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	run "$GATE"
+	[ "$status" -eq 0 ] || return 1
+	# A staged rule file out of shape can't be checked.
+	printf 'schema_version: 3\n' >"$REPO/.github/label-rules.yml"
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 2 ]
+}

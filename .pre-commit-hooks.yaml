@@ -120,6 +120,13 @@
   pass_filenames: false
   stages: [pre-commit]
 
+- id: label-rules-check
+  name: .github/label-rules.yml and .github/labels.yml agree — every label has one place (#2738)
+  entry: pre-commit-hooks/label-rules-check.sh
+  language: script
+  pass_filenames: false
+  stages: [pre-commit]
+
 - id: hash-drift-verify
   name: Verify consumer files match plugin SSOT (v0.25.0 #148)
   entry: pre-commit-hooks/hash-drift-verify.sh
