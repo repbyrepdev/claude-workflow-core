@@ -174,6 +174,11 @@ With it:
   lists it (`- id: label-rules-check` under this plugin's hooks); nothing adds
   it there. `scripts/labels/check-label-rules.sh --config` is the same check by
   hand, and `--open-issues` lists the open issues that break the rules.
+- The one issue that the plugin itself files in such a repository, the weekly
+  settings check's (`settings-check.yml`), takes its labels from the file's
+  `filers.settings-check` and creates no label (#2740). The commit check asks
+  for that entry where the workflow is in the repository. Without it the
+  script files with `no-plan`, as it does in a repository without rules.
 
 A repository without the file has no such rules, and every tool is as before.
 

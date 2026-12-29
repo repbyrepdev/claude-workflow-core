@@ -565,7 +565,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). AI triage applies the matching area:* label + board Area field.
+      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). The matching area:* label is given when the issue is created, and the board's Area field follows it.
       options:
         - Skills (.claude/skills/*)
         - Hooks (.claude/hooks/*, pre-commit-hooks/*)
@@ -626,7 +626,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). AI triage applies the matching area:* label + board Area field.
+      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). The matching area:* label is given when the issue is created, and the board's Area field follows it.
       options:
         - Skills (.claude/skills/*)
         - Hooks (.claude/hooks/*, pre-commit-hooks/*)
@@ -677,7 +677,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). AI triage applies the matching area:* label + board Area field.
+      description: Generic plugin areas. Consumer repos may extend via local-overrides (see plugin docs). The matching area:* label is given when the issue is created, and the board's Area field follows it.
       options:
         - Skills (.claude/skills/*)
         - Hooks (.claude/hooks/*, pre-commit-hooks/*)
@@ -718,7 +718,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Primary plugin area this epic covers. Consumer repos may extend via local-overrides (see plugin docs). AI triage applies the matching area:* label + board Area field.
+      description: Primary plugin area this epic covers. Consumer repos may extend via local-overrides (see plugin docs). The matching area:* label is given when the issue is created, and the board's Area field follows it.
       options:
         - Skills (.claude/skills/*)
         - Hooks (.claude/hooks/*, pre-commit-hooks/*)
@@ -786,7 +786,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Primary plugin area this discussion covers. Consumer repos may extend via local-overrides (see plugin docs). AI triage applies the matching area:* label + board Area field.
+      description: Primary plugin area this discussion covers. Consumer repos may extend via local-overrides (see plugin docs). The matching area:* label is given when the issue is created, and the board's Area field follows it.
       options:
         - Skills (.claude/skills/*)
         - Hooks (.claude/hooks/*, pre-commit-hooks/*)

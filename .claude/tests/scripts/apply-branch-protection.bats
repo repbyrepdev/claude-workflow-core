@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: scripts/apply-branch-protection.sh
+# covers: scripts/apply-branch-protection.sh _lib/label-rules.sh
 #
 # Tests for the SSOT → GitHub branch-protection applicator (#172) and for the
 # weekly check of it (#2720). gh is a stub that answers from files in $GH, and
@@ -27,7 +27,8 @@ setup() {
 		"api repos/testowner/testrepo/branches/main/protection") answer protection ;;
 		"issue list "*) answer issues ;;
 		"label create no-plan") : >"$GH/label" ;;
-		"issue create "*) [ -e "$GH/label" ] && cat >"$GH/text" ;;
+		"issue create "*"--label no-plan "*) [ -e "$GH/label" ] && cat >"$GH/text" ;;
+		"issue create "*) cat >"$GH/text" ;;
 		"issue edit "*) cat >"$GH/text" ;;
 		"issue close "*) ;;
 		*) exit 99 ;;
@@ -60,6 +61,24 @@ enforced() {
 		echo '[{"type": "pull_request"}]'
 		jq -n '[{type: "required_status_checks", parameters: {required_status_checks: [$ARGS.positional[] | {context: .}]}}]' --args "$@"
 	} >"$GH/rules"
+}
+
+# rules [LINE...]: the repository's own label rules, with the lines that are added to them.
+rules() {
+	cat >.github/label-rules.yml <<-'EOF'
+		schema_version: 1
+		groups:
+		  type:
+		    labels: [bug, task]
+		  area:
+		    prefix: "area:"
+		  priority:
+		    prefix: "priority:"
+		kinds:
+		  bug: bug
+		  task: task
+	EOF
+	[ "$#" -eq 0 ] || printf '%s\n' "$@" >>.github/label-rules.yml
 }
 
 apply() { run bash "$SCRIPT" "$@"; }
@@ -191,6 +210,50 @@ wrote() { grep -E '^(issue (create|edit|close)|api --method)' "$GH/calls" || tru
 	apply --check --issue
 	[ "$status" -eq 0 ]
 	[ -z "$(wrote)" ]
+}
+
+@test "--check --issue: with label rules the issue carries the labels they name, and no label is made (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label task --label area:infrastructure --label priority:p1 --body-file -" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	[ "$(grep -c 'does not require it to pass: verify$' "$GH/text")" = "1" ] || return 1
+	assert_output_lacks "no-plan"
+}
+
+@test "--check --issue: rules with no entry for this script file as before, and say so (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	rules
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label no-plan --body-file -" ] || return 1
+	[ "$(grep -c '^label create no-plan$' "$GH/calls")" = "1" ] || return 1
+	assert_output_contains "names no labels for this issue (filers.settings-check): it is filed with no-plan"
+	# An entry for another script is none for this one.
+	rm "$GH/calls" "$GH/label"
+	rules 'filers:' '  another: [task]'
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label no-plan --body-file -" ] || return 1
+}
+
+@test "--check --issue: rules that can't be read file nothing (#2740)" {
+	echo 'schema_version: 7' >.github/label-rules.yml
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "schema_version is not 1"
+	assert_output_contains "could not write the issue"
+	[ -z "$(wrote)" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	# The check itself, without --issue, needs no rules.
+	apply --check
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "DRIFT"
 }
 
 @test "--check --issue: issues that cannot be read fail the run" {

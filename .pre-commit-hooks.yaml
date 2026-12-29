@@ -124,7 +124,9 @@
   name: .github/label-rules.yml and .github/labels.yml agree — every label has one place (#2738)
   entry: pre-commit-hooks/label-rules-check.sh
   language: script
-  files: ^\.github/(labels|label-rules)\.yml$
+  # The third is the workflow of a filer of the plugin's own (#2740): the rules
+  # name the labels of the issue that it files.
+  files: ^\.github/(labels|label-rules)\.yml$|^\.github/workflows/settings-check\.yml$
   pass_filenames: false
   stages: [pre-commit]
 

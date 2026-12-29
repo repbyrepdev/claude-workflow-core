@@ -32,6 +32,10 @@ not apply:
 
 - the type comes from `--template` (the file's `kinds`), unless one is passed
   with `--label`; `--template epic` also gives `epic`;
+- `--template` is the body's shape, and there are four: a kind of the file
+  that has no template of its own (`docs`) is created with `--template task`
+  and its label (`--label documentation`), and the refusal of
+  `--template docs` says so (#2740);
 - the other groups are passed with `--label`, and nothing is filled in;
 - an issue that breaks the rules is refused (exit 2) with what is missing or
   doubled, and so is a label that `.github/labels.yml` lacks;

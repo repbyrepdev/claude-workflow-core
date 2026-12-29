@@ -479,3 +479,92 @@ SH
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains "orphan is in .github/labels.yml and has no place in the rule file"
 }
+
+# filer ENTRY: the test's rules, with this one entry under filers.
+filer() {
+	rules
+	printf 'filers:\n  %s\n' "$1" >>"$REPO/.github/label-rules.yml"
+}
+
+@test "filers: the labels that the rules give the issue of one of the plugin's own scripts (#2740)" {
+	lib lr_filer_labels settings-check
+	[ "$status" -eq 1 ] && [ -z "$output" ] || return 1
+	filer 'settings-check: [task, "area:infrastructure", "priority:p1"]'
+	lib lr_filer_labels settings-check
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "$(printf 'task\narea:infrastructure\npriority:p1')" ] || return 1
+	lib lr_filer_labels another
+	[ "$status" -eq 1 ] && [ -z "$output" ] || return 1
+}
+
+@test "--config holds a filer's entry to the rules: its name, its labels, and that it is there (#2740)" {
+	# The filer's workflow is not in the repository: no entry is asked for.
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	mkdir -p "$REPO/.github/workflows"
+	: >"$REPO/.github/workflows/settings-check.yml"
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	[ "$output" = ".github/workflows/settings-check.yml is here, and the rule file names no labels for the issue that it files: add filers.settings-check" ] || return 1
+	filer 'settings-check: [task, "area:infrastructure", "priority:p1"]'
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A set that breaks the rules.
+	filer 'settings-check: [task, "area:infrastructure"]'
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "the labels of filers.settings-check break the rules: no priority label"
+	filer 'settings-check: [task, bug, "area:infrastructure", "priority:p1"]'
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "the labels of filers.settings-check break the rules: more than one type label: bug, task"
+	# An automatic label puts the issue outside the rules, as it does any issue.
+	filer 'settings-check: [dashboard]'
+	run "$CLI" --config
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A label that the list lacks.
+	filer 'settings-check: [task, "area:infrastructure", "priority:p9"]'
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "priority:p9 is named in the rule file and is not in .github/labels.yml"
+	# A name that is no filer of the plugin: said, and the real one is still asked for.
+	filer 'settings-chek: [task, "area:infrastructure", "priority:p1"]'
+	run "$CLI" --config
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "filers names settings-chek, and the plugin has no script of that name that files an issue (it has: settings-check)"
+	assert_output_contains "add filers.settings-check"
+	# Not a list of labels, or an empty one: the file is out of shape.
+	filer 'settings-check: task'
+	run "$CLI" --config
+	[ "$status" -eq 2 ] || return 1
+	assert_output_contains "filers is not a mapping from a script's name to the labels of its issue"
+	filer 'settings-check: []'
+	run "$CLI" --config
+	[ "$status" -eq 2 ] || return 1
+}
+
+@test "the commit check asks for a filer's labels once its workflow is staged (#2740)" {
+	git add -A
+	git -c user.email=t@t -c user.name=t commit -q -m "rules and labels"
+	# The workflow in the folder and not in the index: nothing is staged that the check is about.
+	mkdir -p "$REPO/.github/workflows"
+	echo "name: settings-check" >"$REPO/.github/workflows/settings-check.yml"
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "add filers.settings-check"
+	# With the entry staged beside it the commit goes through.
+	printf 'filers:\n  settings-check: [task, "area:infrastructure", "priority:p1"]\n' >>"$REPO/.github/label-rules.yml"
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# Once the workflow is in the repository, a later change of the rules is held to it.
+	git -c user.email=t@t -c user.name=t commit -q -m "the workflow and its labels"
+	rules
+	git add -A
+	run "$GATE"
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "add filers.settings-check"
+}

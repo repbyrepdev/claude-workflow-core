@@ -34,6 +34,11 @@ set -euo pipefail
 #   2 — usage error / missing dependency / SSOT parse failure
 #   3 — gh API call failed
 #
+# (#2740) The issue's labels are the repository's own where it has label rules
+# (.github/label-rules.yml, `filers.settings-check`): the script files with
+# those and creates no label. Without that entry, and in a repository without
+# rules, the issue carries no-plan as before.
+#
 # Requires: yq, jq, gh. --check needs no more than read access, --issue the
 # right to write issues, and the others a user with admin on the repo.
 
@@ -101,6 +106,8 @@ for bin in yq jq gh; do
 	fi
 done
 
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 # gh answers for the repository of the current directory, so the list has to be
 # that one's too. A consumer runs this script from the plugin's own folder.
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
@@ -159,6 +166,38 @@ if [ "$(printf '%s\n' "$REQUIRED_NAMES" | awk 'NF>0' | wc -l)" != "$(printf '%s\
 fi
 REQUIRED_NAMES="$clean_names"
 
+# The labels of the issue, as arguments for gh, in ISSUE_LABELS: what the
+# repository's own rules name for it (#2740). None for a repository without
+# rules, or whose rules have no entry for this script. Fails, with a message,
+# when the rules are there and can't be read: an issue filed against them
+# would break them at once.
+ISSUE_LABELS=()
+_issue_labels() {
+	local lib label rc=0
+	ISSUE_LABELS=()
+	[ -f "$REPO_ROOT/.github/label-rules.yml" ] || return 0
+	# Beside this script in the plugin, and under .claude in a repository that
+	# keeps a copy of both.
+	lib="$SCRIPT_DIR/../_lib/label-rules.sh"
+	[ -f "$lib" ] || lib="$REPO_ROOT/.claude/_lib/label-rules.sh"
+	if [ ! -f "$lib" ]; then
+		echo "apply-branch-protection: ERROR this repository has .github/label-rules.yml, and the library that reads it (_lib/label-rules.sh) is not with this script" >&2
+		return 1
+	fi
+	# shellcheck source=../_lib/label-rules.sh
+	. "$lib"
+	lr_load "$REPO_ROOT" || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		echo "apply-branch-protection: ERROR .github/label-rules.yml could not be read, so the issue's labels are not known" >&2
+		return 1
+	fi
+	while IFS= read -r label; do
+		[ -z "$label" ] || ISSUE_LABELS+=(--label "$label")
+	done < <(lr_filer_labels settings-check || true)
+	[ "${#ISSUE_LABELS[@]}" -gt 0 ] ||
+		echo "apply-branch-protection: .github/label-rules.yml names no labels for this issue (filers.settings-check): it is filed with no-plan" >&2
+}
+
 # The issue that stands for the drift. $1: open or close. Its text on stdin.
 ISSUE_TITLE="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
 _track() {
@@ -168,10 +207,15 @@ _track() {
 	case "$1:$n" in
 	close:) ;;
 	close:*) gh issue close "$n" --comment "They match again." ;;
-	# no-plan: the parser of CodeRabbit's plans leaves it alone.
 	open:)
-		gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
-		gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		_issue_labels </dev/null || return 1
+		if [ "${#ISSUE_LABELS[@]}" -gt 0 ]; then
+			gh issue create --title "$ISSUE_TITLE" "${ISSUE_LABELS[@]}" --body-file -
+		else
+			# no-plan: the parser of CodeRabbit's plans leaves it alone.
+			gh label create no-plan >/dev/null 2>&1 </dev/null || true # a new repository does not have it yet
+			gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
+		fi
 		;;
 	open:*) gh issue edit "$n" --body-file - ;;
 	esac
