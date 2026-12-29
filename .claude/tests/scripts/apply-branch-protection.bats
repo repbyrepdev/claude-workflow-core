@@ -284,28 +284,46 @@ wrote() { grep -E '^(issue (create|edit|close)|api --method)' "$GH/calls" || tru
 	[ -z "$(wrote)" ] || return 1
 }
 
-@test "--check --issue: an open issue from before the entry takes its labels and gives no-plan back (#2740)" {
+@test "--check --issue: an open issue that breaks the rules takes what it lacks of the entry's labels (#2740)" {
 	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	local all="--add-label task --add-label area:infrastructure --add-label priority:p1"
 	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
 	listed CodeRabbit gitleaks verify
-	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "no-plan"}]}]' >"$GH/issues"
-	apply --check --issue
+	# open_with LABEL...: the issue is open with these labels, and the check runs.
+	open_with() {
+		jq -n --arg t "$title" '[{number: 5, title: $t, labels: [$ARGS.positional[] | {name: .}]}]' --args "$@" >"$GH/issues"
+		rm -f "$GH/calls"
+		apply --check --issue
+	}
+	# From before the entry: with no-plan, or with no label once a label sync took that away.
+	open_with no-plan
 	[ "$status" -eq 1 ] || return 1
-	[ "$(wrote)" = "issue edit 5 --body-file - --add-label task --add-label area:infrastructure --add-label priority:p1 --remove-label no-plan" ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file - $all" ] || return 1
 	[ "$(grep -c 'does not require it to pass: verify$' "$GH/text")" = "1" ] || return 1
-	# One that has its labels, or that somebody gave others, is only brought up to date.
-	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "task"}, {name: "priority:p0"}]}]' >"$GH/issues"
-	rm "$GH/calls"
-	apply --check --issue
-	[ "$status" -eq 1 ] || return 1
+	open_with
+	[ "$(wrote)" = "issue edit 5 --body-file - $all" ] || return 1
+	# A label that somebody gave stands: its group gets no second one, and nothing is taken off.
+	open_with no-plan priority:p0
+	[ "$(wrote)" = "issue edit 5 --body-file - --add-label task --add-label area:infrastructure" ] || return 1
+	# One that keeps the rules is only brought up to date, whatever else it carries.
+	open_with task area:infrastructure priority:p0 no-plan
 	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
-	# Without an entry the old issue keeps no-plan.
+	# Without an entry, and with rules that can't be loaded, its labels are left and its text is written.
 	rules
-	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "no-plan"}]}]' >"$GH/issues"
-	rm "$GH/calls"
-	apply --check --issue
+	open_with no-plan
 	[ "$status" -eq 1 ] || return 1
 	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_lacks "it is filed with no-plan"
+	echo 'schema_version: 7' >.github/label-rules.yml
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_contains "schema_version is not 1"
+	rules 'filers:' '  settings-check: [task]'
+	open_with no-plan
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	assert_output_contains "break its own rules"
 }
 
 @test "--check --issue: the library is found under .claude where the script is the repository's own, and its absence files nothing (#2740)" {
