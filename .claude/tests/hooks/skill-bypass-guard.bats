@@ -63,7 +63,12 @@ _run_guard() {
 }
 
 @test "every name that gh's own help lists for a guarded command is refused (#2744)" {
-	command -v gh >/dev/null || skip "gh is not installed"
+	# gh has to be there: this is the one test that holds the guard to gh's own
+	# list of names, and a skip would pass it without that.
+	command -v gh >/dev/null || {
+		echo "gh is not installed, so the guard cannot be held to its list of names" >&2
+		return 1
+	}
 	local cmd="" group="" verb="" name="" listed=0
 	for cmd in "issue create" "pr create" "pr merge" "release create"; do
 		read -r group verb <<<"$cmd"
