@@ -296,6 +296,12 @@ two_suites_name_it() {
 
 @test "where the repository asks for every suite, each one that names the script has to have passed (#2743)" {
 	two_suites_name_it 'push_needs: every-suite'
+	# Nothing ran: each suite is named. One failed: it is named as that, the other as not run.
+	gate
+	assert_output_contains "  hooks/x.sh; no pass yet: scripts/test.sh .claude/tests/x.bats; no pass yet: scripts/test.sh .claude/tests/y.bats"
+	tested hooks/x.sh 120 fail
+	gate
+	assert_output_contains "  hooks/x.sh; failed last: scripts/test.sh .claude/tests/x.bats (bash 5); no pass yet: scripts/test.sh .claude/tests/y.bats"
 	tested hooks/x.sh
 	gate
 	[ "$status" -eq 1 ]
@@ -343,22 +349,38 @@ two_suites_name_it() {
 	tested hooks/x.sh 60 pass y
 	gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "says 'push_needs: all'. The push gate knows one-suite and every-suite."
+	assert_output_contains ".claude/test-gate.yml of the pushed commit could not be read as, beside comments, the one line"
 	assert_output_contains "cannot tell what in feat/b was tested"
 	echo 'push_needs: "every-suite"' >.claude/test-gate.yml
 	branch_review_commit
 	branch_review_reviewed
 	gate
 	[ "$status" -eq 1 ]
-	assert_output_contains "The push gate knows one-suite and every-suite."
+	assert_output_contains "of the pushed commit could not be read as"
+	# The push that corrects the file is not held to the base's, which says a word no gate
+	# knows. With one-suite in the pushed commit the base's file is the one that is asked.
+	echo 'push_needs: one-suite' >.claude/test-gate.yml
+	branch_review_commit
+	branch_review_reviewed
+	gate
+	[ "$status" -eq 0 ]
 }
 
-@test "the default by name, a key in a comment and a key further in ask for one suite (#2743)" {
-	two_suites_name_it "$(printf 'other:\n  push_needs: every-suite\n# push_needs: every-suite\npush_needs: one-suite\n')"
+@test "a file that is not the one line beside comments is refused, so no typo switches the rule off (#2743)" {
+	two_suites_name_it "$(printf '# push_needs: every-suite\n\npush_needs: one-suite   # the default\n')"
 	tested hooks/x.sh
 	gate
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
+	local bad
+	for bad in 'push_need: every-suite' 'push_needs : every-suite' '  push_needs: every-suite' '"push_needs": every-suite' $'push_needs:\n  every-suite' $'other: 1\npush_needs: every-suite' '# only a comment'; do
+		printf '%s\n' "$bad" >.claude/test-gate.yml
+		branch_review_commit
+		branch_review_reviewed
+		gate
+		[ "$status" -eq 1 ] || return 1
+		assert_output_contains "of the pushed commit could not be read as" || return 1
+	done
 }
 
 @test "a changed suite needs its own pass and no other suite's, also where every suite is asked for (#2743)" {
@@ -376,7 +398,7 @@ two_suites_name_it() {
 	[ "$status" -eq 0 ]
 }
 
-@test "a _lib/test-pass.sh that cannot name the suites refuses the push where every suite is asked for (#2743)" {
+@test "a _lib/test-pass.sh that cannot name the suites, or cannot tell, refuses the push where every suite is asked for (#2743)" {
 	install_copy
 	two_suites_name_it 'push_needs: every-suite'
 	tested hooks/x.sh
@@ -388,6 +410,11 @@ two_suites_name_it() {
 	gate
 	[ "$status" -eq 1 ]
 	assert_output_contains "too old to say which ones"
+	mv "$REAL/_lib/test-pass.sh.bak" "$REAL/_lib/test-pass.sh"
+	echo 'test_pass_suites_missing() { return 2; }' >>"$REAL/_lib/test-pass.sh"
+	gate
+	[ "$status" -eq 1 ]
+	assert_output_contains "cannot tell what in feat/b was tested"
 }
 
 @test "damaged lines in the test log are passed over" {

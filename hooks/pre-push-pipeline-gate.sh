@@ -87,25 +87,38 @@ _orphan_hook_advisory() {
 }
 
 # (#2743) What a push here needs of a changed script's suites: "one-suite", or
-# "every-suite" where .claude/test-gate.yml says "push_needs: every-suite". The
-# file is read in the pushed commit and in the branch's base, and the stricter
-# word holds: a branch cannot switch the rule off for its own push. rc 1, with
-# the reason on stderr, when the file says a word that this gate does not know.
-_push_needs() {
-	local rev="" text="" value="" needs="one-suite"
-	for rev in "$1" "$2"; do
-		text=$(git -C "$REPO_ROOT" show "$rev:.claude/test-gate.yml" 2>/dev/null) || continue
-		value=$(sed -nE '/^push_needs:/{s/^push_needs:[[:space:]]*//;s/[[:space:]]*(#.*)?$//;p;q;}' <<<"$text")
-		case "$value" in
-		every-suite) needs="every-suite" ;;
-		one-suite | "") ;;
-		*)
-			echo "  .claude/test-gate.yml says 'push_needs: $value'. The push gate knows one-suite and every-suite." >&2
+# "every-suite" where .claude/test-gate.yml says so. Beside comments the file
+# holds the one line "push_needs: <word>". Anything else in the pushed commit's
+# file is refused: a typo there would switch the rule off without a word. The
+# base's file can only make the rule stricter, so that a branch cannot switch
+# it off for its own push; one that cannot be read there is left to the push
+# that corrects it.
+_push_word() { # <rev>: its word, "" without a file. rc 1: not such a file. rc 2: git failed.
+	local text=""
+	text=$(git -C "$REPO_ROOT" ls-tree --name-only "$1" -- .claude/test-gate.yml) || return 2
+	[ -n "$text" ] || return 0
+	text=$(git -C "$REPO_ROOT" show "$1:.claude/test-gate.yml") || return 2
+	text=$(sed -E '/^[[:space:]]*(#.*)?$/d; s/[[:space:]]+(#.*)?$//' <<<"$text")
+	case "$text" in
+	"push_needs: every-suite" | "push_needs: one-suite") echo "${text#push_needs: }" ;;
+	*) return 1 ;;
+	esac
+}
+
+_push_needs() { # <base> <pushed commit>
+	local word="" rc=0
+	if ! word=$(_push_word "$2"); then
+		echo "  .claude/test-gate.yml of the pushed commit could not be read as, beside comments, the one line 'push_needs: one-suite' or 'push_needs: every-suite'." >&2
+		return 1
+	fi
+	if [ "$word" != "every-suite" ]; then
+		word=$(_push_word "$1") || rc=$?
+		if [ "$rc" -eq 2 ]; then
+			echo "  .claude/test-gate.yml of the branch's base could not be asked for." >&2
 			return 1
-			;;
-		esac
-	done
-	echo "$needs"
+		fi
+	fi
+	if [ "$word" = "every-suite" ]; then echo every-suite; else echo one-suite; fi
 }
 
 # The scripts in test scope whose code changed, and the suites that changed, that
@@ -113,7 +126,7 @@ _push_needs() {
 # with the reason on stderr, when that cannot be told.
 _untested() {
 	local base="$1" sha="$2" log="$REPO_ROOT/.claude/logs/bats-run.jsonl"
-	local changed="" path="" plugin="" suites="" suite="" major="" red="" needs="" missing=""
+	local changed="" path="" plugin="" suites="" suite="" major="" red="" needs="" missing="" passed=1
 	# An empty scope reads as "nothing to check", which would pass every push.
 	if ! _have bats_in_scope; then
 		echo "  _lib/bats-scope.sh did not load, so which scripts need tests is unknown. Fix the plugin install." >&2
@@ -144,20 +157,23 @@ _untested() {
 			continue
 		fi
 		red=""
-		if suites=$(test_pass_check "$log" "$sha" "$path"); then
-			# One suite passed, and none failed. (#2743) Where the repository asks
-			# for it, every suite that names the script has to have passed.
-			[ "$needs" = "every-suite" ] || continue
-			missing=$(test_pass_suites_missing "$log" "$sha" "$path") || return 1
-			[ -n "$missing" ] || continue
-			while IFS= read -r suite; do
-				red="$red; no pass yet: $(test_pass_command "$suite")"
-			done <<<"$missing"
-		else
+		passed=1
+		if ! suites=$(test_pass_check "$log" "$sha" "$path"); then
+			passed=0
 			while IFS=$'\t' read -r suite major; do
 				[ -z "$suite" ] || red="$red; failed last: $(test_pass_command "$suite" "$major") (bash $major)"
 			done <<<"$suites"
 		fi
+		# (#2743) Where the repository asks for it, every suite that names the
+		# script has to have passed. Each one that has not is named, but for
+		# those that are named above already, as failed.
+		if [ "$needs" = "every-suite" ]; then
+			missing=$(test_pass_suites_missing "$log" "$sha" "$path") || return 1
+			while IFS= read -r suite; do
+				[ -z "$suite" ] || grep -qF "$suite"$'\t' <<<"$suites" || red="$red; no pass yet: $(test_pass_command "$suite")"
+			done <<<"$missing"
+		fi
+		[ "$passed" = 1 ] && [ -z "$red" ] && continue
 		printf '%s%s\n' "$path" "$red"
 	done <<<"$changed"
 }

@@ -104,7 +104,9 @@ prune() {
 			[ -n "$b" ] || [ ! -r "$f" ] || b=$(jq -r '.branch // empty' "$f" 2>/dev/null) || b=""
 		done
 		[ -n "$b" ] || continue
-		git -C "$REPO" show-ref --verify --quiet "refs/heads/$b" || rm -rf "${d:?}"
+		git -C "$REPO" show-ref --verify --quiet "refs/heads/$b" && continue
+		chmod -R u+rwX "${d:?}" 2>/dev/null || true
+		rm -rf "${d:?}" || true
 	done
 }
 
@@ -262,8 +264,10 @@ cmd_start() {
 	# recorder that is about to store its report then finds none, and does not
 	# store it as a review of this commit.
 	rm -f "$DIR"/request.* "$DIR/not-recorded" "$DIR"/rejected.*
-	# (#2745) So does the folder that the earlier reviewer worked in.
-	rm -rf "${DIR:?}"/work.*
+	# (#2745) So does the folder that the earlier reviewer worked in. One that
+	# holds a read-only directory must not stop this start.
+	chmod -R u+rwX "${DIR:?}"/work.* 2>/dev/null || true
+	rm -rf "${DIR:?}"/work.* || echo "warning: the earlier reviewer's work folder under $DIR could not be removed." >&2
 	id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 	# The reviewer builds its test cases here, and nowhere else: the brief names
 	# this folder. A scratch folder of its session holds other work's files.

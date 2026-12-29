@@ -161,6 +161,8 @@ state() {
 	bash "$RUN" start
 	first=$(jq -r .id "$DIR/request.json")
 	echo case >"$DIR/work.$first/fixture"
+	# A read-only directory in it, as a reviewer's own test case may leave one.
+	mkdir -p "$DIR/work.$first/ro/in" && chmod 555 "$DIR/work.$first/ro"
 	bash "$RUN" start
 	[ -e "$DIR/work.$first/fixture" ]
 	echo x >c.sh
@@ -308,6 +310,7 @@ state() {
 	git checkout -q -b feat/gone
 	branch_review_reviewed
 	gone=$(branch_review_dir . feat/gone)
+	mkdir -p "$gone/work.x/ro/in" && chmod 555 "$gone/work.x/ro"
 	git checkout -q -b feat/kept
 	branch_review_reviewed
 	kept=$(branch_review_dir . feat/kept)

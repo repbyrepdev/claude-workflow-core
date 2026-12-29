@@ -309,6 +309,13 @@ _missing() { run test_pass_suites_missing "$LOG" "${1:-}" "${2:-hooks/x.sh}"; }
 	_missing
 	[ "$status" -eq 0 ]
 	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	# From a folder further in they are found as from the top.
+	cd hooks || return 1
+	_missing
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	_missing HEAD
+	[ "$output" = ".claude/tests/c.bats"$'\n'".claude/tests/d.bats" ]
+	cd "$BATS_TEST_TMPDIR" || return 1
 	_ran_in c 1 pass 5
 	_missing
 	[ "$status" -eq 0 ]

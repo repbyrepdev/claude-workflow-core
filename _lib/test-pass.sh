@@ -113,13 +113,14 @@ test_pass_check() {
 # reader of it. rc 2 when git could not read them.
 _test_pass_covering() {
 	local rev="$1" path="$2" lines="" rc=0
-	# git grep ends with 1 when no suite has such a line, which is an answer.
+	# git grep ends with 1 when no suite has such a line, which is an answer. The
+	# suites are looked for from the top of the work tree, wherever this runs.
 	lines=$(
 		set -o pipefail
 		if [ -n "$rev" ]; then
-			git grep --no-line-number --no-column --no-color -zE '^#[[:space:]]*covers:' "$rev" -- '.claude/tests/*.bats'
+			git grep --full-name --no-line-number --no-column --no-color -zE '^#[[:space:]]*covers:' "$rev" -- ':(top).claude/tests/*.bats'
 		else
-			git grep --no-line-number --no-column --no-color --cached -zE '^#[[:space:]]*covers:' -- '.claude/tests/*.bats'
+			git grep --full-name --no-line-number --no-column --no-color --cached -zE '^#[[:space:]]*covers:' -- ':(top).claude/tests/*.bats'
 		fi | tr '\0' '\t'
 	) || rc=$?
 	if [ "$rc" -gt 1 ]; then
