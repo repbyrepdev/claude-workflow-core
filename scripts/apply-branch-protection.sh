@@ -169,15 +169,18 @@ REQUIRED_NAMES="$clean_names"
 # The labels of the issue, as arguments for gh, in ISSUE_LABELS: what the
 # repository's own rules name for it (#2740). None for a repository without
 # rules, or whose rules have no entry for this script. Fails, with a message,
-# when the rules are there and can't be read: an issue filed against them
-# would break them at once.
+# when the rules are there and can't be loaded, and when the entry's labels
+# break them: an issue filed that way would break the rules at once. The
+# commit check holds an entry to the rules as well, but it runs only where a
+# repository lists it.
 ISSUE_LABELS=()
 _issue_labels() {
-	local lib label rc=0
+	local lib label rc=0 broken="" unknown="" labels=()
 	ISSUE_LABELS=()
 	[ -f "$REPO_ROOT/.github/label-rules.yml" ] || return 0
-	# Beside this script in the plugin, and under .claude in a repository that
-	# keeps a copy of both.
+	# Beside this script: in the plugin, in a release of it that a workflow
+	# fetched for one run, and in a copy of both under .claude. Under
+	# .claude/_lib where a repository keeps this script in its own scripts/.
 	lib="$SCRIPT_DIR/../_lib/label-rules.sh"
 	[ -f "$lib" ] || lib="$REPO_ROOT/.claude/_lib/label-rules.sh"
 	if [ ! -f "$lib" ]; then
@@ -186,24 +189,43 @@ _issue_labels() {
 	fi
 	# shellcheck source=../_lib/label-rules.sh
 	. "$lib"
+	# lr_load reads the label list too, and says on the line above which of
+	# the two files it could not take.
 	lr_load "$REPO_ROOT" || rc=$?
 	if [ "$rc" -ne 0 ]; then
-		echo "apply-branch-protection: ERROR .github/label-rules.yml could not be read, so the issue's labels are not known" >&2
+		echo "apply-branch-protection: ERROR the repository's label rules could not be loaded, so the issue's labels are not known" >&2
 		return 1
 	fi
 	while IFS= read -r label; do
-		[ -z "$label" ] || ISSUE_LABELS+=(--label "$label")
+		[ -z "$label" ] || labels+=("$label")
 	done < <(lr_filer_labels settings-check || true)
-	[ "${#ISSUE_LABELS[@]}" -gt 0 ] ||
+	if [ "${#labels[@]}" -eq 0 ]; then
 		echo "apply-branch-protection: .github/label-rules.yml names no labels for this issue (filers.settings-check): it is filed with no-plan" >&2
+		return 0
+	fi
+	rc=0
+	broken=$(lr_check "${labels[@]}") || rc=$?
+	if [ "$rc" -gt 1 ] || ! unknown=$(lr_unknown "${labels[@]}"); then
+		echo "apply-branch-protection: ERROR the labels of filers.settings-check could not be held to .github/label-rules.yml" >&2
+		return 1
+	fi
+	if [ -n "$broken" ] || [ -n "$unknown" ]; then
+		echo "apply-branch-protection: ERROR the labels that .github/label-rules.yml names for this issue (filers.settings-check: ${labels[*]}) break its own rules:" >&2
+		[ -z "$broken" ] || printf '%s\n' "$broken" | sed 's/^/  - /' >&2
+		[ -z "$unknown" ] || printf '%s\n' "$unknown" | sed 's|^|  - not a label of .github/labels.yml: |' >&2
+		return 1
+	fi
+	for label in "${labels[@]}"; do
+		ISSUE_LABELS+=(--label "$label")
+	done
 }
 
 # The issue that stands for the drift. $1: open or close. Its text on stdin.
 ISSUE_TITLE="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
 _track() {
-	local n=""
-	n=$(gh issue list --state open --limit 1000 --json number,title </dev/null |
-		jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty') || return 1
+	local n="" open="" old=""
+	open=$(gh issue list --state open --limit 1000 --json number,title,labels </dev/null) || return 1
+	n=$(jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty' <<<"$open") || return 1
 	case "$1:$n" in
 	close:) ;;
 	close:*) gh issue close "$n" --comment "They match again." ;;
@@ -217,7 +239,20 @@ _track() {
 			gh issue create --title "$ISSUE_TITLE" --label no-plan --body-file -
 		fi
 		;;
-	open:*) gh issue edit "$n" --body-file - ;;
+	open:*)
+		# One that was filed with no-plan, before the rules named its labels,
+		# takes them now and gives no-plan back: it broke the rules for as
+		# long as it stayed open. Any other keeps the labels it has.
+		old=$(jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0] | [.labels[]?.name] | index("no-plan") // empty' <<<"$open") || return 1
+		if [ -n "$old" ]; then
+			_issue_labels </dev/null || return 1
+		fi
+		if [ -n "$old" ] && [ "${#ISSUE_LABELS[@]}" -gt 0 ]; then
+			gh issue edit "$n" --body-file - "${ISSUE_LABELS[@]/#--label/--add-label}" --remove-label no-plan
+		else
+			gh issue edit "$n" --body-file -
+		fi
+		;;
 	esac
 }
 

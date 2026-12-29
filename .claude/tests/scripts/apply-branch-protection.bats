@@ -256,6 +256,75 @@ wrote() { grep -E '^(issue (create|edit|close)|api --method)' "$GH/calls" || tru
 	assert_output_contains "DRIFT"
 }
 
+@test "--check --issue: an entry that breaks the rules, or a label list that can't be read, files nothing (#2740)" {
+	# The commit check holds an entry to the rules, but only where a repository lists it.
+	rules 'filers:' '  settings-check: [task]'
+	listed CodeRabbit gitleaks verify
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "(filers.settings-check: task) break its own rules"
+	assert_output_contains "no area label"
+	assert_output_contains "no priority label"
+	[ -z "$(wrote)" ] || return 1
+	[ "$(grep -c '^label create' "$GH/calls")" = "0" ] || return 1
+	# A label that the repository's list lacks.
+	printf -- '- name: "%s"\n' task area:infrastructure >.github/labels.yml
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "not a label of .github/labels.yml: priority:p1"
+	[ -z "$(wrote)" ] || return 1
+	# A label list that can't be read: the run names that file, and not the rules.
+	echo '[{"color": "ffffff"}]' >.github/labels.yml
+	apply --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "labels.yml is not a list of labels that each have a name"
+	assert_output_contains "label rules could not be loaded"
+	assert_output_lacks "label-rules.yml could not be read"
+	[ -z "$(wrote)" ] || return 1
+}
+
+@test "--check --issue: an open issue from before the entry takes its labels and gives no-plan back (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "no-plan"}]}]' >"$GH/issues"
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file - --add-label task --add-label area:infrastructure --add-label priority:p1 --remove-label no-plan" ] || return 1
+	[ "$(grep -c 'does not require it to pass: verify$' "$GH/text")" = "1" ] || return 1
+	# One that has its labels, or that somebody gave others, is only brought up to date.
+	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "task"}, {name: "priority:p0"}]}]' >"$GH/issues"
+	rm "$GH/calls"
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+	# Without an entry the old issue keeps no-plan.
+	rules
+	jq -n --arg t "$title" '[{number: 5, title: $t, labels: [{name: "no-plan"}]}]' >"$GH/issues"
+	rm "$GH/calls"
+	apply --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue edit 5 --body-file -" ] || return 1
+}
+
+@test "--check --issue: the library is found under .claude where the script is the repository's own, and its absence files nothing (#2740)" {
+	local title="GitHub does not enforce exactly the checks in .github/required-checks-list.yml"
+	mkdir -p scripts .claude/_lib
+	cp "$SCRIPT" scripts/apply-branch-protection.sh
+	rules 'filers:' '  settings-check: [task, "area:infrastructure", "priority:p1"]'
+	listed CodeRabbit gitleaks verify
+	# Rules, and no library to read them with: the issue's labels are not known.
+	run bash scripts/apply-branch-protection.sh --check --issue
+	[ "$status" -eq 3 ] || return 1
+	assert_output_contains "the library that reads it (_lib/label-rules.sh) is not with this script"
+	[ -z "$(wrote)" ] || return 1
+	cp "$BATS_TEST_DIRNAME/../../../_lib/label-rules.sh" .claude/_lib/
+	run bash scripts/apply-branch-protection.sh --check --issue
+	[ "$status" -eq 1 ] || return 1
+	[ "$(wrote)" = "issue create --title $title --label task --label area:infrastructure --label priority:p1 --body-file -" ] || return 1
+}
+
 @test "--check --issue: issues that cannot be read fail the run" {
 	rm "$GH/issues"
 	echo "HTTP 403: no access to issues" >"$GH/error"

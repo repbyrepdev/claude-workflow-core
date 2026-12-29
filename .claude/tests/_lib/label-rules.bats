@@ -551,6 +551,12 @@ filer() {
 	echo "name: settings-check" >"$REPO/.github/workflows/settings-check.yml"
 	run "$GATE"
 	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
+	# A commit to the label list beside it: the workflow is in the folder and
+	# not in the index, so it is no part of what is committed.
+	printf -- '- name: "area:new"\n  color: "ffffff"\n' >>"$REPO/.github/labels.yml"
+	git add .github/labels.yml
+	run "$GATE"
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 	git add -A
 	run "$GATE"
 	[ "$status" -eq 1 ] || return 1
@@ -567,4 +573,25 @@ filer() {
 	run "$GATE"
 	[ "$status" -eq 1 ] || return 1
 	assert_output_contains "add filers.settings-check"
+}
+
+@test "the commit check's trigger names the two files and the workflow of every filer (#2740)" {
+	# The trigger is what makes pre-commit run the check at all, and the
+	# library has the list of the workflows: nothing else compares the two.
+	local files entry paths=(.github/labels.yml .github/label-rules.yml)
+	files=$(yq -r '.[] | select(.id == "label-rules-check") | .files' "$PLUGIN/.pre-commit-hooks.yaml")
+	[ -n "$files" ] && [ "$files" != "null" ] || return 1
+	for entry in $(bash -c '. "$1"; printf "%s\n" $_LR_FILERS' _ "$LIB"); do
+		paths+=("${entry#*|}")
+	done
+	[ "${#paths[@]}" -ge 3 ] || return 1
+	# pre-commit matches `files` with Python's re.search against each staged path.
+	python3 - "$files" "${paths[@]}" <<'PY'
+import re, sys
+pattern = sys.argv[1]
+for path in sys.argv[2:]:
+    assert re.search(pattern, path), path
+for path in ("SETUP.md", ".github/labeler.yml", ".github/workflows/other.yml", "docs/.github/labels.yml", ".github/workflows/settings-check.yml.bak"):
+    assert not re.search(pattern, path), path
+PY
 }
