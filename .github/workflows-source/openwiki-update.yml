@@ -75,6 +75,10 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+          # From v5 on this action caches by itself where the repository's own
+          # package.json names npm, and stops when no lock file lies beside it.
+          # The one used here is in .github/openwiki-toolchain (#2748).
+          package-manager-cache: false
 
       - name: Install OpenWiki (locked)
         run: |

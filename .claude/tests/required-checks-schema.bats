@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# covers: .github/required-checks-list.yml scripts/bootstrap-repo.sh
+# covers: .github/required-checks-list.yml scripts/bootstrap-repo.sh .github/workflows/gitleaks.yml .github/workflows-source/gitleaks.yml
 
 setup() {
 	REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
@@ -66,6 +66,17 @@ _event_list_ok() {
 		done
 	done < <(yq -r '.required[].workflow_file | select(. != null)' "$CHECKS_YML")
 	[ "$n" -ge 3 ]
+}
+
+@test "nothing skips the secret scan: GitHub counts a skipped check as passed (#2748)" {
+	local file
+	for file in "$REPO_ROOT"/.github/workflows{,-source}/gitleaks.yml; do
+		run yq -e '.jobs.gitleaks | (has("steps") and (has("if") | not))' "$file"
+		[ "$status" -eq 0 ] || {
+			echo "$file has a condition on its job"
+			return 1
+		}
+	done
 }
 
 # Validate every entry in a given section ($1 = "required" or "advisory")
