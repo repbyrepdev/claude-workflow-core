@@ -195,6 +195,14 @@ teardown() {
 	[ "$status" -eq 0 ]
 }
 
+@test "the Node step asks for no lock file of the repository's own (#2748)" {
+	# setup-node caches by itself since v5: where the root package.json names
+	# npm it looks for a lock file beside it, and stops when there is none.
+	yq -o=json . "$REPO_ROOT/.github/workflows/openwiki-update.yml" >"$TEST_TMP/workflow.json"
+	run jq -e '[.jobs[].steps[] | select(.uses // "" | test("^actions/setup-node@")) | .with["package-manager-cache"]] == [false]' "$TEST_TMP/workflow.json"
+	[ "$status" -eq 0 ]
+}
+
 @test "the PLUGIN's own workflow is inert too, asserted directly (p1r1)" {
 	# The seeded copy was asserted; this repo's own copy — the one that would
 	# spend THESE credits — was only covered transitively through a chain that

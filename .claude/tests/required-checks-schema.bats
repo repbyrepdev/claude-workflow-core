@@ -68,6 +68,26 @@ _event_list_ok() {
 	[ "$n" -ge 3 ]
 }
 
+@test "no required check can be skipped: GitHub counts a skipped one as passed (#2748)" {
+	# On #2747, Renovate's first pull request here, the secret scan counted as
+	# passed without a scan. Only pr-lint may skip: Renovate's text has no issue
+	# link and no template sections, and the others try its one action too.
+	local wf file n=0
+	while IFS= read -r wf; do
+		[ "$wf" = pr-lint.yml ] && continue
+		n=$((n + 1))
+		for file in "$REPO_ROOT"/.github/workflows{,-source}/"$wf"; do
+			yq -o=json . "$file" >"$TEST_TMP/workflow.json"
+			run jq -r '.jobs[] | ., .steps[] | (.if, .needs, .["continue-on-error"]) | values | tojson' "$TEST_TMP/workflow.json"
+			{ [ "$status" -eq 0 ] && [ -z "$output" ]; } || {
+				echo "$file can pass without its check: $output"
+				return 1
+			}
+		done
+	done < <(yq -r '.required[].workflow_file | select(. != null)' "$CHECKS_YML")
+	[ "$n" -ge 2 ]
+}
+
 # Validate every entry in a given section ($1 = "required" or "advisory")
 _validate_section() {
 	local section=$1
