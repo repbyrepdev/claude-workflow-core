@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euxo pipefail
           # renovate: datasource=github-releases depName=mikefarah/yq
-          YQ_VERSION=v4.52.5
+          YQ_VERSION=v4.55.1
           YQ_ASSET=yq_linux_amd64
           # Download binary + its checksums.txt from the same release tag
           # (release tag pins the upstream version; checksums.txt pins
