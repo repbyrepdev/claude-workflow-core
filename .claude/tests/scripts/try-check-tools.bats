@@ -250,6 +250,14 @@ is() { # $1 = got, $2 = wanted
 	is "$(git status --porcelain)" ""
 }
 
+@test "a file that a sparse checkout leaves out is tried too" {
+	git update-index --skip-worktree sub/b.sh
+	rm sub/b.sh
+	run "$SCRIPT" --all
+	[ "$status" -eq 0 ] || return 1
+	grep -qx sub/b.sh "$SEEN/staged"
+}
+
 @test "it leaves no copy behind" {
 	export TMPDIR="$BATS_TEST_TMPDIR/tmp"
 	mkdir "$TMPDIR"

@@ -41,21 +41,22 @@ workflow() {
 @test "permissions of one job aren't enough" {
 	workflow 'name: new' 'jobs:' '  a:' '    permissions:' '      contents: read'
 	run "$HOOK"
-	[ "$status" -eq 1 ]
+	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "BLOCK: .github/workflows/new.yml"
 }
 
 @test "one that has them passes, and so does one that says why it has none" {
 	workflow 'name: new' 'permissions:' '  contents: read'
 	run "$HOOK"
-	[ "$status" -eq 0 ] || return 1
+	[ "$status" -eq 0 ] && [ -z "$output" ] || return 1
 	workflow '# permissions: opt-out — its token needs nothing' 'name: new'
 	run "$HOOK"
-	[ "$status" -eq 0 ]
+	[ "$status" -eq 0 ] && [ -z "$output" ]
 }
 
 @test "a workflow that was there before is left alone" {
 	echo '# changed' >>.github/workflows/old.yml
 	git add -A
 	run "$HOOK"
-	[ "$status" -eq 0 ]
+	[ "$status" -eq 0 ] && [ -z "$output" ]
 }

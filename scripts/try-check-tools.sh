@@ -77,7 +77,7 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/try-check-tools.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-git checkout-index --all --prefix="$work/files/"
+git checkout-index --all --ignore-skip-worktree-bits --prefix="$work/files/" # a sparse checkout lacks some
 # shellcheck disable=SC2046 # a list of names. In a git hook they are set, and
 # would lead the copy's git back here.
 unset $(git rev-parse --local-env-vars)

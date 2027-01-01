@@ -39,6 +39,9 @@ setup() {
 @test "old entries go; young ones and files without a date stay" {
 	run "$SCRIPT"
 	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "$LOG: 2 → 1 (1 pruned)" || return 1
+	assert_output_contains "$RUNS: 1 kept, 1 pruned, 1 skipped (no-ts)" || return 1
+	assert_output_lacks "(dry-run)" || return 1
 	[ "$(jq -c .n "$LOG")" = 2 ] || return 1
 	[ "$(ls "$RUNS")" = "new.json
 undated.json" ]
@@ -69,6 +72,7 @@ undated.json" ]
 	echo 'not json' >>"$LOG"
 	run "$SCRIPT"
 	[ "$status" -eq 1 ] || return 1
+	assert_output_contains "jq prune failed for" || return 1
 	[ "$(wc -l <"$LOG")" -eq 3 ] || return 1
 	[ ! -e "$RUNS/old.json" ]
 }

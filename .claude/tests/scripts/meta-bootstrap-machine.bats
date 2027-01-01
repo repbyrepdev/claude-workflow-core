@@ -190,3 +190,18 @@ YAML
 	[ "$status" -eq 1 ]
 	[[ $output == *"mikefarah/yq"* ]]
 }
+
+@test "a yq that has the right name but fails is refused too" {
+	mkdir -p "$TEST_TMP/bin"
+	printf '#!/bin/bash\necho "yq (https://github.com/mikefarah/yq/) version v4.0.0"\nexit 1\n' >"$TEST_TMP/bin/yq"
+	chmod +x "$TEST_TMP/bin/yq"
+	_stub_manifest <<'YAML'
+schema_version: 1
+targets:
+  machine:
+    commands: [sh]
+YAML
+	run env PATH="$TEST_TMP/bin:/usr/bin:/bin" META_BOOTSTRAP_MANIFEST="$TEST_TMP/manifest.yml" "$SCRIPT" --target machine --verify-only
+	[ "$status" -eq 1 ]
+	[[ $output == *"yq must be mikefarah/yq"* ]]
+}

@@ -154,8 +154,9 @@ _verify_target_manifest() {
 	fi
 	# Refuse non-mikefarah yq forks — the rule-walk relies on v4 semantics
 	# (empty string on missing keys, [] no-op on null).
-	if ! grep -qi "mikefarah" <<<"$(yq --version 2>&1)"; then
-		_log "ERROR: yq must be mikefarah/yq v4+ (found: $(yq --version 2>&1))"
+	local yq_version
+	if ! yq_version=$(yq --version 2>&1) || ! grep -qi "mikefarah" <<<"$yq_version"; then
+		_log "ERROR: yq must be mikefarah/yq v4+ (found: $yq_version)"
 		return 1
 	fi
 	# Schema version guard — fail closed on mismatch so a future v2 manifest
