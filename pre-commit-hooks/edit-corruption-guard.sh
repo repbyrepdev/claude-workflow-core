@@ -88,7 +88,7 @@ while IFS= read -r f; do
 	rm -f "$gs_err"
 
 	# Pattern 1: `>>""` literal — heredoc-redirect collision signature.
-	if printf '%s' "$content" | grep -q '>>""'; then
+	if grep -q '>>""' <<<"$content"; then
 		echo "edit-corruption-guard: $f contains '>>\"\"' literal (Edit-tool corruption signature)" >&2
 		FAIL=$((FAIL + 1))
 	fi

@@ -151,13 +151,13 @@ _assert_no_source_echo() {
 # (#2664) Make the scratch consumer a git repo with everything committed, as a
 # real consumer is, so a refresh leaves its changes uncommitted.
 _commit_consumer() {
-	(cd "$CONSUMER" && git init -q &&
+	if ! (cd "$CONSUMER" && git init -q &&
 		git -c core.excludesFile=/dev/null add -A &&
 		git -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
-			-c core.hooksPath=/dev/null commit -qm fixture) || {
+			-c core.hooksPath=/dev/null commit -qm fixture); then
 		echo "could not commit the scratch consumer"
 		return 1
-	}
+	fi
 }
 
 @test "setup leaves none of git's repository-local variables set (#2664)" {

@@ -24,11 +24,11 @@ msg=$(echo "$input" | jq -r '.prompt // .user_prompt // .message // empty' 2>/de
 # Trigger words (case-insensitive). Anchored so "brainstormed" / "brainstormer"
 # don't match, but "/brainstorm", "brainstorm:", "brainstorm X" do.
 # Keep this list tight — over-matching creates friction.
-if echo "$msg" | grep -qiE '(^|\s)(/?brainstorm([:[:space:]]|$))'; then
+if grep -qiE '(^|\s)(/?brainstorm([:[:space:]]|$))' <<<"$msg"; then
 	mode="explicit"
-elif echo "$msg" | grep -qiE "(^|\s)(let'?s (brainstorm|discuss|think about|explore))"; then
+elif grep -qiE "(^|\s)(let'?s (brainstorm|discuss|think about|explore))" <<<"$msg"; then
 	mode="natural"
-elif echo "$msg" | grep -qiE "^(what do you think about|should we|how should we approach|what are our options)"; then
+elif grep -qiE "^(what do you think about|should we|how should we approach|what are our options)" <<<"$msg"; then
 	mode="exploratory"
 else
 	exit 0

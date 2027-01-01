@@ -67,11 +67,11 @@ _prune_jsonl() {
 	local file=$1 days=$2
 	[ -f "$file" ] || return 0
 	local cutoff
-	cutoff=$(date -u -v-"${days}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
-		date -u -d "${days} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || {
+	if ! cutoff=$(date -u -v-"${days}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+		date -u -d "${days} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then
 		echo "  log-retention: ERROR: cannot compute cutoff for $file (date tool variant?)" >&2
 		return 1
-	}
+	fi
 	local before after tmp jq_err jq_rc
 	before=$(wc -l <"$file" | tr -d ' ')
 	if [ "$DRY_RUN" = "1" ]; then
@@ -133,11 +133,11 @@ _prune_json_dir() {
 	# (was silent `return 0` on date-tool failure, indistinguishable
 	# from "no work done"). Now: emit ERROR + return 1 so cron logs
 	# show the actual cause.
-	cutoff=$(date -u -v-"${days}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
-		date -u -d "${days} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || {
+	if ! cutoff=$(date -u -v-"${days}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+		date -u -d "${days} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then
 		echo "  log-retention: ERROR: cannot compute cutoff for $dir (date tool variant?)" >&2
 		return 1
-	}
+	fi
 	local pruned=0 kept=0 skipped=0
 	# v4.28-W4 (#681 F10): capture find stderr to a temp + WARN if
 	# traversal hit an error (perm denied on subdir, broken symlink,
@@ -157,7 +157,7 @@ _prune_json_dir() {
 			skipped=$((skipped + 1))
 			continue
 		fi
-		if [[ "$ts" < "$cutoff" ]]; then
+		if [[ $ts < $cutoff ]]; then
 			if [ "$DRY_RUN" = "1" ]; then
 				pruned=$((pruned + 1))
 			else

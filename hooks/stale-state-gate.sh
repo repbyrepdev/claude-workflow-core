@@ -3,7 +3,7 @@ set -u
 # NOTE: `set -u` only — no `-eo pipefail`. Multiple early-out `exit 0`
 # paths (no sentinel, sentinel empty, Read tool, HOOK_ACK_CLEAR=1) make
 # `set -e` actively wrong here. Critical paths have explicit error
-# checks (jq rc, hook_deny on parse failure). set -u catches unset-var
+# checks (jq rc). set -u catches unset-var
 # typos in the matcher routing without forcing exit-on-error.
 # event: PreToolUse
 # matcher: Bash|Edit|Write|MultiEdit
@@ -23,18 +23,6 @@ set -u
 # Why: hooks emit stderr/JSON-context but the operator (Claude) reads
 # past them and runs the next tool action without acknowledging. This
 # forces a hard stop until the relevant file is Read.
-
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-LIB_DENY="$HOOK_DIR/../_lib/hook-deny.sh"
-if [ -f "$LIB_DENY" ]; then
-	# shellcheck source=../_lib/hook-deny.sh
-	source "$LIB_DENY"
-else
-	hook_deny() {
-		echo "$1: $2" >&2
-		exit 2
-	}
-fi
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 SENTINEL="$REPO_ROOT/.claude/.session-state/hook-output-pending.txt"

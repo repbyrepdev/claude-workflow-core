@@ -83,6 +83,7 @@ jobs:
             # checksums file + extract-checksum.sh, then verify sha256
             # before installing. Mirrors the pattern in
             # .github/workflows-source/plugin-self-bootstrap-verify.yml.
+            # renovate: datasource=github-releases depName=mikefarah/yq
             YQ_VERSION=v4.52.5
             YQ_ASSET=yq_linux_amd64
             curl -fsSL --retry 3 -o /tmp/yq \

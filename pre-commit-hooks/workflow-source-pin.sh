@@ -214,7 +214,7 @@ if [ -d "$SOURCE_DIR" ]; then
 		[ -z "$src_file" ] && continue
 		[ -f "$src_file" ] || continue
 		bn=$(basename "$src_file")
-		if ! echo "$allowed" | grep -Fxq "$bn"; then
+		if ! grep -Fxq "$bn" <<<"$allowed"; then
 			err_lines="${err_lines}  - orphan workflow ${SOURCE_DIR}/${bn} (must be listed in cascade/no_cascade/planned in ${CASCADE_FILE})"$'\n'
 			errs=$((errs + 1))
 		fi

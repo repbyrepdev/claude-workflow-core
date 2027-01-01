@@ -24,8 +24,8 @@ for f in $STAGED; do
 	# Require a top-level `permissions:` key. Matches `^permissions:` at column 0.
 	if ! grep -q "^permissions:" "$f"; then
 		echo "BLOCK: $f — missing \`permissions:\` block at top level" >&2
-		echo "  → Add \`permissions: { contents: read }\` (or narrower) to prevent default write-all scope." >&2
-		echo "  → OR opt-out: \`# permissions: opt-out — <reason>\` comment." >&2
+		echo "  → Add 'permissions: { contents: read }' (or narrower) to prevent default write-all scope." >&2
+		echo "  → OR opt-out: '# permissions: opt-out — <reason>' comment." >&2
 		errs=$((errs + 1))
 	fi
 done

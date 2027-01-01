@@ -154,8 +154,9 @@ _verify_target_manifest() {
 	fi
 	# Refuse non-mikefarah yq forks — the rule-walk relies on v4 semantics
 	# (empty string on missing keys, [] no-op on null).
-	if ! yq --version 2>&1 | grep -qi "mikefarah"; then
-		_log "ERROR: yq must be mikefarah/yq v4+ (found: $(yq --version 2>&1))"
+	local yq_version
+	if ! yq_version=$(yq --version 2>&1) || ! grep -qi "mikefarah" <<<"$yq_version"; then
+		_log "ERROR: yq must be mikefarah/yq v4+ (found: $yq_version)"
 		return 1
 	fi
 	# Schema version guard — fail closed on mismatch so a future v2 manifest
@@ -520,12 +521,12 @@ _dispatch_feature_branch() {
 					rc=1
 				else
 					# Require value after the prefix, not bare 'priority:' / 'area:'.
-					if ! echo "$labels" | grep -qE "^priority:[a-z0-9]"; then
+					if ! grep -qE "^priority:[a-z0-9]" <<<"$labels"; then
 						_log "✗ issue #$issue_num missing a priority:* label"
 						_log "    fix: gh issue edit $issue_num --add-label priority:p2"
 						rc=1
 					fi
-					if ! echo "$labels" | grep -qE "^area:[a-z0-9]"; then
+					if ! grep -qE "^area:[a-z0-9]" <<<"$labels"; then
 						_log "✗ issue #$issue_num missing an area:* label"
 						_log "    fix: gh issue edit $issue_num --add-label area:infrastructure"
 						rc=1

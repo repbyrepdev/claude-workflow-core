@@ -19,7 +19,7 @@ INDEX="$MEM_DIR/MEMORY.md"
 # skipping all validation. Now runs unconditionally on .claude/ changes; operator
 # can force-run via MEMORY_CHECK=1 for a global check, or skip via SKIP=memory-index-valid.
 staged=$(git diff --cached --name-only 2>/dev/null || true)
-if [ "${MEMORY_CHECK:-0}" != "1" ] && ! echo "$staged" | grep -q "^\.claude/"; then
+if [ "${MEMORY_CHECK:-0}" != "1" ] && ! grep -q "^\.claude/" <<<"$staged"; then
 	exit 0
 fi
 
@@ -78,17 +78,17 @@ done < <(find "$MEM_DIR" -maxdepth 1 -type f -name "feedback_*.md")
 while IFS= read -r mf; do
 	base=$(basename "$mf")
 	[ "$base" = "MEMORY.md" ] && continue
-	head -10 "$mf" | grep -qE "^[[:space:]]*name:" || {
+	grep -qE "^[[:space:]]*name:" < <(head -10 "$mf") || {
 		report="$report
   ✗ $base: missing 'name:' frontmatter"
 		errs=$((errs + 1))
 	}
-	head -10 "$mf" | grep -qE "^[[:space:]]*description:" || {
+	grep -qE "^[[:space:]]*description:" < <(head -10 "$mf") || {
 		report="$report
   ✗ $base: missing 'description:' frontmatter"
 		errs=$((errs + 1))
 	}
-	head -10 "$mf" | grep -qE "^[[:space:]]*type:" || {
+	grep -qE "^[[:space:]]*type:" < <(head -10 "$mf") || {
 		report="$report
   ✗ $base: missing 'type:' frontmatter"
 		errs=$((errs + 1))

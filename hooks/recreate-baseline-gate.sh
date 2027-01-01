@@ -52,7 +52,7 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null ||
 # Match `docker compose up --force-recreate` OR `docker compose recreate`.
 # Anchored to command-start or shell separator to avoid quoted-string fires.
 # Accept optional env-var assignment prefixes (e.g., POST_MERGE_DEPLOY_BASELINE_CAPTURED=1 docker ...).
-if ! printf '%s' "$CMD" | grep -qE '(^|[;&|][[:space:]]*)([A-Z_][A-Z0-9_]*=[^[:space:]]*[[:space:]]+)*docker[[:space:]]+compose([[:space:]]+[^[:space:]]+)*[[:space:]]+(up[[:space:]]+([^[:space:]]+[[:space:]]+)*--force-recreate|recreate)'; then
+if ! grep -qE '(^|[;&|][[:space:]]*)([A-Z_][A-Z0-9_]*=[^[:space:]]*[[:space:]]+)*docker[[:space:]]+compose([[:space:]]+[^[:space:]]+)*[[:space:]]+(up[[:space:]]+([^[:space:]]+[[:space:]]+)*--force-recreate|recreate)' <<<"$CMD"; then
 	exit 0
 fi
 

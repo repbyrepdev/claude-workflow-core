@@ -53,7 +53,10 @@ required:
       Plugin self-bootstrap parity gate (#108): bootstraps this plugin into a
       clean tree and asserts the emitted SSOT files match the live ones. Made
       required (#2234) — it is fast and deterministic and passes on every PR, so
-      enforcing it mechanically gates bootstrap drift before merge. Plugin-scoped:
+      enforcing it mechanically gates bootstrap drift before merge. Since #2750
+      it also runs a check tool whose version or arguments changed on every
+      file, and fails when one is flagged: an update of such a tool then waits
+      for somebody. Plugin-scoped:
       consumers do not run this workflow and required-checks-list.yml is a per-repo
       seed (NOT byte-gated), so this entry stays OUT of the bootstrap heredoc.
 

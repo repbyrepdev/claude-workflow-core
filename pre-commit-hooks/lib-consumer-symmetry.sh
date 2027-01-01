@@ -98,11 +98,11 @@ if [ "${LIB_CONSUMER_SYMMETRY_SKIP:-0}" = "1" ]; then
 	# SKIP_LOG=/dev/null would void the audit row while the skip proceeds
 	# (phase1 security review, verified). Pin the target to the default.
 	unset SKIP_LOG
-	PIPELINE_GATE_SKIP_REASON="${LIB_CONSUMER_SYMMETRY_SKIP_REASON:-}" \
-		pipeline_skip_log "lib-consumer-symmetry-skip" || {
+	if ! PIPELINE_GATE_SKIP_REASON="${LIB_CONSUMER_SYMMETRY_SKIP_REASON:-}" \
+		pipeline_skip_log "lib-consumer-symmetry-skip"; then
 		echo "lib-consumer-symmetry: skip audit append failed — refusing the skip" >&2
 		exit 2
-	}
+	fi
 	exit 0
 fi
 
@@ -136,17 +136,17 @@ _ledger_row() {
 		echo "lib-consumer-symmetry: cannot create ledger dir — the warn cycle's data cannot be dropped" >&2
 		exit 2
 	}
-	jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg layer "$1" \
+	if ! jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg layer "$1" \
 		--arg lib "$2" --arg consumer "$3" --arg detail "$4" \
 		--arg unstaged "$5" --arg fanout "$6" --arg branch "$_BRANCH" \
 		--arg mode "$_MODE" \
 		'{ts: $ts, layer: $layer, lib: $lib, consumer: $consumer,
 		  detail: $detail, unstaged: $unstaged, fanout: $fanout,
 		  branch: $branch, mode: $mode}' \
-		>>"$LEDGER" || {
+		>>"$LEDGER"; then
 		echo "lib-consumer-symmetry: ledger append FAILED ($LEDGER) — refusing to warn unrecorded" >&2
 		exit 2
-	}
+	fi
 }
 
 # _blob_has <blob> <fixed-string> / _blob_has_re <blob> <ere> — match
@@ -331,12 +331,12 @@ for _c in "${STAGED[@]}"; do
 	# change would be scanned as if that line never moved. O/N/C prefixes
 	# cannot collide with any header line. Unsupported flag = git error =
 	# exit 2 (visible), not a silent downgrade.
-	_diff_out=$(git diff --cached -U0 --no-renames \
+	if ! _diff_out=$(git diff --cached -U0 --no-renames \
 		--output-indicator-new=N --output-indicator-old=O \
-		--output-indicator-context=C -- "$_c") || {
+		--output-indicator-context=C -- "$_c"); then
 		echo "lib-consumer-symmetry: git diff --cached failed for $_c" >&2
 		exit 2
-	}
+	fi
 	# O/N content lines of the staged change, indicator stripped so a
 	# symbol at column 0 keeps its word boundary. These commands read
 	# their whole input (no -q → no early-exit SIGPIPE); rc 1 (no hunk
@@ -430,13 +430,13 @@ while IFS= read -r _lib; do
 				# the full practical set so the enumeration ends here).
 				# Over-strip corners (`#` inside quotes, `${#var}`)
 				# under-detect, never wedge.
-				_dc_stripped=$(_index_blob "$_dc" |
+				if ! _dc_stripped=$(_index_blob "$_dc" |
 					sed -E -e 's/[[:space:]]+#.*$//' \
 						-e 's/([;&|(){}])[[:space:]]*#.*$/\1/' \
-						-e '/^[[:space:]]*#/d') || {
+						-e '/^[[:space:]]*#/d'); then
 					echo "lib-consumer-symmetry: comment-strip failed for $_dc during drift probe" >&2
 					exit 2
-				}
+				fi
 				if _blob_has "$_dc_stripped" "${_lib##*/}"; then
 					_drift_hit="$_dc"
 					break

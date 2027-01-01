@@ -17,8 +17,9 @@
 # Run all:    pre-commit run --all-files
 
 repos:
-  # Upstream framework hooks — same set bootstrap-repo.sh installs for
-  # consumers (keep aligned to detect drift).
+  # Upstream framework hooks. bootstrap-repo.sh gives a new repository this same
+  # set. Renovate moves the versions, and scripts/try-check-tools.sh tries a new
+  # one on every file first, in the required check `verify` (#2750).
   - repo: https://github.com/adrienverge/yamllint
     rev: v1.38.0
     hooks:
