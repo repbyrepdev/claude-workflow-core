@@ -15,7 +15,8 @@ setup() {
 	git_env=$(git rev-parse --local-env-vars) || return 1
 	[ -n "$git_env" ] || return 1
 	# shellcheck disable=SC2086 # one variable name per word
-	unset $git_env SKIP PRE_COMMIT GITHUB_ACTIONS
+	unset $git_env SKIP TRY_WITH GITHUB_ACTIONS
+	export PRE_COMMIT=1 # pre-commit sets it for every hook that it runs
 	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 	export SEEN="$BATS_TEST_TMPDIR/seen"
@@ -94,7 +95,7 @@ is() { # $1 = got, $2 = wanted
 	git commit -qam second
 	run "$SCRIPT"
 	[ "$status" -eq 0 ] || return 1
-	assert_output_contains "nothing to try" || return 1
+	assert_output_contains "no check tool changed since HEAD^1, nothing to try" || return 1
 	is "$(cat "$SEEN/calls")" "validate-config .pre-commit-config.yaml"
 }
 
@@ -143,6 +144,22 @@ is() { # $1 = got, $2 = wanted
 	run "$SCRIPT" --all
 	[ "$status" -eq 0 ] || return 1
 	is "$(tried)" "lint format"
+}
+
+@test "a tool that is kept for another stage is tried too" {
+	# pre-commit would pass over it, and end as if it had run.
+	change 's/- id: lint/- {id: lint, stages: [manual]}/; s/^exclude:.*/default_stages: [pre-push]/'
+	run "$SCRIPT" --all
+	[ "$status" -eq 0 ] || return 1
+	is "$(jq -c '[.repos[].hooks[] | [.id, .stages]]' "$SEEN/config")" '[["lint",["pre-commit"]],["format",["pre-commit"]]]'
+}
+
+@test "a repository with hooks of its own only has nothing to try" {
+	printf 'repos:\n  - repo: local\n    hooks: [{id: own, entry: own.sh}]\n' >.pre-commit-config.yaml
+	git commit -qam own
+	run "$SCRIPT" --all
+	[ "$status" -eq 0 ] || return 1
+	assert_output_contains "no check tool here, nothing to try"
 }
 
 @test "a tool that is new is tried, and so is each in a config that is new" {
@@ -215,14 +232,14 @@ is() { # $1 = got, $2 = wanted
 	is "$(cat "$SEEN/skip")" none
 }
 
-@test "PRE_COMMIT says how to start pre-commit" {
+@test "TRY_WITH says how to start pre-commit" {
 	rm "$BATS_TEST_TMPDIR/bin/pre-commit"
 	printf '#!/bin/bash\nset -u\necho "$*" >>"$SEEN/runner"\n' >"$BATS_TEST_TMPDIR/bin/runner"
 	chmod +x "$BATS_TEST_TMPDIR/bin/runner"
-	PRE_COMMIT="runner run pre-commit==1.2.3" run "$SCRIPT" --all
+	TRY_WITH="runner run pre-commit==1.2.3" run "$SCRIPT" --all
 	[ "$status" -eq 0 ] || return 1
 	is "$(head -1 "$SEEN/runner")" "run pre-commit==1.2.3 validate-config .pre-commit-config.yaml" || return 1
-	PRE_COMMIT="no-such-program" run "$SCRIPT" --all
+	TRY_WITH="no-such-program" run "$SCRIPT" --all
 	[ "$status" -ne 0 ]
 }
 

@@ -23,7 +23,7 @@ set -euo pipefail
 #                  a branch: origin/main)
 #   --all          every tool, changed or not
 #
-# PRE_COMMIT says how to start pre-commit (default: pre-commit). It reads the
+# TRY_WITH says how to start pre-commit (default: pre-commit). It reads the
 # config each time, so that its own new version is tried too.
 #
 # Exit: 0 every file passes, or no tool changed
@@ -75,7 +75,7 @@ if [ -n "$base" ]; then
 	fi
 fi
 
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/try-check-tools.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 git checkout-index --all --prefix="$work/files/"
 # shellcheck disable=SC2046 # a list of names. In a git hook they are set, and
@@ -84,13 +84,15 @@ unset $(git rev-parse --local-env-vars)
 cd "$work/files"
 [ -f "$CONFIG" ] || fail "no $CONFIG in $top"
 
-read -ra pre_commit <<<"${PRE_COMMIT:-pre-commit}"
+read -ra pre_commit <<<"${TRY_WITH:-pre-commit}"
 "${pre_commit[@]}" validate-config "$CONFIG" || fail "pre-commit can't read $CONFIG"
 now=$(outside_tools <"$CONFIG") || fail "can't read $CONFIG"
-jq --argjson was "$was" '.repos -= $was.repos' <<<"$now" >"$work/tools.json"
+# The stage, because pre-commit passes over a hook that is kept for another one
+# (pre-push, manual), and ends as if it had run.
+jq --argjson was "$was" '.repos -= $was.repos | .repos[].hooks[].stages = ["pre-commit"]' <<<"$now" >"$work/tools.json"
 tools=$(jq -r '.repos[] | "  \(.repo) \(.rev): \([.hooks[].id] | join(", "))"' "$work/tools.json")
 if [ -z "$tools" ]; then
-	echo "try-check-tools: no check tool changed since $base, nothing to try"
+	echo "try-check-tools: no check tool ${base:+changed since }${base:-here}, nothing to try"
 	exit 0
 fi
 
