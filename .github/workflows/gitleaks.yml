@@ -10,9 +10,10 @@ permissions:
   pull-requests: read
 
 jobs:
-  # No condition on this job (#2748): GitHub counts a skipped required check as
-  # passed. Renovate's pull requests were skipped here, so they went in without
-  # a scan, and a new version of the action below was first tried on main.
+  # No condition on this job or its steps (#2748): GitHub counts a skipped
+  # required check as passed. Renovate's pull requests, which merge by
+  # themselves, would go in without a scan, and a new version of the action
+  # below would first be tried on main.
   gitleaks:
     runs-on: ubuntu-latest
     steps:
