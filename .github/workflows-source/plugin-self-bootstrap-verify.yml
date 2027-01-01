@@ -7,6 +7,10 @@ name: Plugin self-bootstrap verify
 #
 # The verify script reads only checked-in YAML; the only external
 # fetch is the pinned yq release tarball from GitHub.
+#
+# It also tries a new version of a check tool (shellcheck, shfmt, ...) on every
+# file, and fetches that tool for it: a commit hook reads the files of its
+# commit only, so nothing else would (#2750).
 
 on:
   pull_request:
@@ -26,12 +30,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # try-check-tools.sh compares with the commit before
       - name: Install yq (pinned tag + checksum-verified from release)
-        env:
-          YQ_VERSION: v4.52.5
-          YQ_ASSET: yq_linux_amd64
         run: |
           set -euxo pipefail
+          # renovate: datasource=github-releases depName=mikefarah/yq
+          YQ_VERSION=v4.52.5
+          YQ_ASSET=yq_linux_amd64
           # Download binary + its checksums.txt from the same release tag
           # (release tag pins the upstream version; checksums.txt pins
           # the binary integrity within that tag).
@@ -42,8 +47,8 @@ jobs:
           # mikefarah/yq checksums format: `<asset_name>  <hash1>  <hash2> ...`
           # (asset in field 1, multiple hash types in subsequent fields).
           # Extract the sha256 column via `checksums_hashes_order` file
-          # would be more robust, but for v4.52.5 the sha256 is at a
-          # known column. Use sha256sum --check via a synthesized line.
+          # would be more robust; should the column ever move, the checks
+          # below fail. Use sha256sum --check via a synthesized line.
           expected_line=$(awk -v a="${YQ_ASSET}" '$1==a{print; exit}' /tmp/yq.checksums)
           if [ -z "$expected_line" ]; then
             echo "yq install: checksum for ${YQ_ASSET} missing from release checksums file" >&2
@@ -76,3 +81,9 @@ jobs:
         run: |
           set -euo pipefail
           scripts/bootstrap-repo.sh . --verify --scope plugin
+      - name: Try a check tool's new version on every file
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=pre-commit
+          PRE_COMMIT_VERSION=4.7.0
+          PRE_COMMIT="pipx run pre-commit==$PRE_COMMIT_VERSION" scripts/try-check-tools.sh

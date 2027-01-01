@@ -17,6 +17,7 @@ set -euo pipefail
 #   .claude/scripts/board/move-item.sh 520 Done --dry-run
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC2034 # _common.sh, sourced below, reads it
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd "$SCRIPT_DIR/../../.." && pwd; })
 # shellcheck source=../_common.sh
 source "$SCRIPT_DIR/../_common.sh"
@@ -36,7 +37,7 @@ ISSUE="${ARGS[0]}"
 COLUMN="${ARGS[1]}"
 # Validate locally in addition to set-field.sh's check — catches obvious
 # typos before the exec hands control off (better error locality).
-[[ "$ISSUE" =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
+[[ $ISSUE =~ ^[0-9]+$ ]] || scm_fail "issue must be numeric; got '$ISSUE'"
 
 # Delegate to set-field.sh with field=Status. Preserves --dry-run semantics
 # because set-field.sh has its own --dry-run handling. A direct mutation here

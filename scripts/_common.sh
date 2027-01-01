@@ -109,8 +109,8 @@ scm_log() {
 	local ts
 	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	local line
-	line=$(jq -cn --arg ts "$ts" --arg sha "$sha" --arg script "$script" --argjson fields "$fields" \
-		'{ts: $ts, sha: $sha, script: $script} + $fields' 2>/dev/null) || {
+	if ! line=$(jq -cn --arg ts "$ts" --arg sha "$sha" --arg script "$script" --argjson fields "$fields" \
+		'{ts: $ts, sha: $sha, script: $script} + $fields' 2>/dev/null); then
 		# If jq fails (malformed $fields), write a diagnostic line rather
 		# than silently dropping the log entry — loud-fail per v4.20 pattern.
 		# Build the fallback via jq too so ts/sha/script get proper JSON
@@ -120,7 +120,7 @@ scm_log() {
 			'{ts: $ts, sha: $sha, script: $script, _error: "jq_failed", raw: $raw}' \
 			>>"$SCRIPTS_LOG_DIR/${script}.jsonl"
 		return 0
-	}
+	fi
 	printf '%s\n' "$line" >>"$SCRIPTS_LOG_DIR/${script}.jsonl"
 }
 

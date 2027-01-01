@@ -72,12 +72,12 @@ if [ "${BATS_ASSERTION_GATE_SKIP:-0}" = "1" ]; then
 		echo "bats-assertion-gate: cannot create .claude/logs to record the skip — refusing" >&2
 		exit 2
 	}
-	printf '{"ts":"%s","kind":"bats-assertion-gate-skip","reason":"%s"}\n' \
+	if ! printf '{"ts":"%s","kind":"bats-assertion-gate-skip","reason":"%s"}\n' \
 		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_reason" \
-		>>"$REPO_ROOT/.claude/logs/pipeline-skip.jsonl" || {
+		>>"$REPO_ROOT/.claude/logs/pipeline-skip.jsonl"; then
 		echo "bats-assertion-gate: cannot append to pipeline-skip.jsonl — refusing" >&2
 		exit 2
-	}
+	fi
 	exit 0
 fi
 

@@ -48,7 +48,7 @@ lower=$(echo "$msg" | tr -d "'" | tr "[:punct:]" " " | tr "[:upper:]" "[:lower:]
 # IS a real correction despite leading with an ACK). Bound by word count.
 word_count=$(printf '%s\n' "$lower" | wc -w | tr -d ' ')
 [ -n "$word_count" ] || word_count=0
-if [ "$word_count" -le 4 ] && echo "$lower" | grep -Eq "^(no problem|no worries|no issue|no big deal|no thanks|no doubt|no biggie)( proceed| go| ok| thanks)?[[:space:]]*$"; then
+if [ "$word_count" -le 4 ] && grep -Eq "^(no problem|no worries|no issue|no big deal|no thanks|no doubt|no biggie)( proceed| go| ok| thanks)?[[:space:]]*$" <<<"$lower"; then
 	exit 0
 fi
 
@@ -68,7 +68,7 @@ match_class() {
 	# Correct form: `cmd || rc=$?`. The `||` short-circuit is exempt from
 	# set -e and runs only on grep failure — capturing grep's real rc.
 	local class_name="$1" pattern="$2" match rc=0
-	match=$(printf '%s\n' "$lower" | grep -Eom1 "$pattern") || rc=$?
+	match=$(grep -Eom1 "$pattern" <<<"$lower") || rc=$?
 	if [ "$rc" -eq 0 ]; then
 		printf '%s\t%s' "$class_name" "$match"
 		return 0

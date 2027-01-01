@@ -23,7 +23,7 @@ set -uo pipefail
 	# marker (e.g. `abc`) would crash `(((now - last_push) / 3600))` under
 	# set -u/-e — and we MUST stay non-blocking (advisory contract). Drop
 	# any non-numeric value and treat as "never pushed".
-	if ! [[ "$last_push" =~ ^[0-9]+$ ]]; then
+	if ! [[ $last_push =~ ^[0-9]+$ ]]; then
 		last_push=0
 	fi
 	now=$(date +%s)

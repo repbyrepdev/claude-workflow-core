@@ -410,7 +410,7 @@ elif command -v gh >/dev/null 2>&1; then
 	view_err=$(gh release view "$TAG" 2>&1 >/dev/null) || view_rc=$?
 	if [ "$view_rc" = "0" ]; then
 		release_exists=1
-	elif printf '%s' "$view_err" | grep -qi 'release not found\|not found'; then
+	elif grep -qi 'release not found\|not found' <<<"$view_err"; then
 		release_exists=0
 	else
 		echo "release.sh: gh release view failed (rc=$view_rc): $view_err" >&2

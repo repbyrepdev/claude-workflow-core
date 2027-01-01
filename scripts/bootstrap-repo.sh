@@ -371,6 +371,17 @@ _write() {
 }
 
 # --- .pre-commit-config.yaml -----------------------------------------
+# The tools of other projects come from this plugin's own config, so a new
+# repository starts with the versions that every file here passes with (#2750).
+_tools=$(awk '
+	/^  - repo: / { outside = ($3 ~ /^https:/) }
+	/^[^ ]/ { outside = 0 }
+	outside && !/^ *(#|$)/
+' "$PLUGIN_SCRIPT_DIR/../.pre-commit-config.yaml") || _tools=""
+if [ -z "$_tools" ]; then
+	echo "error: no check tools found in this plugin's .pre-commit-config.yaml" >&2
+	exit 2
+fi
 _write .pre-commit-config.yaml 644 <<EOF
 # Pre-commit config. Layered:
 #   1. Upstream framework hooks (lint)
@@ -380,22 +391,7 @@ _write .pre-commit-config.yaml 644 <<EOF
 
 repos:
   # Upstream framework hooks
-  - repo: https://github.com/adrienverge/yamllint
-    rev: v1.38.0
-    hooks:
-      - id: yamllint
-  - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.10.0.1
-    hooks:
-      - id: shellcheck
-  - repo: https://github.com/scop/pre-commit-shfmt
-    rev: v3.10.0-2
-    hooks:
-      - id: shfmt
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.21.2
-    hooks:
-      - id: gitleaks
+$_tools
 
   # Plugin-provided workflow hooks — keep \`rev\` synchronized with
   # claude-workflow-core releases.

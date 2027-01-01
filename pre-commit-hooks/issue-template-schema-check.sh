@@ -52,7 +52,7 @@ deleted_paths=$(git diff --cached --name-only --diff-filter=D) || {
 	echo "issue-template-schema-check: git diff failed reading deleted-files set" >&2
 	exit 2
 }
-if printf '%s\n' "$deleted_paths" | grep -Fxq "$SPEC"; then
+if grep -Fxq "$SPEC" <<<"$deleted_paths"; then
 	echo "issue-template-schema-check: $SPEC is staged for deletion — refusing" >&2
 	echo "  Unstage: git reset HEAD $SPEC" >&2
 	exit 2
@@ -157,7 +157,7 @@ while IFS= read -r tname; do
 			exit 2
 			;;
 		esac
-		if ! echo "$body_ids" | grep -Fxq "$req_id"; then
+		if ! grep -Fxq "$req_id" <<<"$body_ids"; then
 			err_lines="${err_lines}  - ${tfile}: missing '.body[].id == ${req_id}'"$'\n'
 			errs=$((errs + 1))
 		fi
@@ -179,7 +179,7 @@ while IFS= read -r tname; do
 			while IFS= read -r req_lbl; do
 				[ -n "$req_lbl" ] || continue
 				# Line-exact match against the yq-extracted label list.
-				if ! echo "$actual_labels" | grep -Fxq "$req_lbl"; then
+				if ! grep -Fxq "$req_lbl" <<<"$actual_labels"; then
 					err_lines="${err_lines}  - ${tfile}: labels list missing '${req_lbl}'"$'\n'
 					errs=$((errs + 1))
 				fi

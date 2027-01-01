@@ -149,14 +149,12 @@ teardown() {
 	cp "$TEST_TMP/manifest-drifted.yml" "$TEST_TMP/sandbox/bootstrap-manifest.yml"
 	chmod +x "$TEST_TMP/sandbox/bootstrap-repo.sh"
 	# ci-r3: these sandboxes are PARTIAL plugin roots by construction — the
-	# script and a doctored manifest, with no refresh-from-source.sh beside
-	# them. bootstrap-repo now fails closed (rc 2) when the declared SSOT
-	# propagator is absent, in --dry-run too, because a preview that silently
-	# omits the whole SSOT-sync section while printing "complete" is a false
-	# success. Adding the real refresher does not restore rc 0 — it then
-	# fails on the sandbox's missing .github/consumers.yml — so the honest
-	# expectation here is 2. The SUBJECT of each test is the parity-check
-	# text below, which is emitted long before that exit.
+	# script and a doctored manifest, without the plugin's other files.
+	# bootstrap-repo fails closed (rc 2) at the first one it needs and doesn't
+	# find, in --dry-run too: today that is .pre-commit-config.yaml (#2750),
+	# and with that one added the refresher and its .github/consumers.yml. So
+	# the honest expectation here is 2. The SUBJECT of each test is the
+	# parity-check text below, which is emitted long before that exit.
 	run bash -c "\"$TEST_TMP/sandbox/bootstrap-repo.sh\" \"$TEST_TMP/target-drift\" --dry-run 2>&1"
 	[ "$status" -eq 2 ]
 	[[ $output == *"WARN: manifest drift"* ]]

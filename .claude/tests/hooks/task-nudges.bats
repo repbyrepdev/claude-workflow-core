@@ -35,11 +35,11 @@ setup() {
 	# would block their next tool call for a test fixture.
 	WORK="$TEST_TMP/work"
 	mkdir -p "$WORK"
-	(cd "$WORK" && git init -q -b main &&
-		git config user.email t@t.t && git config user.name t) || {
+	if ! (cd "$WORK" && git init -q -b main &&
+		git config user.email t@t.t && git config user.name t); then
 		echo "FATAL: fixture repo init failed" >&2
 		return 1
-	}
+	fi
 	DIAG_ROOT="$WORK/.claude/.session-state/hook-ack"
 }
 

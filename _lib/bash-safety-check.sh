@@ -42,8 +42,8 @@ bash_safety_check_content() {
 	fi
 	{
 		echo "BLOCK: $display — missing \`set -u\` (typo-in-varname silently expands to empty — hazard)"
-		echo "  → Add \`set -u\` near top (or \`set -eu\` / \`set -euo pipefail\` for stricter)."
-		echo "  → OR opt-out: add comment \`# set-u: opt-out — <reason>\` in first 5 lines."
+		echo "  → Add 'set -u' near top (or 'set -eu' / 'set -euo pipefail' for stricter)."
+		echo "  → OR opt-out: add comment '# set-u: opt-out — <reason>' in first 5 lines."
 		echo "  → Rule: regex must match within the first 20 lines of the file."
 	} >&2
 	return 1

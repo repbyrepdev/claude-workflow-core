@@ -313,11 +313,12 @@ report + remediation pointer to refresh-from-source OR add to
 
 ## Verification
 
-The plugin self-verifies through three layers:
+The plugin self-verifies through four layers:
 
 | Layer | Mechanism | What it checks |
 | --- | --- | --- |
 | **Bootstrap parity** | `.github/workflows/plugin-self-bootstrap-verify.yml` | The plugin can bootstrap itself — generated artifacts match the committed ones |
+| **Check tools** | `scripts/try-check-tools.sh`, in the required check `verify` | Every file passes with a check tool's new version (shellcheck, shfmt, ...) before that version goes in (#2750). A consumer can run it in a required check of its own, from the plugin release it pins |
 | **Content drift** | `scripts/hash-drift.sh --verify` | Consumer `.claude/hooks/*.sh` + `.claude/_lib/*.sh` match the plugin's `.source-hashes.json` |
 | **Claim drift** | `pre-commit-hooks/check-ssot-drift.sh` (active via `.claude/ssot-checks.yml`) | Numeric / list claims in prose match their SSOT file |
 
